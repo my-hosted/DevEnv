@@ -117,6 +117,14 @@ DevEnv 会静态读取项目清单和版本文件，识别常见运行时、包�
 
 移除 DevEnv 中的项目记录不会删除、移动或修改原项目目录，也不会删除关联运行配置。项目关联失效后，需要解除或重新关联才能再次启动该配置。
 
+## 使用 AI SKILL 与 `devenv` CLI
+
+DevEnv 内置了面向 AI Agent（Claude Code、Codex、Antigravity、Cursor 等）的 **`devenv` SKILL** 与本地受限控制服务，让 AI 在本地开发任务中统一通过 DevEnv 检查服务运行状态、分配无冲突端口、创建工作区与运行配置，并默认以开发环境启动与查看日志：
+
+- **自动同步**：将 `DevEnv.app` 拖入「应用程序」并启动后，DevEnv 会自动将 `devenv` SKILL 安装到 `~/.agents/skills/devenv/`，仅为本机已存在的常见 Agent 目录（如 `~/.claude`、`~/.codex`、`~/.gemini/antigravity`、`~/.cursor`）建立 `skills/devenv` 软链，并尝试将内置 CLI 软链到 `~/.local/bin/devenv`（也可直接通过 `/Applications/DevEnv.app/Contents/Helpers/devenv` 调用）。
+- **冲突保护与管理**：版本升级时自动更新未被手动修改的托管 SKILL；若检测到本地修改或同名非托管目录，会跳过覆盖并在「设置 → AI 技能与本地控制」中提示，支持一键覆盖更新、重新安装、卸载或关闭本地控制服务。
+- **权限边界**：本地控制服务通过当前用户私有 Unix Socket（`0600`）提供访问，仅支持查询、创建/更新与启停/重启/读日志，不提供删除工作区、项目或配置等破坏性操作。设计决策见 [ADR-0018](docs/adr/0018-expose-local-control-api-and-sync-agent-skill.md)。
+
 ## 使用边界
 
 - DevEnv 当前不启用 App Sandbox；你启动的命令以当前用户权限运行。

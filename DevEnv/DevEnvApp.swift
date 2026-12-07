@@ -113,6 +113,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     let projectsModel: ProjectsViewModel
     let runCoordinator: ProjectRunCoordinator
     let updateController: UpdateController
+    let localControlController: LocalControlController
+    let skillController: DevEnvSkillController
     private lazy var updateWindowController = UpdateWindowController(controller: updateController)
     private(set) var statusItem: NSStatusItem?
     private(set) var statusMenu = NSMenu()
@@ -141,11 +143,18 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     init(
         projectsModel: ProjectsViewModel,
         runCoordinator: ProjectRunCoordinator,
+        localControlController: LocalControlController? = nil,
+        skillController: DevEnvSkillController? = nil,
         statusBarRunPageHandoff: (() -> Void)? = nil
     ) {
         self.projectsModel = projectsModel
         self.runCoordinator = runCoordinator
         self.updateController = UpdateController()
+        self.localControlController = localControlController ?? LocalControlController(
+            projectsModel: projectsModel,
+            runCoordinator: runCoordinator
+        )
+        self.skillController = skillController ?? DevEnvSkillController()
         self.statusBarRunPageHandoff = statusBarRunPageHandoff
         super.init()
         observeStatusMenuInputs()
@@ -156,9 +165,18 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         installFillDoubleClickMonitor()
         observeWindowLifecycle()
         rebuildStatusMenu()
+        let isRunningUnderXCTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+        if !isRunningUnderXCTest {
+            localControlController.startIfEnabled()
+            skillController.autoSyncIfEnabled()
+        }
+        let launchedInBackground = CommandLine.arguments.contains("--background")
         DispatchQueue.main.async { [weak self] in
             self?.updateDockVisibility()
-            self?.openMainWindow()
+            if !launchedInBackground {
+                self?.openMainWindow()
+            }
         }
     }
 
@@ -175,7 +193,11 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        runCoordinator.terminateAllForApplicationExit() ? .terminateNow : .terminateCancel
+        let shouldTerminate = runCoordinator.terminateAllForApplicationExit()
+        if shouldTerminate {
+            localControlController.stop()
+        }
+        return shouldTerminate ? .terminateNow : .terminateCancel
     }
 
     private func installStatusItem() {
@@ -300,7 +322,9 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         Self.configureMainWindow(window)
         window.contentViewController = NSHostingController(rootView: ContentView(
             projectsModel: projectsModel,
-            runCoordinator: runCoordinator
+            runCoordinator: runCoordinator,
+            localControlController: localControlController,
+            skillController: skillController
         ))
         fallbackMainWindow = window
         if let screen = NSScreen.main {
@@ -713,7 +737,12 @@ private struct DevEnvMainWindowContent: View {
     let appDelegate: DevEnvAppDelegate
 
     var body: some View {
-        ContentView(projectsModel: appDelegate.projectsModel, runCoordinator: appDelegate.runCoordinator)
+        ContentView(
+            projectsModel: appDelegate.projectsModel,
+            runCoordinator: appDelegate.runCoordinator,
+            localControlController: appDelegate.localControlController,
+            skillController: appDelegate.skillController
+        )
             .onAppear {
                 appDelegate.connectMainWindow { [openWindow] in
                     openWindow(id: DevEnvApp.mainWindowID)

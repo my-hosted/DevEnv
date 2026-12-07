@@ -920,6 +920,11 @@ struct EnvironmentScanner: Sendable {
         )
     }
 
+    func scanCurrentLocalServices() -> [LocalServiceSnapshot] {
+        var issues: [String] = []
+        return scanLocalServices(issues: &issues).services
+    }
+
     func refreshDynamicStatus(
         in snapshot: MachineSnapshot
     ) -> Result<DynamicStatusSnapshot, DynamicStatusRefreshError> {

@@ -62,6 +62,14 @@ _Avoid_: Auto Update, App Upgrade
 在应用内把一次 In-App Update Check 发现的 Release 的 DMG 下载到本机「下载」目录并按发布摘要校验 SHA-256 的行为；校验通过只说明文件与发布摘要一致，不代表代码签名或公证信任，也不自动替换已安装的 App。
 _Avoid_: Auto Install, Silent Update
 
+**Local Control Service**:
+DevEnv 仅向当前登录用户本地进程开放的受限控制接口，用于查询工作区、项目、运行状态、终端日志与端口占用，幂等创建或更新配置，并触发服务的启动、停止与重启；它不开放删除工作区、项目或运行配置等破坏性操作，也不用于强杀非 DevEnv 托管的外部进程。
+_Avoid_: Remote API, Admin Daemon, Full Automation Server
+
+**Managed Agent Skill**:
+随 DevEnv 打包并在启动时同步到本机通用 Agent Skill 目录的 `devenv` 技能包，附带版本与内容校验标记，并为本机已存在的受支持 Agent 工具建立软链；仅在未发生本地手动修改或非托管冲突时自动升级，卸载只清理 DevEnv 托管内容。
+_Avoid_: Global Prompt, Agent Plugin, Auto-Overwrite Script
+
 **Run Batch Intent**:
 用户明确触发批量启动、停止或关闭时，从触发入口的当前作用域解析并冻结、仅用于本次提交的一组单项启动请求或会话活动；停止目标可为配置命令、手动命令或就绪会话，全部目标均就绪时入口切换为关闭终端。之后开始的新命令不被旧停止或关闭请求追溯处理。运行页作用域为当前 Workspace 内的项目、状态筛选与搜索结果，状态栏作用域为全部 Workspace；它不是持久化运行组或运行编排，各目标按单项语义独立处理。
 _Avoid_: Saved Run Group, Live Filter Query, All Configurations, Atomic Run, Run Orchestration, Batch Run History
