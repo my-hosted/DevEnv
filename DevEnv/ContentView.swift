@@ -749,6 +749,8 @@ struct ContentView: View {
     @StateObject private var model = EnvironmentViewModel()
     @ObservedObject private var projectsModel: ProjectsViewModel
     @ObservedObject private var runCoordinator: ProjectRunCoordinator
+    @ObservedObject private var localControlController: LocalControlController
+    @ObservedObject private var skillController: DevEnvSkillController
     @State private var selectedPage: Page? = .overview
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var copiedPath: String?
@@ -830,9 +832,19 @@ struct ContentView: View {
     @FocusState private var projectAddIsFocused: Bool
     @FocusState private var runConfigurationNameIsFocused: Bool
 
-    init(projectsModel: ProjectsViewModel, runCoordinator: ProjectRunCoordinator) {
+    init(
+        projectsModel: ProjectsViewModel,
+        runCoordinator: ProjectRunCoordinator,
+        localControlController: LocalControlController? = nil,
+        skillController: DevEnvSkillController? = nil
+    ) {
         self.projectsModel = projectsModel
         self.runCoordinator = runCoordinator
+        self.localControlController = localControlController ?? LocalControlController(
+            projectsModel: projectsModel,
+            runCoordinator: runCoordinator
+        )
+        self.skillController = skillController ?? DevEnvSkillController()
     }
 
     private var mainContent: some View {
@@ -1380,7 +1392,10 @@ struct ContentView: View {
             runCoordinator.refreshProjects()
             runCoordinator.refreshRequirements(machineSnapshot: model.snapshot)
         }
-        if page == .settings { settingsDraft = model.autoRefreshSettings }
+        if page == .settings {
+            settingsDraft = model.autoRefreshSettings
+            skillController.refresh()
+        }
     }
 
     private var loadingView: some View {
@@ -4746,6 +4761,157 @@ struct ContentView: View {
                 .padding(10)
             }
 
+            HStack(spacing: 12) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 36, height: 36)
+                    .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AI 技能与本地控制")
+                        .font(.headline)
+                    Text("向本机 AI 工具暴露受限控制接口并自动同步 devenv SKILL")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("启用本地控制服务")
+                                .fontWeight(.medium)
+                            Text(localControlStatusSubtitle)
+                                .font(.callout)
+                                .foregroundStyle(localControlController.lastError != nil ? .red : .secondary)
+                                .textSelection(.enabled)
+                        }
+                        Spacer()
+                        Toggle("启用本地控制服务", isOn: localControlEnabledBinding)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    .padding(.vertical, 6)
+
+                    Divider()
+                        .padding(.vertical, 14)
+
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("启动时自动同步 AI SKILL")
+                                .fontWeight(.medium)
+                            Text("将 devenv SKILL 同步到 ~/.agents/skills/devenv 并为已检测到的 Agent 工具建立软链")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("启动时自动同步 AI SKILL", isOn: autoSyncSkillBinding)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    .padding(.vertical, 6)
+
+                    Divider()
+                        .padding(.vertical, 14)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 16) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Text("devenv SKILL")
+                                        .fontWeight(.medium)
+                                    Text(skillController.report.primaryState.displayTitle)
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(skillStatusColor.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(skillStatusColor)
+                                }
+                                Text(skillVersionSummary)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                Text(skillController.report.primaryPath)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                            Spacer()
+                            HStack(spacing: 8) {
+                                if skillController.report.hasAnyConflict {
+                                    Button("覆盖更新") {
+                                        skillController.sync(force: true)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                } else if skillController.report.primaryState == .notInstalled
+                                    || skillController.report.primaryState == .updateAvailable {
+                                    Button(skillController.report.primaryState == .notInstalled ? "安装" : "更新") {
+                                        skillController.sync(force: false)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                } else {
+                                    Button("重新安装") {
+                                        skillController.sync(force: true)
+                                    }
+                                }
+                                if skillController.report.primaryState != .notInstalled {
+                                    Button("卸载", role: .destructive) {
+                                        skillController.uninstall(force: false)
+                                    }
+                                    .disabled(skillController.report.primaryState.isConflict || skillController.isBusy)
+                                }
+                            }
+                            .disabled(skillController.isBusy)
+                        }
+
+                        if let message = skillController.lastError ?? skillController.report.actionMessage,
+                           !message.isEmpty {
+                            Text(message)
+                                .font(.caption)
+                                .foregroundStyle(skillController.lastError != nil ? .red : .secondary)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text("CLI 软链")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                Text(skillController.report.cliLink.linkPath)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text(skillController.report.cliLink.state.displayTitle)
+                                    .font(.caption)
+                                    .foregroundStyle(linkStatusColor(skillController.report.cliLink.state))
+                            }
+                            let detectedAgents = skillController.report.agentLinks.filter { $0.state != .notDetected }
+                            if !detectedAgents.isEmpty {
+                                ForEach(detectedAgents) { agent in
+                                    HStack(spacing: 8) {
+                                        Text(agent.displayName)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                        Text(agent.linkPath)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer()
+                                        Text(agent.state.displayTitle)
+                                            .font(.caption)
+                                            .foregroundStyle(linkStatusColor(agent.state))
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                    .padding(.vertical, 6)
+                }
+                .padding(10)
+            }
+
             if settingsDraft != model.autoRefreshSettings {
                 HStack {
                     Text("有未保存的修改")
@@ -4760,6 +4926,57 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: 640)
+    }
+
+    private var localControlEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { localControlController.isEnabled },
+            set: { localControlController.setEnabled($0) }
+        )
+    }
+
+    private var autoSyncSkillBinding: Binding<Bool> {
+        Binding(
+            get: { skillController.autoSyncOnLaunch },
+            set: { skillController.setAutoSyncOnLaunch($0) }
+        )
+    }
+
+    private var localControlStatusSubtitle: String {
+        if let error = localControlController.lastError {
+            return "启动失败：\(error)"
+        }
+        if !localControlController.isEnabled {
+            return "已停用（仅允许当前用户通过私有 Socket 0600 访问，不含删除操作）"
+        }
+        let state = localControlController.isListening ? "监听中" : "未监听"
+        return "\(state) · \(localControlController.socketURL.path)"
+    }
+
+    private var skillVersionSummary: String {
+        let bundled = "内置 v\(skillController.report.bundledVersion)（Build \(skillController.report.bundledBuild)）"
+        if let installed = skillController.report.installedVersion {
+            return "已安装 v\(installed)（Build \(skillController.report.installedBuild ?? "?")） · \(bundled)"
+        }
+        return bundled
+    }
+
+    private var skillStatusColor: Color {
+        switch skillController.report.primaryState {
+        case .upToDate: .green
+        case .updateAvailable: .blue
+        case .locallyModified, .unmanagedConflict: .orange
+        case .notInstalled: .secondary
+        case .bundleSourceMissing: .red
+        }
+    }
+
+    private func linkStatusColor(_ state: SkillLinkState) -> Color {
+        switch state {
+        case .linked: .green
+        case .conflict: .orange
+        case .missing, .skippedMountedVolume, .unavailable, .notDetected: .secondary
+        }
     }
 
     private var appVersionDisplay: String {

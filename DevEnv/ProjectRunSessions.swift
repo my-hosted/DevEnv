@@ -413,6 +413,11 @@ protocol ProjectRunProcessEngine: AnyObject {
     ) throws
     func clearTerminal()
     func signalProcessGroups(_ signal: Int32) -> Bool
+    func recentOutputText() -> String
+}
+
+extension ProjectRunProcessEngine {
+    func recentOutputText() -> String { "" }
 }
 
 protocol ProjectRunShellProviding {
@@ -742,6 +747,10 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
         terminal.resetHistory()
     }
 
+    func recentOutputText() -> String {
+        terminal.copyableBufferText()
+    }
+
     func signalProcessGroups(_ signal: Int32) -> Bool {
         if let unresolvedProcessID {
             guard Darwin.kill(unresolvedProcessID, 0) != 0, errno == ESRCH else { return false }
@@ -959,6 +968,7 @@ final class ProjectRunSession: ObservableObject, Identifiable {
 
     var ownedProcessIDs: Set<pid_t>? { engine.ownedProcessIDs }
     var physicalMemoryBytes: UInt64? { engine.physicalMemoryBytes }
+    var recentOutputText: String { engine.recentOutputText() }
 
     fileprivate let engine: any ProjectRunProcessEngine
     fileprivate var pendingStopExitCode: Int32?

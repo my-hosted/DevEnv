@@ -26,7 +26,42 @@
 		1000000000000000000000B1 /* UpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000B2 /* UpdateChecker.swift */; };
 		1000000000000000000000B3 /* UpdateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000B4 /* UpdateView.swift */; };
 		1000000000000000000000B5 /* UpdateCheckerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000B6 /* UpdateCheckerTests.swift */; };
+		1000000000000000000000D1 /* LocalControlProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C1 /* LocalControlProtocol.swift */; };
+		1000000000000000000000D2 /* SkillInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C2 /* SkillInstaller.swift */; };
+		1000000000000000000000D3 /* LocalControlServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C3 /* LocalControlServer.swift */; };
+		1000000000000000000000D4 /* SKILL.md in Copy Bundled Skill */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C4 /* SKILL.md */; };
+		1000000000000000000000D5 /* devenv in Embed CLI */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C6 /* devenv */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		1000000000000000000000D6 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C5 /* main.swift */; };
+		1000000000000000000000D7 /* LocalControlProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C1 /* LocalControlProtocol.swift */; };
+		1000000000000000000000D8 /* SkillInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C2 /* SkillInstaller.swift */; };
+		1000000000000000000000D9 /* SkillInstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C7 /* SkillInstallerTests.swift */; };
+		1000000000000000000000DA /* LocalControlServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C8 /* LocalControlServerTests.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		1000000000000000000000E1 /* Embed CLI */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
+			files = (
+				1000000000000000000000D5 /* devenv in Embed CLI */,
+			);
+			name = "Embed CLI";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1000000000000000000000E2 /* Copy Bundled Skill */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = skills/devenv;
+			dstSubfolderSpec = 7;
+			files = (
+				1000000000000000000000D4 /* SKILL.md in Copy Bundled Skill */,
+			);
+			name = "Copy Bundled Skill";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		100000000000000000000010 /* DevEnv.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DevEnv.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -49,6 +84,14 @@
 		1000000000000000000000B2 /* UpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChecker.swift; sourceTree = "<group>"; };
 		1000000000000000000000B4 /* UpdateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateView.swift; sourceTree = "<group>"; };
 		1000000000000000000000B6 /* UpdateCheckerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCheckerTests.swift; sourceTree = "<group>"; };
+		1000000000000000000000C1 /* LocalControlProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalControlProtocol.swift; sourceTree = "<group>"; };
+		1000000000000000000000C2 /* SkillInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillInstaller.swift; sourceTree = "<group>"; };
+		1000000000000000000000C3 /* LocalControlServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalControlServer.swift; sourceTree = "<group>"; };
+		1000000000000000000000C4 /* SKILL.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = SKILL.md; path = Resources/skills/devenv/SKILL.md; sourceTree = "<group>"; };
+		1000000000000000000000C5 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		1000000000000000000000C6 /* devenv */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = devenv; sourceTree = BUILT_PRODUCTS_DIR; };
+		1000000000000000000000C7 /* SkillInstallerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillInstallerTests.swift; sourceTree = "<group>"; };
+		1000000000000000000000C8 /* LocalControlServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalControlServerTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -67,6 +110,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		100000000000000000000026 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -74,6 +124,7 @@
 			isa = PBXGroup;
 			children = (
 				100000000000000000000031 /* DevEnv */,
+				100000000000000000000034 /* DevEnvCLI */,
 				100000000000000000000033 /* DevEnvTests */,
 				100000000000000000000032 /* Products */,
 			);
@@ -93,15 +144,28 @@
 				1000000000000000000000B2 /* UpdateChecker.swift */,
 				1000000000000000000000B4 /* UpdateView.swift */,
 				10000000000000000000001E /* OverviewAttention.swift */,
+				1000000000000000000000C1 /* LocalControlProtocol.swift */,
+				1000000000000000000000C2 /* SkillInstaller.swift */,
+				1000000000000000000000C3 /* LocalControlServer.swift */,
+				1000000000000000000000C4 /* SKILL.md */,
 				100000000000000000000013 /* Assets.xcassets */,
 			);
 			path = DevEnv;
+			sourceTree = "<group>";
+		};
+		100000000000000000000034 /* DevEnvCLI */ = {
+			isa = PBXGroup;
+			children = (
+				1000000000000000000000C5 /* main.swift */,
+			);
+			path = DevEnvCLI;
 			sourceTree = "<group>";
 		};
 		100000000000000000000032 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				100000000000000000000010 /* DevEnv.app */,
+				1000000000000000000000C6 /* devenv */,
 				100000000000000000000016 /* DevEnvTests.xctest */,
 			);
 			name = Products;
@@ -116,6 +180,8 @@
 				10000000000000000000001C /* ProjectRunSessionsTests.swift */,
 				10000000000000000000001F /* OverviewAttentionTests.swift */,
 				1000000000000000000000B6 /* UpdateCheckerTests.swift */,
+				1000000000000000000000C7 /* SkillInstallerTests.swift */,
+				1000000000000000000000C8 /* LocalControlServerTests.swift */,
 			);
 			path = DevEnvTests;
 			sourceTree = "<group>";
@@ -130,10 +196,13 @@
 				100000000000000000000021 /* Sources */,
 				100000000000000000000020 /* Frameworks */,
 				100000000000000000000022 /* Resources */,
+				1000000000000000000000E1 /* Embed CLI */,
+				1000000000000000000000E2 /* Copy Bundled Skill */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				100000000000000000000097 /* PBXTargetDependency */,
 			);
 			name = DevEnv;
 			packageProductDependencies = (
@@ -142,6 +211,22 @@
 			productName = DevEnv;
 			productReference = 100000000000000000000010 /* DevEnv.app */;
 			productType = "com.apple.product-type.application";
+		};
+		100000000000000000000042 /* DevEnvCLI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 100000000000000000000073 /* Build configuration list for PBXNativeTarget "DevEnvCLI" */;
+			buildPhases = (
+				100000000000000000000025 /* Sources */,
+				100000000000000000000026 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DevEnvCLI;
+			productName = devenv;
+			productReference = 1000000000000000000000C6 /* devenv */;
+			productType = "com.apple.product-type.tool";
 		};
 		100000000000000000000041 /* DevEnvTests */ = {
 			isa = PBXNativeTarget;
@@ -177,6 +262,9 @@
 						CreatedOnToolsVersion = 26.6;
 						TestTargetID = 100000000000000000000040;
 					};
+					100000000000000000000042 = {
+						CreatedOnToolsVersion = 26.6;
+					};
 				};
 			};
 			buildConfigurationList = 100000000000000000000070 /* Build configuration list for PBXProject "DevEnv" */;
@@ -196,6 +284,7 @@
 			projectRoot = "";
 			targets = (
 				100000000000000000000040 /* DevEnv */,
+				100000000000000000000042 /* DevEnvCLI */,
 				100000000000000000000041 /* DevEnvTests */,
 			);
 		};
@@ -228,6 +317,19 @@
 				10000000000000000000000E /* OverviewAttention.swift in Sources */,
 				1000000000000000000000B1 /* UpdateChecker.swift in Sources */,
 				1000000000000000000000B3 /* UpdateView.swift in Sources */,
+				1000000000000000000000D1 /* LocalControlProtocol.swift in Sources */,
+				1000000000000000000000D2 /* SkillInstaller.swift in Sources */,
+				1000000000000000000000D3 /* LocalControlServer.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		100000000000000000000025 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1000000000000000000000D6 /* main.swift in Sources */,
+				1000000000000000000000D7 /* LocalControlProtocol.swift in Sources */,
+				1000000000000000000000D8 /* SkillInstaller.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -241,6 +343,8 @@
 				10000000000000000000000B /* ProjectRunSessionsTests.swift in Sources */,
 				10000000000000000000000F /* OverviewAttentionTests.swift in Sources */,
 				1000000000000000000000B5 /* UpdateCheckerTests.swift in Sources */,
+				1000000000000000000000D9 /* SkillInstallerTests.swift in Sources */,
+				1000000000000000000000DA /* LocalControlServerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -254,6 +358,13 @@
 			remoteGlobalIDString = 100000000000000000000040;
 			remoteInfo = DevEnv;
 		};
+		100000000000000000000096 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 100000000000000000000050 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 100000000000000000000042;
+			remoteInfo = DevEnvCLI;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXTargetDependency section */
@@ -261,6 +372,11 @@
 			isa = PBXTargetDependency;
 			target = 100000000000000000000040 /* DevEnv */;
 			targetProxy = 100000000000000000000091 /* PBXContainerItemProxy */;
+		};
+		100000000000000000000097 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 100000000000000000000042 /* DevEnvCLI */;
+			targetProxy = 100000000000000000000096 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -304,14 +420,14 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.2.10;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.zh826256645.DevEnv;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = macosx;
@@ -327,14 +443,14 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 17;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.2.10;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.zh826256645.DevEnv;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = macosx;
@@ -375,6 +491,36 @@
 			};
 			name = Release;
 		};
+		100000000000000000000066 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_HARDENED_RUNTIME = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_MODULE_NAME = DevEnvCLI;
+				PRODUCT_NAME = devenv;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEVENV_CLI";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		100000000000000000000067 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_HARDENED_RUNTIME = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_MODULE_NAME = DevEnvCLI;
+				PRODUCT_NAME = devenv;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEVENV_CLI";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -401,6 +547,15 @@
 			buildConfigurations = (
 				100000000000000000000064 /* Debug */,
 				100000000000000000000065 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		100000000000000000000073 /* Build configuration list for PBXNativeTarget "DevEnvCLI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				100000000000000000000066 /* Debug */,
+				100000000000000000000067 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

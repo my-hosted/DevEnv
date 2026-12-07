@@ -1,0 +1,928 @@
+import AppKit
+import Darwin
+import Foundation
+import XCTest
+@testable import DevEnv
+
+final class LocalControlServerTests: XCTestCase {
+    private func makeShortTempDir(prefix: String = "devenv-ctrl") throws -> URL {
+        let dir = URL(fileURLWithPath: "/tmp/\(prefix)-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @MainActor
+    private func makeModels(in directory: URL) -> (ProjectsViewModel, ProjectRunCoordinator, FakeControlProcessEngineBox) {
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("project-records.json"))
+        let projectsModel = ProjectsViewModel(store: store)
+        let box = FakeControlProcessEngineBox()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: projectsModel,
+            makeEngine: {
+                let engine = FakeControlProcessEngine()
+                box.engines.append(engine)
+                return engine
+            },
+            shellProvider: FakeControlShellProvider(),
+            scheduler: FakeControlScheduler()
+        )
+        return (projectsModel, coordinator, box)
+    }
+
+    // MARK: - Socket Permissions & Ping
+
+    @MainActor
+    func testSocketPermissionsAre0600AndPingWorksOverUnixSocket() async throws {
+        let tempDir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let runDir = tempDir.appendingPathComponent("run", isDirectory: true)
+        let socketURL = runDir.appendingPathComponent("c.sock")
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            socketPathProvider: { socketURL.path },
+            appVersion: "0.2.10",
+            appBuild: "16"
+        )
+        let server = LocalControlUnixSocketServer(socketURL: socketURL) { request in
+            await handler.handle(request)
+        }
+        try server.start()
+        defer { server.stop() }
+
+        var dirStat = stat()
+        XCTAssertEqual(lstat(runDir.path, &dirStat), 0)
+        XCTAssertEqual(dirStat.st_mode & 0o777, 0o700, "Unix Socket 父目录权限必须严格限定为 0700")
+
+        var st = stat()
+        XCTAssertEqual(lstat(socketURL.path, &st), 0)
+        XCTAssertEqual(st.st_mode & 0o777, 0o600, "Unix Socket 权限必须严格限定为 0600")
+        XCTAssertEqual(st.st_mode & S_IFMT, S_IFSOCK)
+
+        let socketPath = socketURL.path
+        let response = try await Task.detached {
+            try LocalControlSocketIO.send(
+                LocalControlRequest(action: LocalControlAction.ping.rawValue),
+                to: socketPath
+            )
+        }.value
+        XCTAssertTrue(response.ok)
+        XCTAssertEqual(response.data?.ping?.appVersion, "0.2.10")
+        XCTAssertEqual(response.data?.ping?.appBuild, "16")
+        XCTAssertEqual(response.data?.ping?.schemaVersion, 9)
+
+        server.stop()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: socketURL.path))
+    }
+
+    @MainActor
+    func testSocketStartCleansStaleSocketAndRefusesToDeleteRegularFile() throws {
+        let tempDir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Pre-existing regular file at socket path must NOT be deleted.
+        let runDir = tempDir.appendingPathComponent("run", isDirectory: true)
+        try FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let regularFile = runDir.appendingPathComponent("not-a-sock")
+        try Data("precious".utf8).write(to: regularFile)
+
+        let serverOverFile = LocalControlUnixSocketServer(socketURL: regularFile) { request in
+            .failure(id: request.id, code: "unused", message: "unused")
+        }
+        XCTAssertThrowsError(try serverOverFile.start()) { error in
+            guard case LocalControlTransportError.unsafeSocketPath = error else {
+                return XCTFail("期望 unsafeSocketPath，实际为 \(error)")
+            }
+        }
+        XCTAssertEqual(try String(contentsOf: regularFile, encoding: .utf8), "precious")
+
+        // 2. Stale AF_UNIX socket left behind by dead process is safely cleaned and rebound.
+        let staleSocketURL = runDir.appendingPathComponent("stale.sock")
+        var addr = try LocalControlSocketIO.makeUnixAddress(path: staleSocketURL.path)
+        let deadFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(deadFD, 0)
+        let bound = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(deadFD, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(bound, 0)
+        Darwin.close(deadFD) // leaves stale S_IFSOCK on disk
+
+        let server = LocalControlUnixSocketServer(socketURL: staleSocketURL) { request in
+            .success(id: request.id, data: LocalControlResponsePayload())
+        }
+        XCTAssertNoThrow(try server.start())
+        server.stop()
+    }
+
+    @MainActor
+    func testSocketHandlesMalformedJSONOversizedPayloadAndConcurrentBurst() async throws {
+        let tempDir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let socketURL = tempDir.appendingPathComponent("run/burst.sock")
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            socketPathProvider: { socketURL.path }
+        )
+        let server = LocalControlUnixSocketServer(
+            socketURL: socketURL,
+            maxMessageBytes: 1024,
+            maxConcurrentConnections: 16
+        ) { request in
+            await handler.handle(request)
+        }
+        try server.start()
+        defer { server.stop() }
+
+        let socketPath = socketURL.path
+
+        func sendRawLine(_ raw: String) async throws -> LocalControlResponse {
+            try await Task.detached {
+                var address = try LocalControlSocketIO.makeUnixAddress(path: socketPath)
+                let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+                guard fd >= 0 else { throw LocalControlTransportError.connectionFailed(errno, "socket") }
+                defer { Darwin.close(fd) }
+                LocalControlSocketIO.configureSocketTimeouts(fd: fd, timeoutSeconds: 5.0)
+                let rc = withUnsafePointer(to: &address) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                        Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    }
+                }
+                guard rc == 0 else { throw LocalControlTransportError.connectionFailed(errno, "connect") }
+                try LocalControlSocketIO.writeLine(Data(raw.utf8), to: fd)
+                let respData = try LocalControlSocketIO.readLine(from: fd, timeoutSeconds: 5.0)
+                return try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: respData)
+            }.value
+        }
+
+        // 1. Malformed JSON
+        let malformed = try await sendRawLine("{not valid json")
+        XCTAssertFalse(malformed.ok)
+        XCTAssertEqual(malformed.error?.code, "invalid_request")
+
+        // 2. Oversized payload (> 1024 bytes)
+        let oversized = try await sendRawLine("{\"id\":\"1\",\"action\":\"ping\",\"name\":\"" + String(repeating: "a", count: 1500) + "\"}")
+        XCTAssertFalse(oversized.ok)
+        XCTAssertEqual(oversized.error?.code, "payload_too_large")
+
+        // 3. Concurrent burst of 12 simultaneous pings (run blocking client calls on GCD so Swift cooperative pool is not starved)
+        let results = try await withThrowingTaskGroup(of: Bool.self) { group in
+            for _ in 0..<12 {
+                group.addTask {
+                    try await withCheckedThrowingContinuation { continuation in
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            do {
+                                let resp = try LocalControlSocketIO.send(
+                                    LocalControlRequest(action: LocalControlAction.ping.rawValue),
+                                    to: socketPath,
+                                    timeoutSeconds: 5.0
+                                )
+                                continuation.resume(returning: resp.ok)
+                            } catch {
+                                continuation.resume(throwing: error)
+                            }
+                        }
+                    }
+                }
+            }
+            var okCount = 0
+            for try await ok in group where ok {
+                okCount += 1
+            }
+            return okCount
+        }
+        XCTAssertEqual(results, 12)
+    }
+
+    @MainActor
+    func testLargeResponseOver32KBTransfersCompletelyOverUnixSocket() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-big")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (projectsModel, coordinator, engineBox) = makeModels(in: tempDir)
+        let socketURL = tempDir.appendingPathComponent("run/big.sock")
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            socketPathProvider: { socketURL.path }
+        )
+        let server = LocalControlUnixSocketServer(socketURL: socketURL) { request in
+            await handler.handle(request)
+        }
+        try server.start()
+        defer { server.stop() }
+
+        let cfgResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Big Logs Service",
+            command: "echo big",
+            workingDirectory: tempDir.path
+        ))
+        let cfgID = try XCTUnwrap(cfgResp.data?.configurationMutation?.configuration.id)
+        _ = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runStart.rawValue,
+            configurationID: cfgID,
+            waitSeconds: 0.2
+        ))
+
+        // Build >64KB of multi-line log output (8x macOS AF_UNIX 8KB default SO_SNDBUF).
+        let lineCount = 800
+        let expectedLines = (1...lineCount).map { idx in
+            String(format: "[%04d] payload-%@-end", idx, String(repeating: "x", count: 72))
+        }
+        let expectedOutput = expectedLines.joined(separator: "\n")
+        XCTAssertGreaterThan(expectedOutput.utf8.count, 64 * 1024)
+        try XCTUnwrap(engineBox.engines.first).outputText = expectedOutput
+
+        let socketPath = socketURL.path
+        let logsResp: LocalControlResponse = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let resp = try LocalControlSocketIO.send(
+                        LocalControlRequest(
+                            action: LocalControlAction.runLogs.rawValue,
+                            configurationID: cfgID,
+                            tailLines: lineCount + 10
+                        ),
+                        to: socketPath,
+                        timeoutSeconds: 10.0
+                    )
+                    continuation.resume(returning: resp)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+
+        XCTAssertTrue(logsResp.ok)
+        XCTAssertEqual(logsResp.data?.logs?.totalLines, lineCount)
+        XCTAssertEqual(logsResp.data?.logs?.output, expectedOutput)
+    }
+
+    // MARK: - Non-Destructive Boundary
+
+    @MainActor
+    func testDestructiveAndUnknownActionsAreRejected() async throws {
+        let tempDir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] }
+        )
+
+        for action in ["workspace.delete", "project.delete", "config.delete", "store.reset", "process.kill"] {
+            let response = await handler.handle(LocalControlRequest(action: action))
+            XCTAssertFalse(response.ok)
+            XCTAssertEqual(response.error?.code, "unsupported_action")
+        }
+    }
+
+    // MARK: - Idempotent Workspace / Project / Config Mutations
+
+    @MainActor
+    func testWorkspaceProjectAndConfigCreationAreIdempotentAndKeepSelectedWorkspace() async throws {
+        let tempDir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projectDir = tempDir.appendingPathComponent("demo-app", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let originalSelectedWorkspace = projectsModel.document.selectedWorkspaceID
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] }
+        )
+
+        let ws1 = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceCreate.rawValue,
+            name: "Demo Suite"
+        ))
+        XCTAssertTrue(ws1.ok)
+        XCTAssertEqual(ws1.data?.workspaceMutation?.created, true)
+        let wsID = try XCTUnwrap(ws1.data?.workspaceMutation?.workspace.id)
+        XCTAssertEqual(projectsModel.document.selectedWorkspaceID, originalSelectedWorkspace, "AI 创建工作区不应抢占用户当前选中的工作区")
+
+        let ws2 = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceCreate.rawValue,
+            name: "demo suite"
+        ))
+        XCTAssertTrue(ws2.ok)
+        XCTAssertEqual(ws2.data?.workspaceMutation?.created, false)
+        XCTAssertEqual(ws2.data?.workspaceMutation?.workspace.id, wsID)
+
+        let proj1 = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectAdd.rawValue,
+            workspaceID: wsID,
+            projectPath: projectDir.path,
+            environmentInjectionCommand: "source .env.development"
+        ))
+        XCTAssertTrue(proj1.ok)
+        XCTAssertEqual(proj1.data?.projectMutation?.created, true)
+        XCTAssertEqual(proj1.data?.projectMutation?.project.availability, "available")
+        XCTAssertEqual(proj1.data?.projectMutation?.project.environmentInjectionCommand, "source .env.development")
+        let projID = try XCTUnwrap(proj1.data?.projectMutation?.project.id)
+
+        let proj2 = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectAdd.rawValue,
+            projectPath: projectDir.path
+        ))
+        XCTAssertTrue(proj2.ok)
+        XCTAssertEqual(proj2.data?.projectMutation?.created, false)
+        XCTAssertEqual(proj2.data?.projectMutation?.project.id, projID)
+        XCTAssertEqual(proj2.data?.projectMutation?.workspace.id, wsID)
+
+        let cfg1 = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            workspaceID: wsID,
+            projectID: projID,
+            name: "Web Dev",
+            command: "npm run dev -- --port 5173",
+            workingDirectory: ".",
+            webURL: "http://localhost:5173"
+        ))
+        XCTAssertTrue(cfg1.ok)
+        XCTAssertEqual(cfg1.data?.configurationMutation?.created, true)
+        let cfgID = try XCTUnwrap(cfg1.data?.configurationMutation?.configuration.id)
+
+        let cfg2 = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            workspaceID: wsID,
+            projectID: projID,
+            name: "Web Dev",
+            command: "npm run dev -- --port 5173",
+            workingDirectory: "."
+        ))
+        XCTAssertTrue(cfg2.ok)
+        XCTAssertEqual(cfg2.data?.configurationMutation?.created, false)
+        XCTAssertEqual(cfg2.data?.configurationMutation?.configuration.id, cfgID)
+
+        let updated = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configUpdate.rawValue,
+            configurationID: cfgID,
+            command: "npm run dev -- --port 5174",
+            webURL: "http://localhost:5174"
+        ))
+        XCTAssertTrue(updated.ok)
+        XCTAssertEqual(updated.data?.configurationMutation?.configuration.command, "npm run dev -- --port 5174")
+        XCTAssertEqual(updated.data?.configurationMutation?.configuration.webURL, "http://localhost:5174")
+
+        // project.setEnvInjection set & clear
+        let envSet = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectSetEnvInjection.rawValue,
+            projectID: projID,
+            environmentInjectionCommand: "export APP_ENV=dev"
+        ))
+        XCTAssertTrue(envSet.ok)
+        XCTAssertEqual(envSet.data?.projectMutation?.project.environmentInjectionCommand, "export APP_ENV=dev")
+
+        let envClear = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectSetEnvInjection.rawValue,
+            projectID: projID,
+            clearEnvironmentInjection: true
+        ))
+        XCTAssertTrue(envClear.ok)
+        XCTAssertNil(envClear.data?.projectMutation?.project.environmentInjectionCommand)
+    }
+
+    @MainActor
+    func testSameNameConfigsAcrossDifferentProjectsInSameWorkspaceDoNotCollide() async throws {
+        let tempDir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let webDir = tempDir.appendingPathComponent("web", isDirectory: true)
+        let apiDir = tempDir.appendingPathComponent("api", isDirectory: true)
+        try FileManager.default.createDirectory(at: webDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: apiDir, withIntermediateDirectories: true)
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] }
+        )
+
+        let wsResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceCreate.rawValue,
+            name: "Monorepo"
+        ))
+        let wsID = try XCTUnwrap(wsResp.data?.workspaceMutation?.workspace.id)
+
+        let webProjResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectAdd.rawValue,
+            workspaceID: wsID,
+            projectPath: webDir.path
+        ))
+        let webProjID = try XCTUnwrap(webProjResp.data?.projectMutation?.project.id)
+
+        let apiProjResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectAdd.rawValue,
+            workspaceID: wsID,
+            projectPath: apiDir.path
+        ))
+        let apiProjID = try XCTUnwrap(apiProjResp.data?.projectMutation?.project.id)
+
+        let webCfg = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            workspaceID: wsID,
+            projectID: webProjID,
+            name: "dev",
+            command: "npm run dev -- --port 5173",
+            workingDirectory: "."
+        ))
+        XCTAssertEqual(webCfg.data?.configurationMutation?.created, true)
+
+        let apiCfg = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            workspaceID: wsID,
+            projectID: apiProjID,
+            name: "dev",
+            command: "npm run dev -- --port 8080",
+            workingDirectory: "."
+        ))
+        XCTAssertEqual(apiCfg.data?.configurationMutation?.created, true, "同工作区不同项目创建同名配置不得跨项目误复用")
+        XCTAssertNotEqual(
+            webCfg.data?.configurationMutation?.configuration.id,
+            apiCfg.data?.configurationMutation?.configuration.id
+        )
+
+        let webCfgReuse = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            workspaceID: wsID,
+            projectID: webProjID,
+            name: "dev",
+            command: "npm run dev -- --port 5173",
+            workingDirectory: "."
+        ))
+        XCTAssertEqual(webCfgReuse.data?.configurationMutation?.created, false)
+        XCTAssertEqual(
+            webCfgReuse.data?.configurationMutation?.configuration.id,
+            webCfg.data?.configurationMutation?.configuration.id
+        )
+    }
+
+    // MARK: - Run Lifecycle & Logs
+
+    @MainActor
+    func testRunStartStatusLogsStopAndRestartThroughControlHandler() async throws {
+        let tempDir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projectDir = tempDir.appendingPathComponent("api-app", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+
+        let (projectsModel, coordinator, engineBox) = makeModels(in: tempDir)
+        let fakeListener = LocalServiceSnapshot(
+            processName: "node",
+            pid: 42420,
+            bindings: [ListenerBinding(address: "127.0.0.1", port: 8081, family: .ipv4)]
+        )
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [fakeListener] }
+        )
+
+        let projResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectAdd.rawValue,
+            projectPath: projectDir.path
+        ))
+        let projID = try XCTUnwrap(projResp.data?.projectMutation?.project.id)
+
+        let cfgResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            projectID: projID,
+            name: "API Dev",
+            command: "node server.js --port 8081",
+            workingDirectory: ".",
+            webURL: "http://localhost:8081"
+        ))
+        let cfgID = try XCTUnwrap(cfgResp.data?.configurationMutation?.configuration.id)
+
+        let startResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runStart.rawValue,
+            configurationID: cfgID,
+            waitSeconds: 0.2
+        ))
+        XCTAssertTrue(startResp.ok)
+        let engine = try XCTUnwrap(engineBox.engines.first)
+        engine.ownedProcessIDs = [42420]
+        engine.outputText = "booting api\nlistening on http://127.0.0.1:8081\nready"
+
+        let statusResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.status.rawValue,
+            configurationID: cfgID
+        ))
+        XCTAssertTrue(statusResp.ok)
+        let item = try XCTUnwrap(statusResp.data?.status?.configurations.first)
+        XCTAssertEqual(item.sessionState, "running")
+        XCTAssertTrue(item.isRunning)
+        XCTAssertEqual(item.listeners.map(\.port), [8081])
+
+        let logsResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runLogs.rawValue,
+            configurationID: cfgID,
+            tailLines: 2
+        ))
+        XCTAssertTrue(logsResp.ok)
+        XCTAssertEqual(logsResp.data?.logs?.totalLines, 3)
+        XCTAssertEqual(logsResp.data?.logs?.output, "listening on http://127.0.0.1:8081\nready")
+
+        let stopResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runStop.rawValue,
+            configurationID: cfgID
+        ))
+        XCTAssertTrue(stopResp.ok)
+        XCTAssertTrue(engine.interruptCalled)
+
+        // Verify run.restart re-executes the configuration cleanly.
+        engine.executeCount = 0
+        let restartResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runRestart.rawValue,
+            configurationID: cfgID,
+            waitSeconds: 0.2
+        ))
+        XCTAssertTrue(restartResp.ok)
+        XCTAssertEqual(restartResp.data?.runAction?.action, "restart")
+        XCTAssertGreaterThanOrEqual(engine.executeCount, 1)
+    }
+
+    @MainActor
+    func testPortRecommendProbeRunsOffMainThreadAndTimeoutHasHeadroom() async throws {
+        XCTAssertGreaterThanOrEqual(
+            LocalControlConfiguration.defaultClientTimeoutSeconds,
+            30.0,
+            "客户端超时应大于服务端最大 waitSeconds(15s) 并留有余量"
+        )
+        let tempDir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+
+        final class Flag: @unchecked Sendable {
+            let lock = NSLock()
+            var sawBackgroundThread = false
+        }
+        let flag = Flag()
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            canBindPort: { _ in
+                flag.lock.lock()
+                flag.sawBackgroundThread = !Thread.isMainThread
+                flag.lock.unlock()
+                return true
+            }
+        )
+        let resp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.portsRecommend.rawValue,
+            preferredPort: 14567
+        ))
+        XCTAssertTrue(resp.ok)
+        XCTAssertEqual(resp.data?.portRecommendation?.recommendedPort, 14567)
+        XCTAssertTrue(flag.sawBackgroundThread, "端口 bind 探测必须在后台线程执行，不得阻塞主线程")
+    }
+
+    @MainActor
+    func testBackgroundLaunchSuppressesAutoUpdateWindow() async throws {
+        let tempDir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let delegate = DevEnvAppDelegate(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            launchedInBackground: true
+        )
+        XCTAssertTrue(delegate.launchedInBackground)
+        await delegate.autoCheckForUpdatesOnLaunch()
+        XCTAssertTrue(delegate.suppressedAutoUpdateOnLaunch, "--background 启动必须抑制自动更新弹窗")
+    }
+
+    func testBundledSkillMarkdownMatchesControlProtocolFields() throws {
+        let testBundleURL = Bundle(for: Self.self).bundleURL
+        let appBundleURL = testBundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let skillURL = appBundleURL.appendingPathComponent("Contents/Resources/skills/devenv/SKILL.md")
+        let content = try String(contentsOf: skillURL, encoding: .utf8)
+        XCTAssertFalse(content.contains("preferredPortConflict.ownedByConfigurationID"))
+        XCTAssertTrue(content.contains("preferredPortConflict.hasExternalProcess"))
+        XCTAssertTrue(content.contains("liveListeners[].ownedByConfigurationID"))
+        XCTAssertTrue(content.contains("recommendedPort"))
+        XCTAssertTrue(content.contains("/Applications/DevEnv.app/Contents/Helpers/devenv"))
+    }
+
+    // MARK: - Dual-Source Port Extraction & Safe Recommendation
+
+    func testDualSourcePortInspectionAndRecommendationReportsExternalConflict() throws {
+        let ws = Workspace(id: "ws-1", name: "App")
+        let cfg1 = ProjectRunConfiguration(
+            id: "cfg-1",
+            name: "Frontend",
+            command: "vite --port 3000",
+            workingDirectory: "/tmp",
+            webURL: "http://localhost:3000",
+            workspaceID: ws.id
+        )
+        let cfg2 = ProjectRunConfiguration(
+            id: "cfg-2",
+            name: "Backend",
+            command: "PORT=3001 uvicorn main:app --reload",
+            workingDirectory: "/tmp",
+            workspaceID: ws.id
+        )
+        let liveServices = [
+            LocalServiceSnapshot(
+                processName: "python3",
+                pid: 9001,
+                bindings: [ListenerBinding(address: "127.0.0.1", port: 3002, family: .ipv4)]
+            ),
+            LocalServiceSnapshot(
+                processName: "node",
+                pid: 9002,
+                bindings: [ListenerBinding(address: "127.0.0.1", port: 3000, family: .ipv4)]
+            ),
+        ]
+
+        let ports = DevEnvPortInspector.inspectPorts(
+            liveServices: liveServices,
+            configurations: [cfg1, cfg2],
+            workspaces: [ws],
+            ownedProcessIDsByConfig: ["cfg-1": [9002]]
+        )
+        XCTAssertEqual(ports.occupiedPorts, [3000, 3001, 3002])
+
+        // Preferred port 3002 is occupied by an EXTERNAL process (not DevEnv) -> must report external conflict and recommend 3003.
+        let recExternal = try XCTUnwrap(DevEnvPortInspector.recommendPort(
+            preferredPort: 3002,
+            rangeStart: 3000,
+            rangeEnd: 3100,
+            portsPayload: ports,
+            canBindPort: { $0 != 3002 && $0 != 3000 }
+        ))
+        XCTAssertFalse(recExternal.preferredPortAvailable)
+        XCTAssertEqual(recExternal.recommendedPort, 3003)
+        XCTAssertEqual(recExternal.preferredPortConflict?.hasExternalProcess, true)
+        XCTAssertEqual(recExternal.preferredPortConflict?.isOwnedByDevEnv, false)
+
+        // Preferred port 3001 is occupied by a STOPPED DevEnv config -> must avoid it and recommend 3003!
+        let recConfig = try XCTUnwrap(DevEnvPortInspector.recommendPort(
+            preferredPort: 3001,
+            rangeStart: 3000,
+            rangeEnd: 3100,
+            portsPayload: ports,
+            canBindPort: { $0 != 3002 && $0 != 3000 }
+        ))
+        XCTAssertFalse(recConfig.preferredPortAvailable)
+        XCTAssertEqual(recConfig.recommendedPort, 3003)
+        XCTAssertEqual(recConfig.preferredPortConflict?.isOwnedByDevEnv, true)
+        XCTAssertEqual(recConfig.preferredPortConflict?.hasExternalProcess, false)
+
+        // Reserved database port 5432 is skipped during auto-scan when not preferred.
+        let recSkipReserved = try XCTUnwrap(DevEnvPortInspector.recommendPort(
+            preferredPort: nil,
+            rangeStart: 5432,
+            rangeEnd: 5440,
+            portsPayload: ports,
+            canBindPort: { _ in true }
+        ))
+        XCTAssertEqual(recSkipReserved.recommendedPort, 5433)
+    }
+
+    // MARK: - Controller Lifecycle
+
+    @MainActor
+    func testLocalControlControllerToggleStartsAndStopsSocket() throws {
+        let tempDir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "DevEnvTests.\(UUID().uuidString)"))
+        let socketURL = tempDir.appendingPathComponent("ctrl.sock")
+
+        let controller = LocalControlController(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            socketURL: socketURL,
+            defaults: defaults,
+            scanLocalServices: { [] }
+        )
+        XCTAssertTrue(controller.isEnabled)
+        controller.startIfEnabled()
+        XCTAssertTrue(controller.isListening)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: socketURL.path))
+
+        controller.setEnabled(false)
+        XCTAssertFalse(controller.isEnabled)
+        XCTAssertFalse(controller.isListening)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: socketURL.path))
+
+        controller.setEnabled(true)
+        XCTAssertTrue(controller.isListening)
+        controller.stop()
+    }
+
+    // MARK: - End-to-End Bundled CLI Binary
+
+    @MainActor
+    func testBundledCLIBinaryEndToEndAgainstIsolatedSocketAndHome() async throws {
+        let testBundleURL = Bundle(for: Self.self).bundleURL
+        let appBundleURL = testBundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cliBinaryURL = appBundleURL.appendingPathComponent("Contents/Helpers/devenv")
+        guard FileManager.default.isExecutableFile(atPath: cliBinaryURL.path) else {
+            return XCTFail("未找到打包进 DevEnv.app 的 CLI 可执行文件：\(cliBinaryURL.path)")
+        }
+
+        let tempDir = try makeShortTempDir(prefix: "devenv-e2e")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let socketURL = tempDir.appendingPathComponent("e2e.sock")
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            canBindPort: { _ in true },
+            socketPathProvider: { socketURL.path }
+        )
+        let server = LocalControlUnixSocketServer(socketURL: socketURL) { request in
+            await handler.handle(request)
+        }
+        try server.start()
+        defer { server.stop() }
+
+        let fakeHome = tempDir.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeHome.appendingPathComponent(".claude", isDirectory: true), withIntermediateDirectories: true)
+
+        let socketPath = socketURL.path
+        let fakeHomePath = fakeHome.path
+        func runCLI(_ arguments: [String]) async throws -> (status: Int32, stdout: String, stderr: String) {
+            try await Task.detached {
+                let process = Process()
+                process.executableURL = cliBinaryURL
+                process.arguments = arguments
+                var env = ProcessInfo.processInfo.environment
+                env["DEVENV_SOCKET"] = socketPath
+                env["DEVENV_NO_LAUNCH"] = "1"
+                env["DEVENV_HOME"] = fakeHomePath
+                process.environment = env
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                process.standardOutput = outPipe
+                process.standardError = errPipe
+                try process.run()
+                process.waitUntilExit()
+                let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                return (process.terminationStatus, stdout, stderr)
+            }.value
+        }
+
+        // 1. ping
+        let ping = try await runCLI(["ping", "--json"])
+        XCTAssertEqual(ping.status, 0, ping.stderr)
+        let pingResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(ping.stdout.utf8))
+        XCTAssertTrue(pingResp.ok)
+        XCTAssertEqual(pingResp.data?.ping?.schemaVersion, 9)
+
+        // 2. workspace create + config create + port find
+        let ws = try await runCLI(["workspace", "create", "--name", "E2E Workspace", "--json"])
+        XCTAssertEqual(ws.status, 0, ws.stderr)
+        let wsResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(ws.stdout.utf8))
+        let wsID = try XCTUnwrap(wsResp.data?.workspaceMutation?.workspace.id)
+
+        let cfg = try await runCLI([
+            "config", "create",
+            "--workspace", wsID,
+            "--name", "Web Dev",
+            "--command", "npm run dev -- --port 14321",
+            "--cwd", tempDir.path,
+            "--web-url", "http://localhost:14321",
+            "--json",
+        ])
+        XCTAssertEqual(cfg.status, 0, cfg.stderr)
+
+        let portFind = try await runCLI(["port", "find", "--prefer", "14321", "--start", "14320", "--end", "14330", "--json"])
+        XCTAssertEqual(portFind.status, 0, portFind.stderr)
+        let portResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(portFind.stdout.utf8))
+        XCTAssertEqual(portResp.data?.portRecommendation?.preferredPortAvailable, false)
+        XCTAssertEqual(portResp.data?.portRecommendation?.recommendedPort, 14322)
+
+        // 3. skill install / status / uninstall (isolated in fakeHome)
+        let skillInstall = try await runCLI(["skill", "install", "--json"])
+        XCTAssertEqual(skillInstall.status, 0, skillInstall.stderr)
+        let installReport = try LocalControlSocketIO.makeDecoder().decode(SkillInstallationReport.self, from: Data(skillInstall.stdout.utf8))
+        XCTAssertEqual(installReport.primaryState, .upToDate)
+        XCTAssertEqual(installReport.agentLinks.first(where: { $0.id == "claude" })?.state, .linked)
+
+        let skillUninstall = try await runCLI(["skill", "uninstall", "--json"])
+        XCTAssertEqual(skillUninstall.status, 0, skillUninstall.stderr)
+        let uninstallReport = try LocalControlSocketIO.makeDecoder().decode(SkillInstallationReport.self, from: Data(skillUninstall.stdout.utf8))
+        XCTAssertEqual(uninstallReport.primaryState, .notInstalled)
+
+        // 4. Bare-name invocation through a PATH symlink (REV-001 regression)
+        let pathBinDir = tempDir.appendingPathComponent("path-bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: pathBinDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: pathBinDir.appendingPathComponent("devenv").path,
+            withDestinationPath: cliBinaryURL.path
+        )
+
+        func runBareCLI(_ arguments: [String]) async throws -> (status: Int32, stdout: String, stderr: String) {
+            try await Task.detached {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                process.arguments = ["devenv"] + arguments
+                var env = ProcessInfo.processInfo.environment
+                env["PATH"] = "\(pathBinDir.path):/usr/bin:/bin"
+                env["DEVENV_SOCKET"] = socketPath
+                env["DEVENV_NO_LAUNCH"] = "1"
+                env["DEVENV_HOME"] = fakeHomePath
+                process.environment = env
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                process.standardOutput = outPipe
+                process.standardError = errPipe
+                try process.run()
+                process.waitUntilExit()
+                let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                return (process.terminationStatus, stdout, stderr)
+            }.value
+        }
+
+        let bareVersion = try await runBareCLI(["--version", "--json"])
+        XCTAssertEqual(bareVersion.status, 0, bareVersion.stderr)
+        XCTAssertFalse(bareVersion.stdout.contains("\"0.0.0\""), "通过 PATH 裸名调用必须正确解析 .app 版本：\(bareVersion.stdout)")
+
+        let bareStatus = try await runBareCLI(["skill", "status", "--json"])
+        XCTAssertEqual(bareStatus.status, 0, bareStatus.stderr)
+        let bareStatusReport = try LocalControlSocketIO.makeDecoder().decode(SkillInstallationReport.self, from: Data(bareStatus.stdout.utf8))
+        XCTAssertEqual(bareStatusReport.primaryState, .notInstalled)
+        XCTAssertNotEqual(bareStatusReport.bundledVersion, "0.0.0")
+
+        let bareInstall = try await runBareCLI(["skill", "install", "--json"])
+        XCTAssertEqual(bareInstall.status, 0, bareInstall.stderr)
+        let bareInstallReport = try LocalControlSocketIO.makeDecoder().decode(SkillInstallationReport.self, from: Data(bareInstall.stdout.utf8))
+        XCTAssertEqual(bareInstallReport.primaryState, .upToDate)
+    }
+}
+
+// MARK: - Test Doubles
+
+@MainActor
+private final class FakeControlProcessEngineBox {
+    var engines: [FakeControlProcessEngine] = []
+}
+
+@MainActor
+private final class FakeControlProcessEngine: ProjectRunProcessEngine {
+    let terminalView = NSView()
+    var onExit: ((Int32?) -> Void)?
+    var onShellState: ((Bool, Int32?) -> Void)?
+    var onUserInterrupt: (() -> Void)?
+    var ownedProcessIDs: Set<pid_t>? = []
+    var physicalMemoryBytes: UInt64?
+    var isShellReady = false
+    var outputText = ""
+    var interruptCalled = false
+    var executeCount = 0
+
+    func startShell(executable _: String, workingDirectory _: String) throws {
+        isShellReady = true
+        onShellState?(true, 0)
+    }
+
+    func execute(command _: String, workingDirectory _: String) throws {
+        executeCount += 1
+        isShellReady = false
+        onShellState?(false, nil)
+    }
+
+    func interrupt() -> Bool {
+        interruptCalled = true
+        isShellReady = true
+        onShellState?(true, 130)
+        return true
+    }
+
+    func start(executable _: String, arguments _: [String], loginName _: String, workingDirectory _: String) throws {}
+    func clearTerminal() { outputText = "" }
+    func signalProcessGroups(_: Int32) -> Bool { true }
+    func recentOutputText() -> String { outputText }
+}
+
+private struct FakeControlShellProvider: ProjectRunShellProviding {
+    func defaultLoginShell() throws -> String { "/bin/zsh" }
+}
+
+@MainActor
+private struct FakeControlScheduler: ProjectRunScheduling {
+    func schedule(after _: Duration, _: @escaping () -> Void) {}
+}

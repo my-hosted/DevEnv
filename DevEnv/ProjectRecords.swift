@@ -1277,7 +1277,7 @@ final class ProjectsViewModel: ObservableObject {
     }
 
     @discardableResult
-    func createWorkspace(name: String) -> Workspace? {
+    func createWorkspace(name: String, select: Bool = true) -> Workspace? {
         guard !mutationsArePaused else { return nil }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
@@ -1287,7 +1287,9 @@ final class ProjectsViewModel: ObservableObject {
         let workspace = Workspace(id: UUID().uuidString, name: name)
         guard applyDocumentChange({
             $0.workspaces.append(workspace)
-            $0.selectedWorkspaceID = workspace.id
+            if select {
+                $0.selectedWorkspaceID = workspace.id
+            }
         }) else { return nil }
         return workspace
     }
@@ -1409,6 +1411,7 @@ final class ProjectsViewModel: ObservableObject {
     @discardableResult
     func createRunConfiguration(
         projectID: String? = nil,
+        workspaceID: String? = nil,
         name: String,
         command: String,
         workingDirectory: String,
@@ -1418,9 +1421,12 @@ final class ProjectsViewModel: ObservableObject {
         sourceIdentity: String? = nil,
         sourceProjectID: String? = nil
     ) -> ProjectRunConfiguration? {
+        let targetWorkspaceID = workspaceID ?? document.selectedWorkspaceID
         guard !mutationsArePaused,
-              document.workspaces.contains(where: { $0.id == document.selectedWorkspaceID }),
-              (projectID == nil || workspaceRecords.contains(where: { $0.id == projectID })) else { return nil }
+              document.workspaces.contains(where: { $0.id == targetWorkspaceID }),
+              (projectID == nil || document.records.contains(where: { $0.id == projectID && $0.workspaceID == targetWorkspaceID })) else {
+            return nil
+        }
         do {
             let input = try normalizedRunConfigurationInput(
                 projectID: projectID,
@@ -1429,7 +1435,8 @@ final class ProjectsViewModel: ObservableObject {
                 workingDirectory: workingDirectory,
                 webURL: webURL,
                 autoOpenWeb: autoOpenWeb,
-                autoOpenWebDelaySeconds: autoOpenWebDelaySeconds
+                autoOpenWebDelaySeconds: autoOpenWebDelaySeconds,
+                workspaceID: targetWorkspaceID
             )
             let sourceIdentity = sourceIdentity?.trimmingCharacters(in: .whitespacesAndNewlines)
             let configuration = ProjectRunConfiguration(
@@ -1442,7 +1449,7 @@ final class ProjectsViewModel: ObservableObject {
                 autoOpenWebDelaySeconds: input.autoOpenWebDelaySeconds,
                 sourceIdentity: sourceIdentity?.isEmpty == false ? sourceIdentity : nil,
                 sourceProjectID: sourceIdentity?.isEmpty == false ? (sourceProjectID ?? projectID) : nil,
-                workspaceID: document.selectedWorkspaceID
+                workspaceID: targetWorkspaceID
             )
             guard applyDocumentChange({ $0.runConfigurations.append(configuration) }) else { return nil }
             resultMessage = "已创建运行配置“\(configuration.name)”"
@@ -1594,6 +1601,48 @@ final class ProjectsViewModel: ObservableObject {
         guard applyDocumentChange({ $0.addDirect(paths, workspaceID: $0.selectedWorkspaceID) }) else { return }
         refreshProjects()
         resultMessage = "已添加 \(paths.count) 个项目"
+    }
+
+    @discardableResult
+    func addProject(
+        path: String,
+        workspaceID: String,
+        title: String? = nil,
+        environmentInjectionCommand: String? = nil
+    ) -> ProjectRecord? {
+        guard !mutationsArePaused,
+              document.workspaces.contains(where: { $0.id == workspaceID }) else { return nil }
+        let canonical = discovery.canonicalPath(URL(fileURLWithPath: path, isDirectory: true))
+        let availability = discovery.availability(of: canonical)
+        if case let .unavailable(reason) = availability {
+            operationError = reason
+            return nil
+        }
+        let normalizedInjection = environmentInjectionCommand?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let normalizedInjection, normalizedInjection.contains("\0") {
+            operationError = "环境变量注入命令包含无效字符"
+            return nil
+        }
+        var record = ProjectRecord(
+            path: canonical,
+            discoveredAt: Date(),
+            isNew: false,
+            boundary: .explicit,
+            workspaceID: workspaceID,
+            environmentInjectionCommand: normalizedInjection?.isEmpty == false ? normalizedInjection : nil
+        )
+        if let customTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines), !customTitle.isEmpty {
+            record.title = customTitle
+        }
+        record.availability = availability
+        guard applyDocumentChange({ doc in
+            doc.ignoredProjects.removeAll { $0.workspaceID == workspaceID && $0.path == canonical }
+            doc.records.append(record)
+            doc.records.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        }) else { return nil }
+        refreshProjects()
+        resultMessage = "已添加项目“\(record.title)”"
+        return record
     }
 
     @discardableResult

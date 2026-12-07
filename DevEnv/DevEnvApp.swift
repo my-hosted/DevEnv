@@ -113,6 +113,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     let projectsModel: ProjectsViewModel
     let runCoordinator: ProjectRunCoordinator
     let updateController: UpdateController
+    let localControlController: LocalControlController
+    let skillController: DevEnvSkillController
     private lazy var updateWindowController = UpdateWindowController(controller: updateController)
     private(set) var statusItem: NSStatusItem?
     private(set) var statusMenu = NSMenu()
@@ -124,6 +126,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     private var isMainWindowReady = false
     private var pendingMainWindowRequest: MainWindowRequest?
     private let statusBarRunPageHandoff: (() -> Void)?
+    private(set) var launchedInBackground: Bool
+    private(set) var suppressedAutoUpdateOnLaunch = false
 
     private struct MainWindowRequest {
         var configurationID: String?
@@ -141,11 +145,21 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     init(
         projectsModel: ProjectsViewModel,
         runCoordinator: ProjectRunCoordinator,
+        localControlController: LocalControlController? = nil,
+        skillController: DevEnvSkillController? = nil,
+        updateController: UpdateController = UpdateController(),
+        launchedInBackground: Bool? = nil,
         statusBarRunPageHandoff: (() -> Void)? = nil
     ) {
         self.projectsModel = projectsModel
         self.runCoordinator = runCoordinator
-        self.updateController = UpdateController()
+        self.updateController = updateController
+        self.localControlController = localControlController ?? LocalControlController(
+            projectsModel: projectsModel,
+            runCoordinator: runCoordinator
+        )
+        self.skillController = skillController ?? DevEnvSkillController()
+        self.launchedInBackground = launchedInBackground ?? CommandLine.arguments.contains("--background")
         self.statusBarRunPageHandoff = statusBarRunPageHandoff
         super.init()
         observeStatusMenuInputs()
@@ -156,9 +170,18 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         installFillDoubleClickMonitor()
         observeWindowLifecycle()
         rebuildStatusMenu()
+        let isRunningUnderXCTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+        if !isRunningUnderXCTest {
+            localControlController.startIfEnabled()
+            skillController.autoSyncIfEnabled()
+        }
+        let skipMainWindow = launchedInBackground
         DispatchQueue.main.async { [weak self] in
             self?.updateDockVisibility()
-            self?.openMainWindow()
+            if !skipMainWindow {
+                self?.openMainWindow()
+            }
         }
     }
 
@@ -175,7 +198,11 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        runCoordinator.terminateAllForApplicationExit() ? .terminateNow : .terminateCancel
+        let shouldTerminate = runCoordinator.terminateAllForApplicationExit()
+        if shouldTerminate {
+            localControlController.stop()
+        }
+        return shouldTerminate ? .terminateNow : .terminateCancel
     }
 
     private func installStatusItem() {
@@ -260,6 +287,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openMainWindow(configurationID: String? = nil, detailTab: String? = nil) {
+        launchedInBackground = false
         pendingMainWindowRequest = MainWindowRequest(configurationID: configurationID, detailTab: detailTab)
         NSApplication.shared.setActivationPolicy(.regular)
         // 正常情况下由 SwiftUI 单例 Window 场景创建并前置主窗口。
@@ -300,7 +328,9 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         Self.configureMainWindow(window)
         window.contentViewController = NSHostingController(rootView: ContentView(
             projectsModel: projectsModel,
-            runCoordinator: runCoordinator
+            runCoordinator: runCoordinator,
+            localControlController: localControlController,
+            skillController: skillController
         ))
         fallbackMainWindow = window
         if let screen = NSScreen.main {
@@ -667,7 +697,12 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// 启动后静默检查一次；发现新版本时弹出更新窗口。
+    /// 若以 `--background` 静默后台拉起，跳过自动更新弹窗，避免抢占焦点。
     func autoCheckForUpdatesOnLaunch() async {
+        guard !launchedInBackground else {
+            suppressedAutoUpdateOnLaunch = true
+            return
+        }
         let shouldPresent = await updateController.autoCheckOnLaunch()
         if shouldPresent {
             updateWindowController.show()
@@ -713,7 +748,12 @@ private struct DevEnvMainWindowContent: View {
     let appDelegate: DevEnvAppDelegate
 
     var body: some View {
-        ContentView(projectsModel: appDelegate.projectsModel, runCoordinator: appDelegate.runCoordinator)
+        ContentView(
+            projectsModel: appDelegate.projectsModel,
+            runCoordinator: appDelegate.runCoordinator,
+            localControlController: appDelegate.localControlController,
+            skillController: appDelegate.skillController
+        )
             .onAppear {
                 appDelegate.connectMainWindow { [openWindow] in
                     openWindow(id: DevEnvApp.mainWindowID)

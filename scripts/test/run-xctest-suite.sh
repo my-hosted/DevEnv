@@ -117,10 +117,12 @@ fi
 TEST_CLASSES=(
     EnvironmentScannerTests
     HomebrewServiceManagerTests
+    LocalControlServerTests
     OverviewAttentionTests
     ProjectRecordsTests
     ProjectRequirementsTests
     ProjectRunSessionsTests
+    SkillInstallerTests
     UpdateCheckerTests
 )
 

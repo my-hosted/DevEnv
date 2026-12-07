@@ -26,23 +26,23 @@ DevEnv 使用你本来就在使用的 Shell 和开发工具。项目依赖仍需
 
 ## 下载与安装
 
-可下载的预览版本为 [`v0.2.10` Private Preview（Build 16）](https://github.com/my-hosted/DevEnv/releases/tag/v0.2.10)，面向受邀测试者，尚不属于稳定正式版。
+可下载的预览版本为 [`v0.3.0` Private Preview（Build 17）](https://github.com/my-hosted/DevEnv/releases/tag/v0.3.0)，面向受邀测试者，尚不属于稳定正式版。
 
 发布版要求 **macOS 15.0 及以上、Apple Silicon（arm64）**，不包含 Intel 构建。
 
-1. 从 [v0.2.10 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.2.10) 下载 `DevEnv-0.2.10-arm64.dmg` 和 `DevEnv-0.2.10-arm64.dmg.sha256`。
+1. 从 [v0.3.0 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.3.0) 下载 `DevEnv-0.3.0-arm64.dmg` 和 `DevEnv-0.3.0-arm64.dmg.sha256`。
 2. 将两个文件放在同一目录，在该目录打开终端并执行：
 
    ```bash
-   shasum -a 256 -c DevEnv-0.2.10-arm64.dmg.sha256
+   shasum -a 256 -c DevEnv-0.3.0-arm64.dmg.sha256
    ```
 
-   确认输出 `DevEnv-0.2.10-arm64.dmg: OK` 后再安装。
+   确认输出 `DevEnv-0.3.0-arm64.dmg: OK` 后再安装。
 3. 完全退出旧版 DevEnv，打开 DMG，将 `DevEnv.app` 拖入 `Applications`，然后启动。
 
 发布版使用 ad-hoc 签名，未使用 Developer ID 签名，也未经 Apple 公证。首次打开若被 Gatekeeper 阻止，请先尝试打开，再到“系统设置 → 隐私与安全性”确认打开；不要全局关闭 Gatekeeper 或递归移除隔离属性。
 
-DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可在菜单栏或应用菜单中点击「检查更新…」。发现新的预览版后，可在应用内直接下载 DMG 并校验 SHA-256，再打开安装包手动完成更新；DevEnv 不会自动替换已安装的 App。升级前建议备份 App 数据，并结束需要保留的工作后完全退出旧版；运行会话和终端输出不会跨 App 进程恢复。版本变更与已知限制见 [v0.2.10 Release Notes](docs/releases/v0.2.10.md)。
+DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可在菜单栏或应用菜单中点击「检查更新…」。发现新的预览版后，可在应用内直接下载 DMG 并校验 SHA-256，再打开安装包手动完成更新；DevEnv 不会自动替换已安装的 App。升级前建议备份 App 数据，并结束需要保留的工作后完全退出旧版；运行会话和终端输出不会跨 App 进程恢复。版本变更与已知限制见 [v0.3.0 Release Notes](docs/releases/v0.3.0.md)。
 
 ## 第一次运行
 
@@ -116,6 +116,14 @@ DevEnv 会静态读取项目清单和版本文件，识别常见运行时、包�
 左侧“系统信息”和“本地服务”提供本机工具、运行时、Git、Shell、数据库安装与 TCP 监听等信息。对当前用户可管理的 Homebrew 服务，可以在查看具体命令并确认后启动、停止或重启。
 
 移除 DevEnv 中的项目记录不会删除、移动或修改原项目目录，也不会删除关联运行配置。项目关联失效后，需要解除或重新关联才能再次启动该配置。
+
+## 使用 AI SKILL 与 `devenv` CLI
+
+DevEnv 内置了面向 AI Agent（Claude Code、Codex、Antigravity、Cursor 等）的 **`devenv` SKILL** 与本地受限控制服务，让 AI 在本地开发任务中统一通过 DevEnv 检查服务运行状态、分配无冲突端口、创建工作区与运行配置，并默认以开发环境启动与查看日志：
+
+- **自动同步**：将 `DevEnv.app` 拖入「应用程序」并启动后，DevEnv 会自动将 `devenv` SKILL 安装到 `~/.agents/skills/devenv/`，仅为本机已存在的常见 Agent 目录（如 `~/.claude`、`~/.codex`、`~/.gemini/antigravity`、`~/.cursor`）建立 `skills/devenv` 软链，并尝试将内置 CLI 软链到 `~/.local/bin/devenv`（也可直接通过 `/Applications/DevEnv.app/Contents/Helpers/devenv` 调用）。
+- **冲突保护与管理**：版本升级时自动更新未被手动修改的托管 SKILL；若检测到本地修改或同名非托管目录，会跳过覆盖并在「设置 → AI 技能与本地控制」中提示，支持一键覆盖更新、重新安装、卸载或关闭本地控制服务。
+- **权限边界**：本地控制服务通过当前用户私有 Unix Socket（`0600`）提供访问，仅支持查询、创建/更新与启停/重启/读日志，不提供删除工作区、项目或配置等破坏性操作。设计决策见 [ADR-0018](docs/adr/0018-expose-local-control-api-and-sync-agent-skill.md)。
 
 ## 使用边界
 
