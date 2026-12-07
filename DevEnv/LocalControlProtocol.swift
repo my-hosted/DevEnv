@@ -399,12 +399,20 @@ enum LocalControlSocketIO {
         }
     }
 
+    static func clearNonBlocking(fd: Int32) {
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0, (flags & O_NONBLOCK) != 0 {
+            _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)
+        }
+    }
+
     static func configureSocketTimeouts(
         fd: Int32,
         readTimeoutSeconds: Double,
         writeTimeoutSeconds: Double
     ) {
         setCloseOnExec(fd: fd)
+        clearNonBlocking(fd: fd)
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         let readWhole = Int(max(readTimeoutSeconds, 0.1))
@@ -422,17 +430,42 @@ enum LocalControlSocketIO {
         configureSocketTimeouts(fd: fd, readTimeoutSeconds: timeoutSeconds, writeTimeoutSeconds: timeoutSeconds)
     }
 
-    static func writeLine(_ data: Data, to fd: Int32) throws {
+    static func writeLine(
+        _ data: Data,
+        to fd: Int32,
+        timeoutSeconds: Double = LocalControlConfiguration.defaultClientTimeoutSeconds
+    ) throws {
         var payload = data
         payload.append(0x0A)
+        let timeoutNanos = UInt64(max(timeoutSeconds, 0.05) * 1_000_000_000)
+        let deadlineNanos = DispatchTime.now().uptimeNanoseconds &+ timeoutNanos
+
         try payload.withUnsafeBytes { rawBuffer in
             guard let base = rawBuffer.baseAddress else { return }
             var totalSent = 0
             while totalSent < payload.count {
                 let sent = Darwin.send(fd, base.advanced(by: totalSent), payload.count - totalSent, 0)
                 if sent < 0 {
-                    if errno == EINTR { continue }
-                    throw LocalControlTransportError.writeFailed(String(cString: strerror(errno)))
+                    let err = errno
+                    if err == EINTR { continue }
+                    if err == EAGAIN || err == EWOULDBLOCK {
+                        let nowNanos = DispatchTime.now().uptimeNanoseconds
+                        guard nowNanos < deadlineNanos else {
+                            throw LocalControlTransportError.writeFailed("写入超时")
+                        }
+                        let remainingMs = Int32(min((deadlineNanos - nowNanos) / 1_000_000 + 1, UInt64(Int32.max)))
+                        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                        let ready = Darwin.poll(&pfd, 1, remainingMs)
+                        if ready < 0 {
+                            if errno == EINTR { continue }
+                            throw LocalControlTransportError.writeFailed(String(cString: strerror(errno)))
+                        }
+                        if ready == 0 {
+                            throw LocalControlTransportError.writeFailed("写入超时")
+                        }
+                        continue
+                    }
+                    throw LocalControlTransportError.writeFailed(String(cString: strerror(err)))
                 }
                 if sent == 0 {
                     throw LocalControlTransportError.writeFailed("连接已提前关闭")
@@ -519,7 +552,7 @@ enum LocalControlSocketIO {
         }
 
         let encoded = try makeEncoder().encode(request)
-        try writeLine(encoded, to: fd)
+        try writeLine(encoded, to: fd, timeoutSeconds: timeoutSeconds)
         let responseData = try readLine(from: fd, timeoutSeconds: timeoutSeconds)
         guard !responseData.isEmpty else {
             throw LocalControlTransportError.invalidPayload("收到空响应")

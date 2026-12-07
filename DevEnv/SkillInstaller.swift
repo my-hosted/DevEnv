@@ -756,6 +756,9 @@ final class DevEnvSkillController: ObservableObject {
 
     private let installer: DevEnvSkillInstaller
     private let defaults: UserDefaults
+    private var inFlightCount = 0
+    private var latestGeneration: UInt64 = 0
+    private var tailTask: Task<Void, Never>?
 
     init(
         installer: DevEnvSkillInstaller = DevEnvSkillInstaller(),
@@ -774,88 +777,117 @@ final class DevEnvSkillController: ObservableObject {
     }
 
     func autoSyncIfEnabled() {
-        Task { [weak self] in
-            guard let self else { return }
-            if self.autoSyncOnLaunch {
-                await self.syncAsync(force: false)
-            } else {
-                await self.refreshAsync()
-            }
+        if autoSyncOnLaunch {
+            sync(force: false)
+        } else {
+            refresh()
         }
     }
 
     func refresh() {
-        Task { [weak self] in
-            await self?.refreshAsync()
+        _ = enqueueOperation { installer in
+            .success(installer.inspect())
         }
     }
 
     func sync(force: Bool) {
-        Task { [weak self] in
-            await self?.syncAsync(force: force)
+        _ = enqueueOperation { installer in
+            do {
+                return .success(try installer.sync(force: force))
+            } catch {
+                return .failure(error)
+            }
         }
     }
 
     func uninstall(force: Bool = false) {
-        Task { [weak self] in
-            await self?.uninstallAsync(force: force)
+        _ = enqueueOperation { installer in
+            do {
+                return .success(try installer.uninstall(force: force))
+            } catch {
+                return .failure(error)
+            }
         }
     }
 
     func refreshAsync() async {
-        isBusy = true
-        defer { isBusy = false }
-        let installer = self.installer
-        let latest = await Task.detached(priority: .utility) {
-            installer.inspect()
+        await enqueueOperation { installer in
+            .success(installer.inspect())
         }.value
-        report = latest
     }
 
     func syncAsync(force: Bool) async {
-        isBusy = true
-        defer { isBusy = false }
-        let installer = self.installer
-        let result: Result<SkillInstallationReport, Error> = await Task.detached(priority: .utility) {
+        await enqueueOperation { installer in
             do {
                 return .success(try installer.sync(force: force))
             } catch {
                 return .failure(error)
             }
         }.value
-        switch result {
-        case let .success(updated):
-            report = updated
-            lastError = nil
-        case let .failure(error):
-            lastError = error.localizedDescription
-            report = await Task.detached(priority: .utility) {
-                installer.inspect()
-            }.value
-        }
     }
 
     func uninstallAsync(force: Bool = false) async {
-        isBusy = true
-        defer { isBusy = false }
-        let installer = self.installer
-        let result: Result<SkillInstallationReport, Error> = await Task.detached(priority: .utility) {
+        await enqueueOperation { installer in
             do {
                 return .success(try installer.uninstall(force: force))
             } catch {
                 return .failure(error)
             }
         }.value
-        switch result {
-        case let .success(updated):
-            report = updated
-            lastError = nil
-        case let .failure(error):
-            lastError = error.localizedDescription
-            report = await Task.detached(priority: .utility) {
-                installer.inspect()
-            }.value
+    }
+
+    func waitUntilIdle() async {
+        while let currentTail = tailTask {
+            await currentTail.value
+            if inFlightCount == 0 {
+                break
+            }
         }
+    }
+
+    /// Serializes all filesystem/hash operations in FIFO order while keeping `isBusy`
+    /// accurate across overlapping requests and guarding state updates with a monotonic generation.
+    @discardableResult
+    private func enqueueOperation(
+        _ work: @escaping @Sendable (DevEnvSkillInstaller) -> Result<SkillInstallationReport, Error>
+    ) -> Task<Void, Never> {
+        let previousTail = tailTask
+        let installer = self.installer
+        inFlightCount += 1
+        isBusy = true
+        latestGeneration &+= 1
+        let generation = latestGeneration
+
+        let task = Task { [weak self] in
+            if let previousTail {
+                await previousTail.value
+            }
+            let outcome: (result: Result<SkillInstallationReport, Error>, fallbackReport: SkillInstallationReport?) = await Task.detached(priority: .utility) {
+                let result = work(installer)
+                if case .failure = result {
+                    return (result, installer.inspect())
+                }
+                return (result, nil)
+            }.value
+
+            guard let self else { return }
+            if generation == self.latestGeneration {
+                switch outcome.result {
+                case let .success(updated):
+                    self.report = updated
+                    self.lastError = nil
+                case let .failure(error):
+                    self.lastError = error.localizedDescription
+                    if let fallback = outcome.fallbackReport {
+                        self.report = fallback
+                    }
+                }
+            }
+            self.inFlightCount = max(self.inFlightCount - 1, 0)
+            self.isBusy = self.inFlightCount > 0
+        }
+        tailTask = task
+        return task
     }
 }
 #endif

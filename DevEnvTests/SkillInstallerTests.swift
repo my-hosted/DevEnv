@@ -270,6 +270,47 @@ final class SkillInstallerTests: XCTestCase {
         XCTAssertNil(controller.lastError)
     }
 
+    @MainActor
+    func testSkillControllerSerializesOverlappingRefreshAndSyncWithoutStaleOverwrite() async throws {
+        let root = try makeFixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude", isDirectory: true), withIntermediateDirectories: true)
+        let bundle = try makeBundledSkill(in: root)
+        let cliBinary = try makeFakeCLIBinary(in: root)
+        let installer = DevEnvSkillInstaller(
+            homeDirectory: home,
+            bundleSkillDirectory: bundle,
+            cliExecutableURL: cliBinary,
+            bundledVersion: "0.2.10",
+            bundledBuild: "16"
+        )
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "DevEnvSkillOverlapTests.\(UUID().uuidString)"))
+        let controller = DevEnvSkillController(installer: installer, defaults: defaults)
+
+        // Fire overlapping refresh + sync + refresh concurrently (mimicking launch autoSync + opening Settings).
+        controller.refresh()
+        controller.sync(force: false)
+        controller.refresh()
+        XCTAssertTrue(controller.isBusy)
+
+        await controller.waitUntilIdle()
+        XCTAssertFalse(controller.isBusy)
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(controller.report.primaryState, .upToDate)
+        XCTAssertEqual(controller.report.agentLinks.first(where: { $0.id == "claude" })?.state, .linked)
+        XCTAssertEqual(controller.report.cliLink.state, .linked)
+
+        // Reverse overlapping sequence: uninstall + sync should end cleanly in .upToDate.
+        controller.uninstall(force: false)
+        controller.sync(force: false)
+        await controller.waitUntilIdle()
+        XCTAssertFalse(controller.isBusy)
+        XCTAssertNil(controller.lastError)
+        XCTAssertEqual(controller.report.primaryState, .upToDate)
+    }
+
     func testAgentSymlinkConflictAndCLIConflictArePreservedWithoutForce() throws {
         let root = try makeFixtureRoot()
         defer { try? FileManager.default.removeItem(at: root) }

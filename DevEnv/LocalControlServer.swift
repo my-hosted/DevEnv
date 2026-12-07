@@ -1133,6 +1133,7 @@ final class LocalControlUnixSocketServer: @unchecked Sendable {
                 break
             }
             LocalControlSocketIO.setCloseOnExec(fd: clientFD)
+            LocalControlSocketIO.clearNonBlocking(fd: clientFD)
 
             guard tryAcquireConnectionSlot() else {
                 ioQueue.async {
@@ -1144,7 +1145,7 @@ final class LocalControlUnixSocketServer: @unchecked Sendable {
                         message: "DevEnv 本地控制服务并发连接数已达上限，请稍后重试"
                     )
                     if let data = try? LocalControlSocketIO.makeEncoder().encode(busy) {
-                        try? LocalControlSocketIO.writeLine(data, to: clientFD)
+                        try? LocalControlSocketIO.writeLine(data, to: clientFD, timeoutSeconds: 1.0)
                     }
                 }
                 continue
@@ -1186,7 +1187,11 @@ final class LocalControlUnixSocketServer: @unchecked Sendable {
 
         func sendAndClose(_ response: LocalControlResponse) {
             if let encoded = try? LocalControlSocketIO.makeEncoder().encode(response) {
-                try? LocalControlSocketIO.writeLine(encoded, to: clientFD)
+                try? LocalControlSocketIO.writeLine(
+                    encoded,
+                    to: clientFD,
+                    timeoutSeconds: LocalControlConfiguration.defaultServerWriteTimeoutSeconds
+                )
             }
             Darwin.close(clientFD)
             onComplete()

@@ -202,6 +202,72 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertEqual(results, 12)
     }
 
+    @MainActor
+    func testLargeResponseOver32KBTransfersCompletelyOverUnixSocket() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-big")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (projectsModel, coordinator, engineBox) = makeModels(in: tempDir)
+        let socketURL = tempDir.appendingPathComponent("run/big.sock")
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            socketPathProvider: { socketURL.path }
+        )
+        let server = LocalControlUnixSocketServer(socketURL: socketURL) { request in
+            await handler.handle(request)
+        }
+        try server.start()
+        defer { server.stop() }
+
+        let cfgResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Big Logs Service",
+            command: "echo big",
+            workingDirectory: tempDir.path
+        ))
+        let cfgID = try XCTUnwrap(cfgResp.data?.configurationMutation?.configuration.id)
+        _ = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runStart.rawValue,
+            configurationID: cfgID,
+            waitSeconds: 0.2
+        ))
+
+        // Build >64KB of multi-line log output (8x macOS AF_UNIX 8KB default SO_SNDBUF).
+        let lineCount = 800
+        let expectedLines = (1...lineCount).map { idx in
+            String(format: "[%04d] payload-%@-end", idx, String(repeating: "x", count: 72))
+        }
+        let expectedOutput = expectedLines.joined(separator: "\n")
+        XCTAssertGreaterThan(expectedOutput.utf8.count, 64 * 1024)
+        try XCTUnwrap(engineBox.engines.first).outputText = expectedOutput
+
+        let socketPath = socketURL.path
+        let logsResp: LocalControlResponse = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let resp = try LocalControlSocketIO.send(
+                        LocalControlRequest(
+                            action: LocalControlAction.runLogs.rawValue,
+                            configurationID: cfgID,
+                            tailLines: lineCount + 10
+                        ),
+                        to: socketPath,
+                        timeoutSeconds: 10.0
+                    )
+                    continuation.resume(returning: resp)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+
+        XCTAssertTrue(logsResp.ok)
+        XCTAssertEqual(logsResp.data?.logs?.totalLines, lineCount)
+        XCTAssertEqual(logsResp.data?.logs?.output, expectedOutput)
+    }
+
     // MARK: - Non-Destructive Boundary
 
     @MainActor
