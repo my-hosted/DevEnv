@@ -424,25 +424,40 @@ private struct CLI {
 
     private func sendControlRequest(_ request: LocalControlRequest) throws -> LocalControlResponse {
         let socketPath = LocalControlConfiguration.defaultSocketURL(environment: environment).path
+        let timeoutSeconds = max(
+            LocalControlConfiguration.defaultClientTimeoutSeconds,
+            (request.waitSeconds ?? 0) + 15.0
+        )
         do {
-            let response = try LocalControlSocketIO.send(request, to: socketPath)
+            let response = try LocalControlSocketIO.send(request, to: socketPath, timeoutSeconds: timeoutSeconds)
             return try unwrapResponse(response)
         } catch LocalControlTransportError.socketUnavailable {
             guard environment["DEVENV_NO_LAUNCH"] != "1" else {
                 throw CLIExitError.runtime("无法连接 DevEnv 本地控制服务（\(socketPath)），且已通过 DEVENV_NO_LAUNCH=1 禁用自动拉起。")
             }
             try launchDevEnvInBackground()
-            let deadline = Date().addingTimeInterval(LocalControlConfiguration.defaultAutoLaunchTimeoutSeconds)
-            while Date() < deadline {
-                usleep(150_000)
-                if let response = try? LocalControlSocketIO.send(request, to: socketPath) {
-                    return try unwrapResponse(response)
-                }
+            guard waitForControlServerReady(at: socketPath, timeoutSeconds: LocalControlConfiguration.defaultAutoLaunchTimeoutSeconds) else {
+                throw CLIExitError.runtime(
+                    "已尝试在后台拉起 DevEnv，但本地控制服务在 \(Int(LocalControlConfiguration.defaultAutoLaunchTimeoutSeconds)) 秒内未就绪（\(socketPath)）。请检查 DevEnv 是否已安装，以及「设置 → AI 技能与本地控制」中的本地控制服务是否已开启。"
+                )
             }
-            throw CLIExitError.runtime(
-                "已尝试在后台拉起 DevEnv，但本地控制服务在 \(Int(LocalControlConfiguration.defaultAutoLaunchTimeoutSeconds)) 秒内未就绪（\(socketPath)）。请检查 DevEnv 是否已安装，以及「设置 → AI 技能与本地控制」中的本地控制服务是否已开启。"
-            )
+            // Only send the actual (potentially mutating) business request once after read-only ping confirms readiness.
+            let response = try LocalControlSocketIO.send(request, to: socketPath, timeoutSeconds: timeoutSeconds)
+            return try unwrapResponse(response)
         }
+    }
+
+    private func waitForControlServerReady(at socketPath: String, timeoutSeconds: Double) -> Bool {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            usleep(150_000)
+            let ping = LocalControlRequest(action: LocalControlAction.ping.rawValue)
+            if let response = try? LocalControlSocketIO.send(ping, to: socketPath, timeoutSeconds: 1.0),
+               response.ok {
+                return true
+            }
+        }
+        return false
     }
 
     private func unwrapResponse(_ response: LocalControlResponse) throws -> LocalControlResponse {
@@ -599,5 +614,6 @@ private struct CLI {
     }
 }
 
+_ = Darwin.signal(SIGPIPE, SIG_IGN)
 private let cli = CLI(args: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
 Darwin.exit(cli.run())

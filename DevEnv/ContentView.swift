@@ -4859,9 +4859,10 @@ struct ContentView: View {
                                     Button("卸载", role: .destructive) {
                                         skillController.uninstall(force: false)
                                     }
-                                    .disabled(skillController.report.primaryState == .unmanagedConflict)
+                                    .disabled(skillController.report.primaryState.isConflict || skillController.isBusy)
                                 }
                             }
+                            .disabled(skillController.isBusy)
                         }
 
                         if let message = skillController.lastError ?? skillController.report.actionMessage,

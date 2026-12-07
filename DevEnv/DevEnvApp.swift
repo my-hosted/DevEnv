@@ -126,6 +126,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     private var isMainWindowReady = false
     private var pendingMainWindowRequest: MainWindowRequest?
     private let statusBarRunPageHandoff: (() -> Void)?
+    private(set) var launchedInBackground: Bool
+    private(set) var suppressedAutoUpdateOnLaunch = false
 
     private struct MainWindowRequest {
         var configurationID: String?
@@ -145,16 +147,19 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         runCoordinator: ProjectRunCoordinator,
         localControlController: LocalControlController? = nil,
         skillController: DevEnvSkillController? = nil,
+        updateController: UpdateController = UpdateController(),
+        launchedInBackground: Bool? = nil,
         statusBarRunPageHandoff: (() -> Void)? = nil
     ) {
         self.projectsModel = projectsModel
         self.runCoordinator = runCoordinator
-        self.updateController = UpdateController()
+        self.updateController = updateController
         self.localControlController = localControlController ?? LocalControlController(
             projectsModel: projectsModel,
             runCoordinator: runCoordinator
         )
         self.skillController = skillController ?? DevEnvSkillController()
+        self.launchedInBackground = launchedInBackground ?? CommandLine.arguments.contains("--background")
         self.statusBarRunPageHandoff = statusBarRunPageHandoff
         super.init()
         observeStatusMenuInputs()
@@ -171,10 +176,10 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
             localControlController.startIfEnabled()
             skillController.autoSyncIfEnabled()
         }
-        let launchedInBackground = CommandLine.arguments.contains("--background")
+        let skipMainWindow = launchedInBackground
         DispatchQueue.main.async { [weak self] in
             self?.updateDockVisibility()
-            if !launchedInBackground {
+            if !skipMainWindow {
                 self?.openMainWindow()
             }
         }
@@ -282,6 +287,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openMainWindow(configurationID: String? = nil, detailTab: String? = nil) {
+        launchedInBackground = false
         pendingMainWindowRequest = MainWindowRequest(configurationID: configurationID, detailTab: detailTab)
         NSApplication.shared.setActivationPolicy(.regular)
         // 正常情况下由 SwiftUI 单例 Window 场景创建并前置主窗口。
@@ -691,7 +697,12 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// 启动后静默检查一次；发现新版本时弹出更新窗口。
+    /// 若以 `--background` 静默后台拉起，跳过自动更新弹窗，避免抢占焦点。
     func autoCheckForUpdatesOnLaunch() async {
+        guard !launchedInBackground else {
+            suppressedAutoUpdateOnLaunch = true
+            return
+        }
         let shouldPresent = await updateController.autoCheckOnLaunch()
         if shouldPresent {
             updateWindowController.show()

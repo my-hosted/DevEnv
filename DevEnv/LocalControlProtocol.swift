@@ -5,8 +5,11 @@ enum LocalControlConfiguration {
     static let enabledDefaultsKey = "DevEnv.localControlEnabled"
     static let defaultEnabled = true
     static let maxMessageBytes = 4 * 1024 * 1024
-    static let defaultClientTimeoutSeconds: Double = 15.0
+    static let defaultClientTimeoutSeconds: Double = 30.0
+    static let defaultServerReadTimeoutSeconds: Double = 10.0
+    static let defaultServerWriteTimeoutSeconds: Double = 30.0
     static let defaultAutoLaunchTimeoutSeconds: Double = 10.0
+    static let maxConcurrentConnections = 16
 
     static func defaultSocketURL(
         fileManager: FileManager = .default,
@@ -16,11 +19,19 @@ enum LocalControlConfiguration {
            !override.isEmpty {
             return URL(fileURLWithPath: override)
         }
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let appSupportRun = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("DevEnv", isDirectory: true)
+            .appendingPathComponent("run", isDirectory: true)
             .appendingPathComponent("control.sock")
-        if isValidUnixSocketPath(appSupport.path) {
-            return appSupport
+        if isValidUnixSocketPath(appSupportRun.path) {
+            return appSupportRun
+        }
+        // Per-user 0700 temporary directory on macOS (/var/folders/.../T/)
+        let userTemp = fileManager.temporaryDirectory
+            .appendingPathComponent("devenv-run", isDirectory: true)
+            .appendingPathComponent("control.sock")
+        if isValidUnixSocketPath(userTemp.path) {
+            return userTemp
         }
         return URL(fileURLWithPath: "/tmp/devenv-\(getuid())/control.sock")
     }
@@ -321,6 +332,7 @@ struct LocalControlResponse: Codable, Equatable, Sendable {
 
 enum LocalControlTransportError: LocalizedError, Equatable, Sendable {
     case invalidSocketPath(String)
+    case unsafeSocketPath(String)
     case socketUnavailable(String)
     case connectionFailed(Int32, String)
     case readFailed(String)
@@ -331,6 +343,7 @@ enum LocalControlTransportError: LocalizedError, Equatable, Sendable {
     var errorDescription: String? {
         switch self {
         case let .invalidSocketPath(path): "控制 Socket 路径无效或过长：\(path)"
+        case let .unsafeSocketPath(message): "控制 Socket 路径不安全：\(message)"
         case let .socketUnavailable(path): "无法连接到 DevEnv 本地控制服务（\(path)）"
         case let .connectionFailed(_, message): "连接 DevEnv 本地控制服务失败：\(message)"
         case let .readFailed(message): "读取 DevEnv 响应失败：\(message)"
@@ -379,14 +392,34 @@ enum LocalControlSocketIO {
         return address
     }
 
-    static func configureSocketTimeouts(fd: Int32, timeoutSeconds: Double) {
+    static func setCloseOnExec(fd: Int32) {
+        let flags = fcntl(fd, F_GETFD)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFD, flags | FD_CLOEXEC)
+        }
+    }
+
+    static func configureSocketTimeouts(
+        fd: Int32,
+        readTimeoutSeconds: Double,
+        writeTimeoutSeconds: Double
+    ) {
+        setCloseOnExec(fd: fd)
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        let wholeSeconds = Int(timeoutSeconds)
-        let microseconds = Int32((timeoutSeconds - Double(wholeSeconds)) * 1_000_000)
-        var tv = timeval(tv_sec: wholeSeconds, tv_usec: microseconds)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        let readWhole = Int(max(readTimeoutSeconds, 0.1))
+        let readMicro = Int32((max(readTimeoutSeconds, 0.1) - Double(readWhole)) * 1_000_000)
+        var readTV = timeval(tv_sec: readWhole, tv_usec: readMicro)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &readTV, socklen_t(MemoryLayout<timeval>.size))
+
+        let writeWhole = Int(max(writeTimeoutSeconds, 0.1))
+        let writeMicro = Int32((max(writeTimeoutSeconds, 0.1) - Double(writeWhole)) * 1_000_000)
+        var writeTV = timeval(tv_sec: writeWhole, tv_usec: writeMicro)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &writeTV, socklen_t(MemoryLayout<timeval>.size))
+    }
+
+    static func configureSocketTimeouts(fd: Int32, timeoutSeconds: Double) {
+        configureSocketTimeouts(fd: fd, readTimeoutSeconds: timeoutSeconds, writeTimeoutSeconds: timeoutSeconds)
     }
 
     static func writeLine(_ data: Data, to fd: Int32) throws {
@@ -409,10 +442,33 @@ enum LocalControlSocketIO {
         }
     }
 
-    static func readLine(from fd: Int32, maxBytes: Int = LocalControlConfiguration.maxMessageBytes) throws -> Data {
+    /// Reads one newline-delimited message enforcing both a hard byte cap and a monotonic total deadline.
+    static func readLine(
+        from fd: Int32,
+        maxBytes: Int = LocalControlConfiguration.maxMessageBytes,
+        timeoutSeconds: Double = LocalControlConfiguration.defaultClientTimeoutSeconds
+    ) throws -> Data {
         var result = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
+        let timeoutNanos = UInt64(max(timeoutSeconds, 0.05) * 1_000_000_000)
+        let deadlineNanos = DispatchTime.now().uptimeNanoseconds &+ timeoutNanos
+
         while true {
+            let nowNanos = DispatchTime.now().uptimeNanoseconds
+            guard nowNanos < deadlineNanos else {
+                throw LocalControlTransportError.readFailed("读取超时")
+            }
+            let remainingMs = Int32(min((deadlineNanos - nowNanos) / 1_000_000 + 1, UInt64(Int32.max)))
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = Darwin.poll(&pfd, 1, remainingMs)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                throw LocalControlTransportError.readFailed(String(cString: strerror(errno)))
+            }
+            if ready == 0 {
+                throw LocalControlTransportError.readFailed("读取超时")
+            }
+
             let count = Darwin.recv(fd, &buffer, buffer.count, 0)
             if count < 0 {
                 if errno == EINTR { continue }
@@ -422,16 +478,16 @@ enum LocalControlSocketIO {
                 break
             }
             if let newlineIndex = buffer[..<count].firstIndex(of: 0x0A) {
-                result.append(contentsOf: buffer[..<newlineIndex])
-                if result.count > maxBytes {
+                if result.count + newlineIndex > maxBytes {
                     throw LocalControlTransportError.responseTooLarge
                 }
+                result.append(contentsOf: buffer[..<newlineIndex])
                 return result
             }
-            result.append(contentsOf: buffer[..<count])
-            if result.count > maxBytes {
+            if result.count + count > maxBytes {
                 throw LocalControlTransportError.responseTooLarge
             }
+            result.append(contentsOf: buffer[..<count])
         }
         return result
     }
@@ -459,12 +515,12 @@ enum LocalControlSocketIO {
             if err == ENOENT || err == ECONNREFUSED {
                 throw LocalControlTransportError.socketUnavailable(socketPath)
             }
-            throw LocalControlTransportError.connectionFailed(err, String(cString: strerror(err)))
+            throw LocalControlTransportError.connectionFailed(err, String(cString: strerror(errno)))
         }
 
         let encoded = try makeEncoder().encode(request)
         try writeLine(encoded, to: fd)
-        let responseData = try readLine(from: fd)
+        let responseData = try readLine(from: fd, timeoutSeconds: timeoutSeconds)
         guard !responseData.isEmpty else {
             throw LocalControlTransportError.invalidPayload("收到空响应")
         }

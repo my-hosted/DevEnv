@@ -573,9 +573,9 @@ final class LocalControlRequestHandler {
         if reuse,
            let existing = projectsModel.document.runConfigurations.first(where: { config in
                config.workspaceID == resolvedWorkspaceID
+                   && config.projectID == request.projectID
                    && (config.name.localizedCaseInsensitiveCompare(name) == .orderedSame
-                       || (config.projectID == request.projectID
-                           && config.command.trimmingCharacters(in: .whitespacesAndNewlines) == command
+                       || (config.command.trimmingCharacters(in: .whitespacesAndNewlines) == command
                            && config.workingDirectory == workingDirectory))
            }) {
             return .success(
@@ -741,15 +741,22 @@ final class LocalControlRequestHandler {
 
     private func handlePortsRecommend(_ request: LocalControlRequest) async -> LocalControlResponse {
         let payload = await buildPortsPayload()
+        let preferredPort = request.preferredPort
+        let rangeStart = request.rangeStart ?? 3000
+        let rangeEnd = request.rangeEnd ?? 29999
         let exclude = Set((request.excludePorts ?? []).compactMap { (1...65535).contains($0) ? UInt16($0) : nil })
-        guard let recommendation = DevEnvPortInspector.recommendPort(
-            preferredPort: request.preferredPort,
-            rangeStart: request.rangeStart ?? 3000,
-            rangeEnd: request.rangeEnd ?? 29999,
-            excludePorts: exclude,
-            portsPayload: payload,
-            canBindPort: canBindPort
-        ) else {
+        let bindProbe = canBindPort
+        let recommendation = await Task.detached(priority: .utility) {
+            DevEnvPortInspector.recommendPort(
+                preferredPort: preferredPort,
+                rangeStart: rangeStart,
+                rangeEnd: rangeEnd,
+                excludePorts: exclude,
+                portsPayload: payload,
+                canBindPort: bindProbe
+            )
+        }.value
+        guard let recommendation else {
             return .failure(id: request.id, code: "no_port_available", message: "指定范围内未找到可用端口")
         }
         return .success(
@@ -918,21 +925,31 @@ final class LocalControlRequestHandler {
 
 final class LocalControlUnixSocketServer: @unchecked Sendable {
     let socketURL: URL
+    private let maxMessageBytes: Int
+    private let maxConcurrentConnections: Int
+    private let readTimeoutSeconds: Double
     private let handler: @Sendable (LocalControlRequest) async -> LocalControlResponse
     private let acceptQueue = DispatchQueue(label: "io.github.zh826256645.DevEnv.localControl.accept")
-    private let clientQueue = DispatchQueue(
-        label: "io.github.zh826256645.DevEnv.localControl.client",
+    private let ioQueue = DispatchQueue(
+        label: "io.github.zh826256645.DevEnv.localControl.io",
         attributes: .concurrent
     )
     private let lock = NSLock()
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
+    private var activeConnections = 0
 
     init(
         socketURL: URL = LocalControlConfiguration.defaultSocketURL(),
+        maxMessageBytes: Int = LocalControlConfiguration.maxMessageBytes,
+        maxConcurrentConnections: Int = LocalControlConfiguration.maxConcurrentConnections,
+        readTimeoutSeconds: Double = LocalControlConfiguration.defaultServerReadTimeoutSeconds,
         handler: @escaping @Sendable (LocalControlRequest) async -> LocalControlResponse
     ) {
         self.socketURL = socketURL.standardizedFileURL
+        self.maxMessageBytes = maxMessageBytes
+        self.maxConcurrentConnections = max(maxConcurrentConnections, 1)
+        self.readTimeoutSeconds = readTimeoutSeconds
         self.handler = handler
     }
 
@@ -953,46 +970,43 @@ final class LocalControlUnixSocketServer: @unchecked Sendable {
 
         let path = socketURL.path
         var address = try LocalControlSocketIO.makeUnixAddress(path: path)
-
-        let directory = socketURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        if FileManager.default.fileExists(atPath: path) {
-            if isSocketActive(atPath: path) {
-                throw LocalControlTransportError.connectionFailed(EADDRINUSE, "已有另一个 DevEnv 控制服务正在监听 \(path)")
-            }
-            try? FileManager.default.removeItem(atPath: path)
-        }
+        try ensureSecureSocketDirectory(socketURL.deletingLastPathComponent())
+        try validateAndCleanStaleSocket(atPath: path)
 
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw LocalControlTransportError.connectionFailed(errno, String(cString: strerror(errno)))
         }
-        let flags = fcntl(fd, F_GETFD)
-        if flags >= 0 {
-            _ = fcntl(fd, F_SETFD, flags | FD_CLOEXEC)
+        LocalControlSocketIO.setCloseOnExec(fd: fd)
+        let statusFlags = fcntl(fd, F_GETFL)
+        if statusFlags >= 0 {
+            _ = fcntl(fd, F_SETFL, statusFlags | O_NONBLOCK)
         }
+        _ = Darwin.signal(SIGPIPE, SIG_IGN)
 
-        let previousMask = Darwin.umask(0o177)
+        // Parent directory is already verified 0700 and owned by getuid(); never mutate process-wide umask.
         let bindResult = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
                 Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        Darwin.umask(previousMask)
-
         guard bindResult == 0 else {
             let err = errno
             Darwin.close(fd)
             throw LocalControlTransportError.connectionFailed(err, String(cString: strerror(err)))
         }
 
-        _ = Darwin.chmod(path, 0o600)
+        guard Darwin.chmod(path, 0o600) == 0 else {
+            let err = errno
+            Darwin.close(fd)
+            _ = Darwin.unlink(path)
+            throw LocalControlTransportError.connectionFailed(err, "无法设置 Socket 权限为 0600：\(String(cString: strerror(err)))")
+        }
 
         guard Darwin.listen(fd, 32) == 0 else {
             let err = errno
             Darwin.close(fd)
-            try? FileManager.default.removeItem(atPath: path)
+            _ = Darwin.unlink(path)
             throw LocalControlTransportError.connectionFailed(err, String(cString: strerror(err)))
         }
 
@@ -1019,7 +1033,55 @@ final class LocalControlUnixSocketServer: @unchecked Sendable {
 
         source?.cancel()
         if hadSocket {
-            try? FileManager.default.removeItem(atPath: socketURL.path)
+            var st = stat()
+            if lstat(socketURL.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFSOCK {
+                _ = Darwin.unlink(socketURL.path)
+            }
+        }
+    }
+
+    private func ensureSecureSocketDirectory(_ directory: URL) throws {
+        let dirPath = directory.path
+        var st = stat()
+        if lstat(dirPath, &st) != 0 {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            guard lstat(dirPath, &st) == 0 else {
+                throw LocalControlTransportError.unsafeSocketPath("无法校验 Socket 目录状态：\(dirPath)")
+            }
+        }
+        guard (st.st_mode & S_IFMT) == S_IFDIR else {
+            throw LocalControlTransportError.unsafeSocketPath("Socket 目录不是真实目录（拒绝软链或普通文件）：\(dirPath)")
+        }
+        guard st.st_uid == getuid() else {
+            throw LocalControlTransportError.unsafeSocketPath("Socket 目录属主不是当前用户：\(dirPath)")
+        }
+        if (st.st_mode & 0o777) != 0o700 {
+            guard Darwin.chmod(dirPath, 0o700) == 0 else {
+                throw LocalControlTransportError.unsafeSocketPath("无法将 Socket 目录权限收紧为 0700：\(dirPath)")
+            }
+        }
+    }
+
+    private func validateAndCleanStaleSocket(atPath path: String) throws {
+        var st = stat()
+        guard lstat(path, &st) == 0 else {
+            return
+        }
+        guard (st.st_mode & S_IFMT) == S_IFSOCK else {
+            throw LocalControlTransportError.unsafeSocketPath("目标路径已存在且不是 Unix Socket，拒绝删除：\(path)")
+        }
+        guard st.st_uid == getuid() else {
+            throw LocalControlTransportError.unsafeSocketPath("已存在的 Socket 不属于当前用户，拒绝覆盖：\(path)")
+        }
+        if isSocketActive(atPath: path) {
+            throw LocalControlTransportError.connectionFailed(EADDRINUSE, "已有另一个 DevEnv 控制服务正在监听 \(path)")
+        }
+        guard Darwin.unlink(path) == 0 || errno == ENOENT else {
+            throw LocalControlTransportError.connectionFailed(errno, "无法清理陈旧 Socket：\(String(cString: strerror(errno)))")
         }
     }
 
@@ -1037,81 +1099,141 @@ final class LocalControlUnixSocketServer: @unchecked Sendable {
         return result == 0
     }
 
+    private func tryAcquireConnectionSlot() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard activeConnections < maxConcurrentConnections else { return false }
+        activeConnections += 1
+        return true
+    }
+
+    private func releaseConnectionSlot() {
+        lock.lock()
+        activeConnections = max(activeConnections - 1, 0)
+        lock.unlock()
+    }
+
     private func acceptPendingConnections() {
         lock.lock()
         let fd = listenFD
         lock.unlock()
         guard fd >= 0 else { return }
 
-        var clientAddr = sockaddr_un()
-        var addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.accept(fd, sockPtr, &addrLen)
+        while true {
+            var clientAddr = sockaddr_un()
+            var addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+            let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.accept(fd, sockPtr, &addrLen)
+                }
             }
-        }
-        guard clientFD >= 0 else { return }
+            if clientFD < 0 {
+                if errno == EINTR { continue }
+                // EAGAIN / EWOULDBLOCK: accept queue drained
+                break
+            }
+            LocalControlSocketIO.setCloseOnExec(fd: clientFD)
 
-        let handler = self.handler
-        clientQueue.async {
-            Self.handleClientConnection(clientFD, handler: handler)
+            guard tryAcquireConnectionSlot() else {
+                ioQueue.async {
+                    defer { Darwin.close(clientFD) }
+                    LocalControlSocketIO.configureSocketTimeouts(fd: clientFD, timeoutSeconds: 1.0)
+                    let busy = LocalControlResponse.failure(
+                        id: "",
+                        code: "too_busy",
+                        message: "DevEnv 本地控制服务并发连接数已达上限，请稍后重试"
+                    )
+                    if let data = try? LocalControlSocketIO.makeEncoder().encode(busy) {
+                        try? LocalControlSocketIO.writeLine(data, to: clientFD)
+                    }
+                }
+                continue
+            }
+
+            let handler = self.handler
+            let maxBytes = self.maxMessageBytes
+            let readTimeout = self.readTimeoutSeconds
+            let ioQueue = self.ioQueue
+            let onComplete: @Sendable () -> Void = { [weak self] in
+                self?.releaseConnectionSlot()
+            }
+            ioQueue.async {
+                Self.readAndDispatchClient(
+                    clientFD,
+                    maxBytes: maxBytes,
+                    readTimeout: readTimeout,
+                    ioQueue: ioQueue,
+                    handler: handler,
+                    onComplete: onComplete
+                )
+            }
         }
     }
 
-    private static func handleClientConnection(
+    private static func readAndDispatchClient(
         _ clientFD: Int32,
-        handler: @escaping @Sendable (LocalControlRequest) async -> LocalControlResponse
+        maxBytes: Int,
+        readTimeout: Double,
+        ioQueue: DispatchQueue,
+        handler: @escaping @Sendable (LocalControlRequest) async -> LocalControlResponse,
+        onComplete: @escaping @Sendable () -> Void
     ) {
-        defer { Darwin.close(clientFD) }
-        LocalControlSocketIO.configureSocketTimeouts(fd: clientFD, timeoutSeconds: 15.0)
+        LocalControlSocketIO.configureSocketTimeouts(
+            fd: clientFD,
+            readTimeoutSeconds: readTimeout,
+            writeTimeoutSeconds: LocalControlConfiguration.defaultServerWriteTimeoutSeconds
+        )
+
+        func sendAndClose(_ response: LocalControlResponse) {
+            if let encoded = try? LocalControlSocketIO.makeEncoder().encode(response) {
+                try? LocalControlSocketIO.writeLine(encoded, to: clientFD)
+            }
+            Darwin.close(clientFD)
+            onComplete()
+        }
 
         var peerUID: uid_t = 0
         var peerGID: gid_t = 0
         guard Darwin.getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == getuid() else {
-            let denied = LocalControlResponse.failure(
+            sendAndClose(.failure(
                 id: "",
                 code: "unauthorized",
                 message: "仅允许当前登录用户进程访问 DevEnv 本地控制服务"
-            )
-            if let data = try? LocalControlSocketIO.makeEncoder().encode(denied) {
-                try? LocalControlSocketIO.writeLine(data, to: clientFD)
-            }
+            ))
             return
         }
 
-        let response: LocalControlResponse
+        let request: LocalControlRequest
         do {
-            let lineData = try LocalControlSocketIO.readLine(from: clientFD)
-            let request = try LocalControlSocketIO.makeDecoder().decode(LocalControlRequest.self, from: lineData)
-            response = awaitResponse(handler: handler, request: request)
+            let lineData = try LocalControlSocketIO.readLine(
+                from: clientFD,
+                maxBytes: maxBytes,
+                timeoutSeconds: readTimeout
+            )
+            request = try LocalControlSocketIO.makeDecoder().decode(LocalControlRequest.self, from: lineData)
+        } catch LocalControlTransportError.responseTooLarge {
+            sendAndClose(.failure(
+                id: "",
+                code: "payload_too_large",
+                message: "控制请求体超出大小限制"
+            ))
+            return
         } catch {
-            response = .failure(
+            sendAndClose(.failure(
                 id: "",
                 code: "invalid_request",
                 message: "无效的控制请求：\(error.localizedDescription)"
-            )
+            ))
+            return
         }
 
-        if let encoded = try? LocalControlSocketIO.makeEncoder().encode(response) {
-            try? LocalControlSocketIO.writeLine(encoded, to: clientFD)
-        }
-    }
-
-    private static func awaitResponse(
-        handler: @escaping @Sendable (LocalControlRequest) async -> LocalControlResponse,
-        request: LocalControlRequest
-    ) -> LocalControlResponse {
-        final class Box: @unchecked Sendable {
-            var value: LocalControlResponse?
-        }
-        let box = Box()
-        let semaphore = DispatchSemaphore(value: 0)
+        // Dispatch async handling without blocking any GCD thread with a semaphore.
         Task {
-            box.value = await handler(request)
-            semaphore.signal()
+            let response = await handler(request)
+            ioQueue.async {
+                sendAndClose(response)
+            }
         }
-        semaphore.wait()
-        return box.value ?? .failure(id: request.id, code: "internal_error", message: "控制请求未返回结果")
     }
 }
 
@@ -1189,64 +1311,6 @@ final class LocalControlController: ObservableObject {
             self.server = nil
             self.isListening = false
             self.lastError = error.localizedDescription
-        }
-    }
-}
-
-@MainActor
-final class DevEnvSkillController: ObservableObject {
-    @Published private(set) var autoSyncOnLaunch: Bool
-    @Published private(set) var report: SkillInstallationReport
-    @Published private(set) var lastError: String?
-
-    private let installer: DevEnvSkillInstaller
-    private let defaults: UserDefaults
-
-    init(
-        installer: DevEnvSkillInstaller = DevEnvSkillInstaller(),
-        defaults: UserDefaults = .standard
-    ) {
-        self.installer = installer
-        self.defaults = defaults
-        let stored = defaults.object(forKey: DevEnvSkillConfiguration.autoSyncDefaultsKey) as? Bool
-        self.autoSyncOnLaunch = stored ?? DevEnvSkillConfiguration.defaultAutoSync
-        self.report = installer.inspect()
-    }
-
-    func setAutoSyncOnLaunch(_ enabled: Bool) {
-        autoSyncOnLaunch = enabled
-        defaults.set(enabled, forKey: DevEnvSkillConfiguration.autoSyncDefaultsKey)
-    }
-
-    func autoSyncIfEnabled() {
-        guard autoSyncOnLaunch else {
-            refresh()
-            return
-        }
-        sync(force: false)
-    }
-
-    func refresh() {
-        report = installer.inspect()
-    }
-
-    func sync(force: Bool) {
-        do {
-            report = try installer.sync(force: force)
-            lastError = nil
-        } catch {
-            lastError = error.localizedDescription
-            report = installer.inspect()
-        }
-    }
-
-    func uninstall(force: Bool = false) {
-        do {
-            report = try installer.uninstall(force: force)
-            lastError = nil
-        } catch {
-            lastError = error.localizedDescription
-            report = installer.inspect()
         }
     }
 }

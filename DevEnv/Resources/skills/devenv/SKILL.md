@@ -93,8 +93,8 @@ devenv port find --prefer <项目默认端口> --json
 
 冲突处理规则：
 - 若项目默认开发端口未被占用，优先沿用默认端口。
-- 若存在冲突，使用 `port find` 推荐的空闲端口，在启动命令参数或环境变量中显式指定该端口，并同步写入 `--web-url`。
-- **绝不强杀非 DevEnv 托管的外部进程**：当 `preferredPortConflict.ownedByConfigurationID` 为空（表示端口被外部进程占用）时，禁止 `kill` 外部进程；直接改用推荐的空闲端口，并在最终回复中明确告知用户原端口冲突信息与实际分配的新端口。
+- 若存在冲突，使用 `port find` 返回的 `data.portRecommendation.recommendedPort` 推荐空闲端口，在启动命令参数或环境变量中显式指定该端口，并同步写入 `--web-url`。
+- **绝不强杀非 DevEnv 托管的外部进程**：当 `data.portRecommendation.preferredPortConflict.hasExternalProcess == true`（或 `preferredPortConflict.liveListeners[].ownedByConfigurationID` 为空，表示端口被外部进程占用）时，禁止 `kill` 外部进程；直接改用 `recommendedPort` 并在最终回复中明确告知用户原端口冲突信息与实际分配的新端口。
 
 ## 5. 常用命令速查
 

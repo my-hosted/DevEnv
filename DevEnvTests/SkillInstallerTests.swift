@@ -168,6 +168,108 @@ final class SkillInstallerTests: XCTestCase {
         XCTAssertEqual(forced.primaryState, .upToDate)
     }
 
+    func testUnmanagedConflictDoesNotCreateAgentSymlinksWithoutForce() throws {
+        let root = try makeFixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude", isDirectory: true), withIntermediateDirectories: true)
+        let unmanagedDir = home.appendingPathComponent(".agents/skills/devenv", isDirectory: true)
+        try FileManager.default.createDirectory(at: unmanagedDir, withIntermediateDirectories: true)
+        try Data("# Handcrafted\n".utf8).write(to: unmanagedDir.appendingPathComponent("SKILL.md"))
+
+        let bundle = try makeBundledSkill(in: root)
+        let installer = DevEnvSkillInstaller(
+            homeDirectory: home,
+            bundleSkillDirectory: bundle,
+            cliExecutableURL: nil,
+            bundledVersion: "0.2.10",
+            bundledBuild: "16"
+        )
+
+        let skipped = try installer.sync(force: false)
+        XCTAssertEqual(skipped.primaryState, .unmanagedConflict)
+        XCTAssertEqual(skipped.agentLinks.first(where: { $0.id == "claude" })?.state, .missing)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".claude/skills/devenv").path))
+    }
+
+    func testLocallyModifiedSkillRefusesNonForceUninstallAndHandlesSymlinkSafely() throws {
+        let root = try makeFixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+
+        let bundle = try makeBundledSkill(in: root)
+        let installer = DevEnvSkillInstaller(
+            homeDirectory: home,
+            bundleSkillDirectory: bundle,
+            cliExecutableURL: nil,
+            bundledVersion: "0.2.10",
+            bundledBuild: "16"
+        )
+        _ = try installer.sync(force: false)
+
+        // Modify SKILL.md and also place a broken symlink inside the managed directory
+        let skillFile = home.appendingPathComponent(".agents/skills/devenv/SKILL.md")
+        try Data("# Edited by user\n".utf8).write(to: skillFile)
+        let brokenLink = home.appendingPathComponent(".agents/skills/devenv/dangling-link")
+        try FileManager.default.createSymbolicLink(atPath: brokenLink.path, withDestinationPath: "/nonexistent/fifo-or-file")
+
+        XCTAssertEqual(installer.inspect().primaryState, .locallyModified)
+        XCTAssertThrowsError(try installer.uninstall(force: false))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: skillFile.path))
+
+        let forced = try installer.uninstall(force: true)
+        XCTAssertEqual(forced.primaryState, .notInstalled)
+    }
+
+    func testCLILinkSkipsMountedDMGVolume() throws {
+        let root = try makeFixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let bundle = try makeBundledSkill(in: root)
+        let mountedVolumeCLI = URL(fileURLWithPath: "/Volumes/DevEnv/DevEnv.app/Contents/Helpers/devenv")
+
+        let installer = DevEnvSkillInstaller(
+            homeDirectory: home,
+            bundleSkillDirectory: bundle,
+            cliExecutableURL: mountedVolumeCLI,
+            bundledVersion: "0.2.10",
+            bundledBuild: "16"
+        )
+
+        let report = try installer.sync(force: false)
+        XCTAssertEqual(report.primaryState, .upToDate)
+        XCTAssertEqual(report.cliLink.state, .skippedMountedVolume)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".local/bin/devenv").path))
+    }
+
+    @MainActor
+    func testSkillControllerRunsSyncOffMainThread() async throws {
+        let root = try makeFixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let bundle = try makeBundledSkill(in: root)
+        let installer = DevEnvSkillInstaller(
+            homeDirectory: home,
+            bundleSkillDirectory: bundle,
+            cliExecutableURL: nil,
+            bundledVersion: "0.2.10",
+            bundledBuild: "16"
+        )
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "DevEnvSkillControllerTests.\(UUID().uuidString)"))
+        let controller = DevEnvSkillController(installer: installer, defaults: defaults)
+        XCTAssertTrue(controller.autoSyncOnLaunch)
+        await controller.syncAsync(force: false)
+        XCTAssertEqual(controller.report.primaryState, .upToDate)
+        XCTAssertNil(controller.lastError)
+    }
+
     func testAgentSymlinkConflictAndCLIConflictArePreservedWithoutForce() throws {
         let root = try makeFixtureRoot()
         defer { try? FileManager.default.removeItem(at: root) }

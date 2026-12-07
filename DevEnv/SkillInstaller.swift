@@ -1,5 +1,9 @@
 import CryptoKit
 import Foundation
+import MachO
+#if !DEVENV_CLI
+import Combine
+#endif
 
 enum DevEnvSkillConfiguration {
     static let skillName = "devenv"
@@ -164,6 +168,42 @@ struct DevEnvSkillInstaller: Sendable {
         self.agentTargets = agentTargets
     }
 
+    /// Resolves the actual running binary path from the kernel (`_NSGetExecutablePath`),
+    /// so bare invocations via `PATH` symlinks (e.g. `devenv`) still locate the enclosing `.app`.
+    static func currentExecutableURL(bundle: Bundle = .main) -> URL? {
+        var size: UInt32 = 0
+        _ = _NSGetExecutablePath(nil, &size)
+        if size > 0 {
+            var buffer = [CChar](repeating: 0, count: Int(size))
+            if _NSGetExecutablePath(&buffer, &size) == 0 {
+                let rawPath = buffer.withUnsafeBufferPointer { ptr -> String in
+                    guard let base = ptr.baseAddress else { return "" }
+                    return String(cString: base)
+                }
+                if !rawPath.isEmpty {
+                    return URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL
+                }
+            }
+        }
+        return bundle.executableURL?.resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    static func enclosingAppBundleURL(bundle: Bundle = .main) -> URL? {
+        if bundle.bundleURL.pathExtension == "app" {
+            return bundle.bundleURL.resolvingSymlinksInPath().standardizedFileURL
+        }
+        if let executableURL = currentExecutableURL(bundle: bundle) {
+            var current = executableURL.deletingLastPathComponent()
+            while current.path != "/" {
+                if current.pathExtension == "app" {
+                    return current
+                }
+                current.deleteLastPathComponent()
+            }
+        }
+        return nil
+    }
+
     static func defaultBundleSkillDirectory(bundle: Bundle = .main) -> URL? {
         if let resourceURL = bundle.resourceURL {
             let candidate = resourceURL
@@ -173,7 +213,7 @@ struct DevEnvSkillInstaller: Sendable {
                 return candidate
             }
         }
-        if let appBundle = enclosingAppBundleURL() {
+        if let appBundle = enclosingAppBundleURL(bundle: bundle) {
             let candidate = appBundle
                 .appendingPathComponent("Contents/Resources/skills", isDirectory: true)
                 .appendingPathComponent(DevEnvSkillConfiguration.skillName, isDirectory: true)
@@ -189,24 +229,6 @@ struct DevEnvSkillInstaller: Sendable {
             let candidate = appBundle.appendingPathComponent("Contents/Helpers/devenv")
             if FileManager.default.isExecutableFile(atPath: candidate.path) {
                 return candidate.standardizedFileURL
-            }
-        }
-        return nil
-    }
-
-    static func enclosingAppBundleURL(bundle: Bundle = .main) -> URL? {
-        if bundle.bundleURL.pathExtension == "app" {
-            return bundle.bundleURL.standardizedFileURL
-        }
-        let executablePath = CommandLine.arguments.first ?? ""
-        if !executablePath.isEmpty {
-            let resolved = URL(fileURLWithPath: executablePath).resolvingSymlinksInPath().standardizedFileURL
-            var current = resolved.deletingLastPathComponent()
-            while current.path != "/" {
-                if current.pathExtension == "app" {
-                    return current
-                }
-                current.deleteLastPathComponent()
             }
         }
         return nil
@@ -238,6 +260,22 @@ struct DevEnvSkillInstaller: Sendable {
             return build
         }
         return "0"
+    }
+
+    func placeholderReport() -> SkillInstallationReport {
+        SkillInstallationReport(
+            skillName: DevEnvSkillConfiguration.skillName,
+            primaryPath: primarySkillDirectory.path,
+            primaryState: .notInstalled,
+            bundledVersion: bundledVersion,
+            bundledBuild: bundledBuild,
+            bundledContentSHA256: nil,
+            installedVersion: nil,
+            installedBuild: nil,
+            agentLinks: [],
+            cliLink: CLILinkReport(linkPath: cliLinkURL.path, targetPath: cliExecutableURL?.path, state: .unavailable),
+            actionMessage: nil
+        )
     }
 
     // MARK: - Status Inspection
@@ -275,10 +313,12 @@ struct DevEnvSkillInstaller: Sendable {
         let bundleManifest = try scanDirectoryHashes(at: sourceDirectory)
         let evaluation = evaluatePrimaryState(bundleManifest: bundleManifest)
         var messageParts: [String] = []
+        var primaryIsManagedByDevEnv = false
 
         switch evaluation.state {
         case .notInstalled, .updateAvailable:
             try installPrimaryFiles(from: sourceDirectory, manifest: bundleManifest)
+            primaryIsManagedByDevEnv = true
             messageParts.append(evaluation.state == .notInstalled ? "已安装 devenv SKILL" : "已更新 devenv SKILL 至 \(bundledVersion)")
         case .upToDate:
             if force {
@@ -287,23 +327,30 @@ struct DevEnvSkillInstaller: Sendable {
             } else {
                 messageParts.append("devenv SKILL 已是最新版本")
             }
-        case .locallyModified, .unmanagedConflict:
+            primaryIsManagedByDevEnv = true
+        case .locallyModified:
             if force {
                 try installPrimaryFiles(from: sourceDirectory, manifest: bundleManifest)
                 messageParts.append("已强制覆盖更新 devenv SKILL")
             } else {
-                messageParts.append(
-                    evaluation.state == .locallyModified
-                        ? "检测到本地手动修改，已跳过覆盖"
-                        : "检测到非 DevEnv 托管的同名 SKILL，已跳过覆盖"
-                )
+                messageParts.append("检测到本地手动修改，已跳过覆盖")
+            }
+            primaryIsManagedByDevEnv = true
+        case .unmanagedConflict:
+            if force {
+                try installPrimaryFiles(from: sourceDirectory, manifest: bundleManifest)
+                primaryIsManagedByDevEnv = true
+                messageParts.append("已强制覆盖更新 devenv SKILL")
+            } else {
+                primaryIsManagedByDevEnv = false
+                messageParts.append("检测到非 DevEnv 托管的同名 SKILL，已跳过覆盖")
             }
         case .bundleSourceMissing:
             throw DevEnvSkillInstallerError.bundleSourceMissing(sourceDirectory.path)
         }
 
-        // Only link agent directories when the primary directory actually exists.
-        if FileManager.default.fileExists(atPath: primarySkillDirectory.path) {
+        // Only link agent directories when the primary directory is genuinely managed by DevEnv.
+        if primaryIsManagedByDevEnv && FileManager.default.fileExists(atPath: primarySkillDirectory.path) {
             let linkedCount = try syncAgentSymlinks(force: force)
             if linkedCount > 0 {
                 messageParts.append("已同步 \(linkedCount) 个 Agent 链接")
@@ -326,14 +373,28 @@ struct DevEnvSkillInstaller: Sendable {
         var removedPrimary = false
 
         if itemExistsEvenIfBrokenSymlink(atPath: primaryPath) {
-            let metadata = readMetadata(in: primarySkillDirectory)
-            guard metadata?.managedBy == DevEnvManagedSkillMetadata.managedByValue || force else {
-                throw DevEnvSkillInstallerError.conflictRequiresForce(
-                    "目标目录不是由 DevEnv 托管的 SKILL，请使用强制模式或手动清理：\(primaryPath)"
-                )
+            let state = evaluatePrimaryOwnershipForRemoval()
+            switch state {
+            case .cleanManaged:
+                try fm.removeItem(atPath: primaryPath)
+                removedPrimary = true
+            case .locallyModified:
+                guard force else {
+                    throw DevEnvSkillInstallerError.conflictRequiresForce(
+                        "检测到本地手动修改，为避免丢失内容已拒绝卸载；如确认删除请使用强制卸载：\(primaryPath)"
+                    )
+                }
+                try fm.removeItem(atPath: primaryPath)
+                removedPrimary = true
+            case .unmanaged:
+                guard force else {
+                    throw DevEnvSkillInstallerError.conflictRequiresForce(
+                        "目标目录不是由 DevEnv 托管的 SKILL，请使用强制模式或手动清理：\(primaryPath)"
+                    )
+                }
+                try fm.removeItem(atPath: primaryPath)
+                removedPrimary = true
             }
-            try fm.removeItem(atPath: primaryPath)
-            removedPrimary = true
         }
 
         var removedAgentLinks = 0
@@ -364,6 +425,30 @@ struct DevEnvSkillInstaller: Sendable {
     private struct DirectoryManifest {
         let files: [String: String]
         let combinedHash: String
+    }
+
+    private enum PrimaryRemovalState {
+        case cleanManaged
+        case locallyModified
+        case unmanaged
+    }
+
+    private func evaluatePrimaryOwnershipForRemoval() -> PrimaryRemovalState {
+        let primaryPath = primarySkillDirectory.path
+        var isDirectory: ObjCBool = false
+        guard !isSymlink(atPath: primaryPath),
+              FileManager.default.fileExists(atPath: primaryPath, isDirectory: &isDirectory),
+              isDirectory.boolValue,
+              let metadata = readMetadata(in: primarySkillDirectory),
+              metadata.managedBy == DevEnvManagedSkillMetadata.managedByValue,
+              metadata.skillName == DevEnvSkillConfiguration.skillName else {
+            return .unmanaged
+        }
+        guard let diskManifest = try? scanDirectoryHashes(at: primarySkillDirectory),
+              diskManifest.files == metadata.files else {
+            return .locallyModified
+        }
+        return .cleanManaged
     }
 
     private func evaluatePrimaryState(
@@ -411,6 +496,7 @@ struct DevEnvSkillInstaller: Sendable {
 
         for relativePath in manifest.files.keys.sorted() {
             let sourceFile = sourceDirectory.appendingPathComponent(relativePath)
+            guard !isSymlink(atPath: sourceFile.path) else { continue }
             let destinationFile = staging.appendingPathComponent(relativePath)
             try fm.createDirectory(at: destinationFile.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try Data(contentsOf: sourceFile)
@@ -435,10 +521,15 @@ struct DevEnvSkillInstaller: Sendable {
             options: .atomic
         )
 
-        if itemExistsEvenIfBrokenSymlink(atPath: primarySkillDirectory.path) {
+        // Atomically replace existing item when present (avoiding delete-then-move window).
+        if isSymlink(atPath: primarySkillDirectory.path) {
             try fm.removeItem(at: primarySkillDirectory)
+            try fm.moveItem(at: staging, to: primarySkillDirectory)
+        } else if fm.fileExists(atPath: primarySkillDirectory.path) {
+            _ = try fm.replaceItemAt(primarySkillDirectory, withItemAt: staging)
+        } else {
+            try fm.moveItem(at: staging, to: primarySkillDirectory)
         }
-        try fm.moveItem(at: staging, to: primarySkillDirectory)
     }
 
     private func syncAgentSymlinks(force: Bool) throws -> Int {
@@ -469,10 +560,13 @@ struct DevEnvSkillInstaller: Sendable {
 
     private func syncCLISymlink(force: Bool) throws -> Bool {
         let fm = FileManager.default
-        guard let target = cliExecutableURL, fm.isExecutableFile(atPath: target.path) else {
+        guard let target = cliExecutableURL else {
             return false
         }
         if isMountedVolumePath(target.path) {
+            return false
+        }
+        guard fm.isExecutableFile(atPath: target.path) else {
             return false
         }
         let targetPath = target.standardizedFileURL.path
@@ -524,12 +618,15 @@ struct DevEnvSkillInstaller: Sendable {
 
     private func inspectCLILink() -> CLILinkReport {
         let fm = FileManager.default
-        guard let target = cliExecutableURL, fm.isExecutableFile(atPath: target.path) else {
-            return CLILinkReport(linkPath: cliLinkURL.path, targetPath: cliExecutableURL?.path, state: .unavailable)
+        guard let target = cliExecutableURL else {
+            return CLILinkReport(linkPath: cliLinkURL.path, targetPath: nil, state: .unavailable)
         }
         let targetPath = target.standardizedFileURL.path
         if isMountedVolumePath(targetPath) {
             return CLILinkReport(linkPath: cliLinkURL.path, targetPath: targetPath, state: .skippedMountedVolume)
+        }
+        guard fm.isExecutableFile(atPath: targetPath) else {
+            return CLILinkReport(linkPath: cliLinkURL.path, targetPath: targetPath, state: .unavailable)
         }
         let state: SkillLinkState
         if isSymlink(atPath: cliLinkURL.path, pointingTo: targetPath) {
@@ -554,7 +651,8 @@ struct DevEnvSkillInstaller: Sendable {
 
     private func readMetadata(in directory: URL) -> DevEnvManagedSkillMetadata? {
         let metadataURL = directory.appendingPathComponent(DevEnvSkillConfiguration.managedMetadataFilename)
-        guard let data = try? Data(contentsOf: metadataURL) else { return nil }
+        guard !isSymlink(atPath: metadataURL.path),
+              let data = try? Data(contentsOf: metadataURL) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(DevEnvManagedSkillMetadata.self, from: data)
@@ -579,12 +677,17 @@ struct DevEnvSkillInstaller: Sendable {
                 continue
             }
             let values = try itemURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isRegularFile == true || values.isSymbolicLink == true else { continue }
             let resolvedPath = itemURL.standardizedFileURL.path
             guard resolvedPath.hasPrefix(prefix) else { continue }
             let relativePath = String(resolvedPath.dropFirst(prefix.count))
-            let data = try Data(contentsOf: itemURL)
-            files[relativePath] = sha256Hex(data)
+            if values.isSymbolicLink == true {
+                // Never follow or read symlink targets (prevents hanging on FIFOs/devices or escaping root).
+                let destination = (try? fm.destinationOfSymbolicLink(atPath: itemURL.path)) ?? "<unreadable>"
+                files[relativePath] = sha256Hex(Data("symlink:\(destination)".utf8))
+            } else if values.isRegularFile == true {
+                let data = try Data(contentsOf: itemURL)
+                files[relativePath] = sha256Hex(data)
+            }
         }
 
         let summary = files.keys.sorted().map { "\($0):\(files[$0]!)" }.joined(separator: "\n")
@@ -642,3 +745,117 @@ struct DevEnvSkillInstaller: Sendable {
         path.hasPrefix("/Volumes/")
     }
 }
+
+#if !DEVENV_CLI
+@MainActor
+final class DevEnvSkillController: ObservableObject {
+    @Published private(set) var autoSyncOnLaunch: Bool
+    @Published private(set) var report: SkillInstallationReport
+    @Published private(set) var lastError: String?
+    @Published private(set) var isBusy = false
+
+    private let installer: DevEnvSkillInstaller
+    private let defaults: UserDefaults
+
+    init(
+        installer: DevEnvSkillInstaller = DevEnvSkillInstaller(),
+        defaults: UserDefaults = .standard
+    ) {
+        self.installer = installer
+        self.defaults = defaults
+        let stored = defaults.object(forKey: DevEnvSkillConfiguration.autoSyncDefaultsKey) as? Bool
+        self.autoSyncOnLaunch = stored ?? DevEnvSkillConfiguration.defaultAutoSync
+        self.report = installer.placeholderReport()
+    }
+
+    func setAutoSyncOnLaunch(_ enabled: Bool) {
+        autoSyncOnLaunch = enabled
+        defaults.set(enabled, forKey: DevEnvSkillConfiguration.autoSyncDefaultsKey)
+    }
+
+    func autoSyncIfEnabled() {
+        Task { [weak self] in
+            guard let self else { return }
+            if self.autoSyncOnLaunch {
+                await self.syncAsync(force: false)
+            } else {
+                await self.refreshAsync()
+            }
+        }
+    }
+
+    func refresh() {
+        Task { [weak self] in
+            await self?.refreshAsync()
+        }
+    }
+
+    func sync(force: Bool) {
+        Task { [weak self] in
+            await self?.syncAsync(force: force)
+        }
+    }
+
+    func uninstall(force: Bool = false) {
+        Task { [weak self] in
+            await self?.uninstallAsync(force: force)
+        }
+    }
+
+    func refreshAsync() async {
+        isBusy = true
+        defer { isBusy = false }
+        let installer = self.installer
+        let latest = await Task.detached(priority: .utility) {
+            installer.inspect()
+        }.value
+        report = latest
+    }
+
+    func syncAsync(force: Bool) async {
+        isBusy = true
+        defer { isBusy = false }
+        let installer = self.installer
+        let result: Result<SkillInstallationReport, Error> = await Task.detached(priority: .utility) {
+            do {
+                return .success(try installer.sync(force: force))
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        switch result {
+        case let .success(updated):
+            report = updated
+            lastError = nil
+        case let .failure(error):
+            lastError = error.localizedDescription
+            report = await Task.detached(priority: .utility) {
+                installer.inspect()
+            }.value
+        }
+    }
+
+    func uninstallAsync(force: Bool = false) async {
+        isBusy = true
+        defer { isBusy = false }
+        let installer = self.installer
+        let result: Result<SkillInstallationReport, Error> = await Task.detached(priority: .utility) {
+            do {
+                return .success(try installer.uninstall(force: force))
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        switch result {
+        case let .success(updated):
+            report = updated
+            lastError = nil
+        case let .failure(error):
+            lastError = error.localizedDescription
+            report = await Task.detached(priority: .utility) {
+                installer.inspect()
+            }.value
+        }
+    }
+}
+#endif
