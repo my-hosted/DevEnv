@@ -1197,7 +1197,7 @@ struct ProjectRecordStore: Sendable {
         if FileManager.default.fileExists(atPath: fileURL.path) {
             let backup = directory.appendingPathComponent("project-records.backup-\(UUID().uuidString).json")
             try FileManager.default.moveItem(at: fileURL, to: backup)
-            _ = Darwin.chmod(backup.path, 0o600)
+            tightenPermissionsBestEffort(directory: directory, fileURL: backup)
             backupURL = backup
         }
         try save(ProjectRecordDocument())
@@ -1244,7 +1244,7 @@ struct ProjectRecordStore: Sendable {
 
     private func writePrivateFileAtomically(_ data: Data, to destination: URL, in directory: URL) throws {
         let tempURL = directory.appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
-        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }

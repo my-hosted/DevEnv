@@ -323,10 +323,20 @@ private struct CLI {
         guard let configID = parsed.positionals.first, !configID.isEmpty else {
             throw CLIExitError.usage("用法：devenv accounts <config-id> [--account <id|label>] [--reveal] [--json]")
         }
+        let accountQuery: String?
+        if let rawAccount = parsed.values["--account"] {
+            let trimmed = rawAccount.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw CLIExitError.usage("--account 参数不能为空或仅包含空白字符")
+            }
+            accountQuery = trimmed
+        } else {
+            accountQuery = nil
+        }
         let response = try sendControlRequest(LocalControlRequest(
             action: LocalControlAction.configAccounts.rawValue,
             configurationID: configID,
-            accountQuery: parsed.values["--account"],
+            accountQuery: accountQuery,
             revealCredentials: parsed.bools.contains("--reveal")
         ))
         if wantsJSON {

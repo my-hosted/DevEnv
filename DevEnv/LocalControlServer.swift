@@ -664,7 +664,15 @@ final class LocalControlRequestHandler {
         }
 
         let matchedAccounts: [ProjectRunAccount]
-        if let query = request.accountQuery?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
+        if let rawQuery = request.accountQuery {
+            let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else {
+                return .failure(
+                    id: request.id,
+                    code: "invalid_argument",
+                    message: "账号过滤条件（--account）不能为空或仅包含空白字符"
+                )
+            }
             let exactID = config.accounts.filter { $0.id == query }
             if !exactID.isEmpty {
                 matchedAccounts = exactID

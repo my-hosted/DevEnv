@@ -735,6 +735,21 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertEqual(revealedPayload.accounts.first?.id, "acc-admin")
         XCTAssertEqual(revealedPayload.accounts.first?.password, secretAdminPassword)
 
+        // Empty or whitespace-only accountQuery MUST fail closed with invalid_argument (never leak all accounts).
+        for emptyQuery in ["", "   ", "\t\n"] {
+            let blankResp = await handler.handle(LocalControlRequest(
+                action: LocalControlAction.configAccounts.rawValue,
+                configurationID: config.id,
+                accountQuery: emptyQuery,
+                revealCredentials: true
+            ))
+            XCTAssertFalse(blankResp.ok)
+            XCTAssertEqual(blankResp.error?.code, "invalid_argument")
+            XCTAssertNil(blankResp.data)
+            let blankJSON = String(data: try LocalControlSocketIO.makeEncoder().encode(blankResp), encoding: .utf8) ?? ""
+            XCTAssertFalse(blankJSON.contains(secretAdminPassword), "空白 accountQuery 绝不可泄露任何明文密码")
+        }
+
         // Unknown accountQuery returns account_not_found.
         let missingResp = await handler.handle(LocalControlRequest(
             action: LocalControlAction.configAccounts.rawValue,
@@ -1239,6 +1254,17 @@ final class LocalControlServerTests: XCTestCase {
         let accountsRevealedText = try await runCLI(["accounts", config.id, "--account", "acc-1", "--reveal"])
         XCTAssertEqual(accountsRevealedText.status, 0, accountsRevealedText.stderr)
         XCTAssertTrue(accountsRevealedText.stdout.contains("密码: \(secretPassword)"), accountsRevealedText.stdout)
+
+        // 3b. Empty or whitespace-only --account MUST fail closed and never leak passwords.
+        for blankAccount in ["", "   "] {
+            let blankCLI = try await runCLI(["accounts", config.id, "--account", blankAccount, "--reveal", "--json"])
+            XCTAssertNotEqual(blankCLI.status, 0)
+            XCTAssertFalse(blankCLI.stdout.contains(secretPassword))
+            XCTAssertFalse(blankCLI.stderr.contains(secretPassword))
+            let blankDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(blankCLI.stdout.utf8))
+            XCTAssertFalse(blankDecoded.ok)
+            XCTAssertNil(blankDecoded.data)
+        }
 
         // 4. Turning off the settings toggle rejects --reveal while keeping non-reveal working.
         controller.setAllowAccountCredentials(false)
