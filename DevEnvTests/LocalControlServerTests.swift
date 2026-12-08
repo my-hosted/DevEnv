@@ -526,7 +526,15 @@ final class LocalControlServerTests: XCTestCase {
         let item = try XCTUnwrap(statusResp.data?.status?.configurations.first)
         XCTAssertEqual(item.sessionState, "running")
         XCTAssertTrue(item.isRunning)
+        XCTAssertEqual(item.webURL, "http://localhost:8081")
         XCTAssertEqual(item.listeners.map(\.port), [8081])
+
+        let listResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.list.rawValue,
+            projectPath: projectDir.path
+        ))
+        XCTAssertTrue(listResp.ok)
+        XCTAssertEqual(listResp.data?.status?.configurations.first(where: { $0.id == cfgID })?.webURL, "http://localhost:8081")
 
         let logsResp = await handler.handle(LocalControlRequest(
             action: LocalControlAction.runLogs.rawValue,
@@ -616,6 +624,7 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertTrue(content.contains("preferredPortConflict.hasExternalProcess"))
         XCTAssertTrue(content.contains("liveListeners[].ownedByConfigurationID"))
         XCTAssertTrue(content.contains("recommendedPort"))
+        XCTAssertTrue(content.contains("data.status.configurations[].webURL"))
         XCTAssertTrue(content.contains("/Applications/DevEnv.app/Contents/Helpers/devenv"))
     }
 
@@ -807,6 +816,108 @@ final class LocalControlServerTests: XCTestCase {
             "--json",
         ])
         XCTAssertEqual(cfg.status, 0, cfg.stderr)
+        let cfgResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(cfg.stdout.utf8))
+        let webCfgID = try XCTUnwrap(cfgResp.data?.configurationMutation?.configuration.id)
+        XCTAssertEqual(cfgResp.data?.configurationMutation?.configuration.webURL, "http://localhost:14321")
+
+        let workerCfg = try await runCLI([
+            "config", "create",
+            "--workspace", wsID,
+            "--name", "Background Worker",
+            "--command", "node worker.js",
+            "--cwd", tempDir.path,
+            "--json",
+        ])
+        XCTAssertEqual(workerCfg.status, 0, workerCfg.stderr)
+        let workerCfgResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(workerCfg.stdout.utf8))
+        let workerCfgID = try XCTUnwrap(workerCfgResp.data?.configurationMutation?.configuration.id)
+        XCTAssertNil(workerCfgResp.data?.configurationMutation?.configuration.webURL)
+
+        // 2b. Verify status/list JSON returns webURL (and omits it when absent, without adding resolvedWebURL)
+        let statusJSON = try await runCLI(["status", "--workspace", wsID, "--json"])
+        XCTAssertEqual(statusJSON.status, 0, statusJSON.stderr)
+        let statusResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(statusJSON.stdout.utf8))
+        let statusConfigs = try XCTUnwrap(statusResp.data?.status?.configurations)
+        XCTAssertEqual(statusConfigs.first(where: { $0.id == webCfgID })?.webURL, "http://localhost:14321")
+        XCTAssertNil(statusConfigs.first(where: { $0.id == workerCfgID })?.webURL)
+        let statusRootObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(statusJSON.stdout.utf8)) as? [String: Any])
+        let statusDataObj = try XCTUnwrap(statusRootObj["data"] as? [String: Any])
+        let statusPayloadObj = try XCTUnwrap(statusDataObj["status"] as? [String: Any])
+        let rawConfigs = try XCTUnwrap(statusPayloadObj["configurations"] as? [[String: Any]])
+        let rawWebCfg = try XCTUnwrap(rawConfigs.first(where: { ($0["id"] as? String) == webCfgID }))
+        let rawWorkerCfg = try XCTUnwrap(rawConfigs.first(where: { ($0["id"] as? String) == workerCfgID }))
+        XCTAssertEqual(rawWebCfg["webURL"] as? String, "http://localhost:14321")
+        XCTAssertNil(rawWebCfg["resolvedWebURL"])
+        XCTAssertFalse(rawWorkerCfg.keys.contains("webURL"), "未配置关联网页时 JSON 应省略 webURL 键")
+
+        let listJSON = try await runCLI(["list", "--workspace", wsID, "--json"])
+        XCTAssertEqual(listJSON.status, 0, listJSON.stderr)
+        let listResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(listJSON.stdout.utf8))
+        let listConfigs = try XCTUnwrap(listResp.data?.status?.configurations)
+        XCTAssertEqual(listConfigs.first(where: { $0.id == webCfgID })?.webURL, "http://localhost:14321")
+        XCTAssertNil(listConfigs.first(where: { $0.id == workerCfgID })?.webURL)
+
+        // 2c. Verify plain-text status/list/start/restart/stop/config output shows webURL only when present
+        let createWebReuseText = try await runCLI([
+            "config", "create",
+            "--workspace", wsID,
+            "--name", "Web Dev",
+            "--command", "npm run dev -- --port 14321",
+            "--cwd", tempDir.path,
+            "--web-url", "http://localhost:14321",
+        ])
+        XCTAssertEqual(createWebReuseText.status, 0, createWebReuseText.stderr)
+        XCTAssertTrue(createWebReuseText.stdout.contains("| 网页: http://localhost:14321"), "config create 纯文本应展示关联网页：\(createWebReuseText.stdout)")
+
+        let createWorkerReuseText = try await runCLI([
+            "config", "create",
+            "--workspace", wsID,
+            "--name", "Background Worker",
+            "--command", "node worker.js",
+            "--cwd", tempDir.path,
+        ])
+        XCTAssertEqual(createWorkerReuseText.status, 0, createWorkerReuseText.stderr)
+        XCTAssertFalse(createWorkerReuseText.stdout.contains("网页:"), "未配置 webURL 时 config create 纯文本不得输出冗余字段：\(createWorkerReuseText.stdout)")
+        let statusText = try await runCLI(["status", "--workspace", wsID])
+        XCTAssertEqual(statusText.status, 0, statusText.stderr)
+        let statusLines = statusText.stdout.components(separatedBy: "\n")
+        let webStatusLine = try XCTUnwrap(statusLines.first(where: { $0.contains(webCfgID) }))
+        let workerStatusLine = try XCTUnwrap(statusLines.first(where: { $0.contains(workerCfgID) }))
+        XCTAssertTrue(webStatusLine.contains("| 网页: http://localhost:14321"), "status 纯文本应展示关联网页：\(webStatusLine)")
+        XCTAssertFalse(workerStatusLine.contains("网页:"), "未配置 webURL 时 status 纯文本不得输出冗余字段：\(workerStatusLine)")
+
+        let listText = try await runCLI(["list", "--workspace", wsID])
+        XCTAssertEqual(listText.status, 0, listText.stderr)
+        let listLines = listText.stdout.components(separatedBy: "\n")
+        let webListLine = try XCTUnwrap(listLines.first(where: { $0.contains(webCfgID) }))
+        let workerListLine = try XCTUnwrap(listLines.first(where: { $0.contains(workerCfgID) }))
+        XCTAssertTrue(webListLine.contains("| 网页: http://localhost:14321"), "list 纯文本应展示关联网页：\(webListLine)")
+        XCTAssertFalse(workerListLine.contains("网页:"), "未配置 webURL 时 list 纯文本不得输出冗余字段：\(workerListLine)")
+
+        let startWebText = try await runCLI(["start", webCfgID, "--wait", "0.2"])
+        XCTAssertEqual(startWebText.status, 0, startWebText.stderr)
+        XCTAssertTrue(startWebText.stdout.contains("| 网页: http://localhost:14321"), "start 纯文本应展示关联网页：\(startWebText.stdout)")
+
+        let restartWebText = try await runCLI(["restart", webCfgID, "--wait", "0.2"])
+        XCTAssertEqual(restartWebText.status, 0, restartWebText.stderr)
+        XCTAssertTrue(restartWebText.stdout.contains("| 网页: http://localhost:14321"), "restart 纯文本应展示关联网页：\(restartWebText.stdout)")
+
+        let stopWebText = try await runCLI(["stop", webCfgID])
+        XCTAssertEqual(stopWebText.status, 0, stopWebText.stderr)
+        XCTAssertTrue(stopWebText.stdout.contains("| 网页: http://localhost:14321"), "stop 纯文本应展示关联网页：\(stopWebText.stdout)")
+
+        let startWorkerText = try await runCLI(["start", workerCfgID, "--wait", "0.2"])
+        XCTAssertEqual(startWorkerText.status, 0, startWorkerText.stderr)
+        XCTAssertFalse(startWorkerText.stdout.contains("网页:"), "未配置 webURL 时 start 纯文本不得输出冗余字段：\(startWorkerText.stdout)")
+        _ = try await runCLI(["stop", workerCfgID])
+
+        let updateWebText = try await runCLI(["config", "update", "--id", webCfgID, "--web-url", "http://localhost:14321"])
+        XCTAssertEqual(updateWebText.status, 0, updateWebText.stderr)
+        XCTAssertTrue(updateWebText.stdout.contains("| 网页: http://localhost:14321"), "config update 纯文本应展示关联网页：\(updateWebText.stdout)")
+
+        let updateWorkerText = try await runCLI(["config", "update", "--id", workerCfgID, "--name", "Background Worker"])
+        XCTAssertEqual(updateWorkerText.status, 0, updateWorkerText.stderr)
+        XCTAssertFalse(updateWorkerText.stdout.contains("网页:"), "未配置 webURL 时 config update 纯文本不得输出冗余字段：\(updateWorkerText.stdout)")
 
         let portFind = try await runCLI(["port", "find", "--prefer", "14321", "--start", "14320", "--end", "14330", "--json"])
         XCTAssertEqual(portFind.status, 0, portFind.stderr)

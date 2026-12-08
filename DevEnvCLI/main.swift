@@ -283,7 +283,7 @@ private struct CLI {
                 try printEncodable(response)
             } else if let mutation = response.data?.configurationMutation {
                 let verb = mutation.created ? "已创建" : "已复用"
-                print("\(verb)运行配置：\(mutation.configuration.name) (\(mutation.configuration.id))")
+                print("\(verb)运行配置：\(mutation.configuration.name) (\(mutation.configuration.id))\(formattedWebURLSuffix(mutation.configuration.webURL))")
             }
 
         case "update":
@@ -307,7 +307,7 @@ private struct CLI {
             if wantsJSON {
                 try printEncodable(response)
             } else if let mutation = response.data?.configurationMutation {
-                print("已更新运行配置：\(mutation.configuration.name) (\(mutation.configuration.id))")
+                print("已更新运行配置：\(mutation.configuration.name) (\(mutation.configuration.id))\(formattedWebURLSuffix(mutation.configuration.webURL))")
             }
 
         default:
@@ -330,8 +330,10 @@ private struct CLI {
             try printEncodable(response)
         } else if let result = response.data?.runAction {
             let cfg = result.configuration
+            let webSuffix = formattedWebURLSuffix(cfg.webURL)
             let ports = cfg.listeners.map { "\($0.address):\($0.port)" }.joined(separator: ", ")
-            print("[\(cfg.name)] \(result.action) -> \(cfg.statusTitle)\(ports.isEmpty ? "" : " | 监听: \(ports)")")
+            let portsSuffix = ports.isEmpty ? "" : " | 监听: \(ports)"
+            print("[\(cfg.name)] \(result.action) -> \(cfg.statusTitle)\(webSuffix)\(portsSuffix)")
         }
     }
 
@@ -530,6 +532,13 @@ private struct CLI {
         return ParsedOptions(values: values, bools: bools, positionals: positionals)
     }
 
+    private func formattedWebURLSuffix(_ webURL: String?) -> String {
+        guard let url = webURL?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else {
+            return ""
+        }
+        return " | 网页: \(url)"
+    }
+
     private func printStatus(_ status: LocalControlStatusPayload) {
         print("工作区（\(status.workspaces.count)）：")
         for ws in status.workspaces {
@@ -541,8 +550,10 @@ private struct CLI {
         }
         print("运行配置（\(status.configurations.count)）：")
         for cfg in status.configurations {
+            let webSuffix = formattedWebURLSuffix(cfg.webURL)
             let listeners = cfg.listeners.map { "\($0.address):\($0.port)" }.joined(separator: ",")
-            print("  - [\(cfg.statusTitle)] \(cfg.name) (\(cfg.id)) | 工作区: \(cfg.workspaceName) | 命令: \(cfg.command)\(listeners.isEmpty ? "" : " | 监听: \(listeners)")")
+            let listenersSuffix = listeners.isEmpty ? "" : " | 监听: \(listeners)"
+            print("  - [\(cfg.statusTitle)] \(cfg.name) (\(cfg.id)) | 工作区: \(cfg.workspaceName) | 命令: \(cfg.command)\(webSuffix)\(listenersSuffix)")
         }
     }
 

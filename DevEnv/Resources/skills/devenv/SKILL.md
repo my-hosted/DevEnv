@@ -29,6 +29,7 @@ devenv list --json
 - `sessionState == "running"` 且监听端口/日志正常：**服务已在运行，直接复用**，不要重复启动。
 - `sessionState == "ready"`（终端就绪）：仅表示交互 Shell 空闲，**不代表服务正在运行**，需执行启动。
 - `sessionState == "inactive" / "stopped" / "exited" / "launchFailed"`：服务未运行。
+- 关联网页：优先读取 `data.status.configurations[].webURL`（原始配置值；纯文本输出中显示为 `网页: ...`）；未设置关联网页时该 JSON 字段会省略，此时结合 `listeners` 与 `logs` 判断实际访问地址。
 
 ### 第二步：已有配置但未运行 → 直接启动并验证
 
@@ -116,4 +117,4 @@ devenv port find --prefer <项目默认端口> --json
 ## 6. 权限与边界
 
 - 控制接口仅通过当前用户私有 Unix Socket（`0600`）提供服务，且**不提供删除工作区、项目或运行配置等破坏性操作**；如需删除请提示用户在 DevEnv 界面确认操作。
-- 启动服务后务必检查 `devenv logs` 与 `devenv status` 中的 `listeners`，确认服务真正就绪后再告知用户访问地址。
+- 启动服务后务必检查 `devenv logs` 与 `devenv status` 中的 `listeners`，确认服务真正就绪后再告知用户访问地址；若配置已设置 `data.status.configurations[].webURL`，优先汇报该关联网页，未配置时结合 `listeners` 与日志给出实际访问地址。
