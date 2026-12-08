@@ -105,6 +105,9 @@ private struct CLI {
         case "config":
             try handleConfig(rest)
 
+        case "accounts":
+            try handleAccounts(rest)
+
         case "start":
             try handleRunLifecycle(rest, action: .runStart)
 
@@ -312,6 +315,24 @@ private struct CLI {
 
         default:
             throw CLIExitError.usage("未知 config 子命令：\(sub)")
+        }
+    }
+
+    private func handleAccounts(_ tokens: [String]) throws {
+        let parsed = try parseOptions(tokens, valueFlags: ["--account"], boolFlags: ["--reveal", "--json"])
+        guard let configID = parsed.positionals.first, !configID.isEmpty else {
+            throw CLIExitError.usage("用法：devenv accounts <config-id> [--account <id|label>] [--reveal] [--json]")
+        }
+        let response = try sendControlRequest(LocalControlRequest(
+            action: LocalControlAction.configAccounts.rawValue,
+            configurationID: configID,
+            accountQuery: parsed.values["--account"],
+            revealCredentials: parsed.bools.contains("--reveal")
+        ))
+        if wantsJSON {
+            try printEncodable(response)
+        } else if let accounts = response.data?.accounts {
+            printAccounts(accounts)
         }
     }
 
@@ -539,6 +560,51 @@ private struct CLI {
         return " | 网页: \(url)"
     }
 
+    private func formattedAccountsSuffix(_ accounts: [LocalControlAccountSummaryItem]) -> String {
+        guard !accounts.isEmpty else { return "" }
+        let preferred = accounts.first(where: \.isDefault) ?? accounts[0]
+        let display = preferred.label?.isEmpty == false ? preferred.label! : preferred.username
+        let defaultMark = preferred.isDefault ? "*" : ""
+        if accounts.count == 1 {
+            return " | 账号: 1 个（\(display)\(defaultMark)）"
+        }
+        return " | 账号: \(accounts.count) 个（优先: \(display)\(defaultMark)）"
+    }
+
+    private func printAccounts(_ payload: LocalControlAccountsPayload) {
+        print("[\(payload.configurationName)] 关联账号（\(payload.accounts.count)）\(formattedWebURLSuffix(payload.webURL))")
+        if payload.accounts.isEmpty {
+            print("  （未配置关联账号）")
+            return
+        }
+        for account in payload.accounts {
+            let defaultPrefix = account.isDefault ? "[默认] " : ""
+            let title: String
+            if let label = account.label, !label.isEmpty {
+                title = "\(label) (\(account.username))"
+            } else {
+                title = account.username
+            }
+            let passwordText: String
+            if payload.revealed {
+                passwordText = account.password ?? "<未设置>"
+            } else {
+                passwordText = account.hasPassword ? "已配置（使用 --reveal 查看）" : "<未设置>"
+            }
+            var segments = [
+                "  - \(defaultPrefix)\(title) [\(account.id)]",
+                "密码: \(passwordText)",
+            ]
+            if let loginURL = account.loginURL, !loginURL.isEmpty {
+                segments.append("登录页: \(loginURL)")
+            }
+            if let note = account.note, !note.isEmpty {
+                segments.append("备注: \(note)")
+            }
+            print(segments.joined(separator: " | "))
+        }
+    }
+
     private func printStatus(_ status: LocalControlStatusPayload) {
         print("工作区（\(status.workspaces.count)）：")
         for ws in status.workspaces {
@@ -551,9 +617,10 @@ private struct CLI {
         print("运行配置（\(status.configurations.count)）：")
         for cfg in status.configurations {
             let webSuffix = formattedWebURLSuffix(cfg.webURL)
+            let accountsSuffix = formattedAccountsSuffix(cfg.accounts)
             let listeners = cfg.listeners.map { "\($0.address):\($0.port)" }.joined(separator: ",")
             let listenersSuffix = listeners.isEmpty ? "" : " | 监听: \(listeners)"
-            print("  - [\(cfg.statusTitle)] \(cfg.name) (\(cfg.id)) | 工作区: \(cfg.workspaceName) | 命令: \(cfg.command)\(webSuffix)\(listenersSuffix)")
+            print("  - [\(cfg.statusTitle)] \(cfg.name) (\(cfg.id)) | 工作区: \(cfg.workspaceName) | 命令: \(cfg.command)\(webSuffix)\(accountsSuffix)\(listenersSuffix)")
         }
     }
 
@@ -614,6 +681,7 @@ private struct CLI {
           devenv project env --project <id> (--command <cmd> | --clear) [--json]
           devenv config create --name <name> --command <cmd> [--workspace <id|name>] [--project <id>] [--cwd <dir>] [--web-url <url>] [--auto-open] [--no-reuse] [--json]
           devenv config update --id <config-id> [--name <name>] [--command <cmd>] [--cwd <dir>] [--web-url <url>] [--json]
+          devenv accounts <config-id> [--account <id|label>] [--reveal] [--json]
           devenv start <config-id> [--wait <seconds>] [--json]
           devenv stop <config-id> [--json]
           devenv restart <config-id> [--wait <seconds>] [--json]

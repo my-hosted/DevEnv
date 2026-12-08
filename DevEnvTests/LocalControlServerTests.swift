@@ -72,7 +72,7 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertTrue(response.ok)
         XCTAssertEqual(response.data?.ping?.appVersion, "0.2.10")
         XCTAssertEqual(response.data?.ping?.appBuild, "16")
-        XCTAssertEqual(response.data?.ping?.schemaVersion, 9)
+        XCTAssertEqual(response.data?.ping?.schemaVersion, 10)
 
         server.stop()
         XCTAssertFalse(FileManager.default.fileExists(atPath: socketURL.path))
@@ -281,7 +281,17 @@ final class LocalControlServerTests: XCTestCase {
             scanLocalServices: { [] }
         )
 
-        for action in ["workspace.delete", "project.delete", "config.delete", "store.reset", "process.kill"] {
+        for action in [
+            "workspace.delete",
+            "project.delete",
+            "config.delete",
+            "store.reset",
+            "process.kill",
+            "config.accounts.create",
+            "config.accounts.update",
+            "config.accounts.delete",
+            "account.add",
+        ] {
             let response = await handler.handle(LocalControlRequest(action: action))
             XCTAssertFalse(response.ok)
             XCTAssertEqual(response.error?.code, "unsupported_action")
@@ -625,7 +635,135 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertTrue(content.contains("liveListeners[].ownedByConfigurationID"))
         XCTAssertTrue(content.contains("recommendedPort"))
         XCTAssertTrue(content.contains("data.status.configurations[].webURL"))
+        XCTAssertTrue(content.contains("data.status.configurations[].accounts"))
+        XCTAssertTrue(content.contains("devenv accounts <config-id>"))
+        XCTAssertTrue(content.contains("--reveal"))
+        XCTAssertTrue(content.contains("credentials_disabled"))
         XCTAssertTrue(content.contains("/Applications/DevEnv.app/Contents/Helpers/devenv"))
+    }
+
+    // MARK: - Run Configuration Accounts Redaction, Reveal & Policy Toggle
+
+    @MainActor
+    func testControlHandlerRedactsAccountsByDefaultAndEnforcesAllowCredentialsToggle() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-acc")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+
+        let secretAdminPassword = "SuperSecretAdmin#2026"
+        let config = try XCTUnwrap(projectsModel.createRunConfiguration(
+            name: "SaaS Web",
+            command: "npm run dev -- --port 5178",
+            workingDirectory: tempDir.path,
+            webURL: "http://localhost:5178",
+            accounts: [
+                ProjectRunAccount(
+                    id: "acc-user",
+                    label: "普通用户",
+                    username: "user@demo.test",
+                    password: nil,
+                    note: "免密验证码 000000",
+                    isDefault: false
+                ),
+                ProjectRunAccount(
+                    id: "acc-admin",
+                    label: "管理员",
+                    username: "admin@demo.test",
+                    password: secretAdminPassword,
+                    loginURL: "http://localhost:5178/admin/login",
+                    note: "租户码 dev",
+                    isDefault: true
+                ),
+            ]
+        ))
+
+        var allowCredentials = true
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            allowAccountCredentialsProvider: { allowCredentials }
+        )
+
+        // 1. status & list return sanitized summaries and MUST NEVER contain plaintext password.
+        let statusResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.status.rawValue,
+            configurationID: config.id
+        ))
+        XCTAssertTrue(statusResp.ok)
+        let statusJSON = String(data: try LocalControlSocketIO.makeEncoder().encode(statusResp), encoding: .utf8) ?? ""
+        XCTAssertFalse(statusJSON.contains(secretAdminPassword), "status 响应绝不可包含明文密码")
+        let statusAccounts = try XCTUnwrap(statusResp.data?.status?.configurations.first?.accounts)
+        XCTAssertEqual(statusAccounts.count, 2)
+        XCTAssertEqual(statusAccounts[0].hasPassword, false)
+        XCTAssertEqual(statusAccounts[1].hasPassword, true)
+        XCTAssertEqual(statusAccounts[1].isDefault, true)
+
+        // 2. config.update via local control preserves existing accounts.
+        let updateResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configUpdate.rawValue,
+            configurationID: config.id,
+            name: "SaaS Web Dev"
+        ))
+        XCTAssertTrue(updateResp.ok)
+        XCTAssertEqual(projectsModel.document.runConfigurations.first(where: { $0.id == config.id })?.accounts.count, 2)
+
+        // 3. config.accounts without revealCredentials returns masked items (password == nil).
+        let maskedResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configAccounts.rawValue,
+            configurationID: config.id
+        ))
+        XCTAssertTrue(maskedResp.ok)
+        let maskedPayload = try XCTUnwrap(maskedResp.data?.accounts)
+        XCTAssertFalse(maskedPayload.revealed)
+        XCTAssertEqual(maskedPayload.defaultAccountID, "acc-admin")
+        XCTAssertEqual(maskedPayload.webURL, "http://localhost:5178")
+        XCTAssertNil(maskedPayload.accounts.first(where: { $0.id == "acc-admin" })?.password)
+        XCTAssertEqual(maskedPayload.accounts.first(where: { $0.id == "acc-admin" })?.hasPassword, true)
+
+        // 4. config.accounts with revealCredentials == true returns plaintext password & supports filtering.
+        let revealedResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configAccounts.rawValue,
+            configurationID: config.id,
+            accountQuery: "管理员",
+            revealCredentials: true
+        ))
+        XCTAssertTrue(revealedResp.ok)
+        let revealedPayload = try XCTUnwrap(revealedResp.data?.accounts)
+        XCTAssertTrue(revealedPayload.revealed)
+        XCTAssertEqual(revealedPayload.accounts.count, 1)
+        XCTAssertEqual(revealedPayload.accounts.first?.id, "acc-admin")
+        XCTAssertEqual(revealedPayload.accounts.first?.password, secretAdminPassword)
+
+        // Unknown accountQuery returns account_not_found.
+        let missingResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configAccounts.rawValue,
+            configurationID: config.id,
+            accountQuery: "nonexistent"
+        ))
+        XCTAssertFalse(missingResp.ok)
+        XCTAssertEqual(missingResp.error?.code, "account_not_found")
+
+        // 5. Turning off allowAccountCredentials blocks revealCredentials == true while allowing masked queries.
+        allowCredentials = false
+        let deniedResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configAccounts.rawValue,
+            configurationID: config.id,
+            revealCredentials: true
+        ))
+        XCTAssertFalse(deniedResp.ok)
+        XCTAssertEqual(deniedResp.error?.code, "credentials_disabled")
+        let deniedJSON = String(data: try LocalControlSocketIO.makeEncoder().encode(deniedResp), encoding: .utf8) ?? ""
+        XCTAssertFalse(deniedJSON.contains(secretAdminPassword))
+
+        let maskedWhileDisabled = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configAccounts.rawValue,
+            configurationID: config.id,
+            revealCredentials: false
+        ))
+        XCTAssertTrue(maskedWhileDisabled.ok)
+        XCTAssertEqual(maskedWhileDisabled.data?.accounts?.accounts.count, 2)
+        XCTAssertNil(maskedWhileDisabled.data?.accounts?.accounts[1].password)
     }
 
     // MARK: - Dual-Source Port Extraction & Safe Recommendation
@@ -723,9 +861,17 @@ final class LocalControlServerTests: XCTestCase {
             scanLocalServices: { [] }
         )
         XCTAssertTrue(controller.isEnabled)
+        XCTAssertTrue(controller.allowAccountCredentials, "允许 AI 读取账号凭证开关应默认开启")
         controller.startIfEnabled()
         XCTAssertTrue(controller.isListening)
         XCTAssertTrue(FileManager.default.fileExists(atPath: socketURL.path))
+
+        controller.setAllowAccountCredentials(false)
+        XCTAssertFalse(controller.allowAccountCredentials)
+        XCTAssertEqual(
+            defaults.object(forKey: LocalControlConfiguration.allowAccountCredentialsDefaultsKey) as? Bool,
+            false
+        )
 
         controller.setEnabled(false)
         XCTAssertFalse(controller.isEnabled)
@@ -798,7 +944,7 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertEqual(ping.status, 0, ping.stderr)
         let pingResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(ping.stdout.utf8))
         XCTAssertTrue(pingResp.ok)
-        XCTAssertEqual(pingResp.data?.ping?.schemaVersion, 9)
+        XCTAssertEqual(pingResp.data?.ping?.schemaVersion, 10)
 
         // 2. workspace create + config create + port find
         let ws = try await runCLI(["workspace", "create", "--name", "E2E Workspace", "--json"])
@@ -982,6 +1128,131 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertEqual(bareInstall.status, 0, bareInstall.stderr)
         let bareInstallReport = try LocalControlSocketIO.makeDecoder().decode(SkillInstallationReport.self, from: Data(bareInstall.stdout.utf8))
         XCTAssertEqual(bareInstallReport.primaryState, .upToDate)
+    }
+
+    @MainActor
+    func testBundledCLIAccountsSubcommandRespectsRedactionRevealAndControllerToggle() async throws {
+        let testBundleURL = Bundle(for: Self.self).bundleURL
+        let appBundleURL = testBundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cliBinaryURL = appBundleURL.appendingPathComponent("Contents/Helpers/devenv")
+        guard FileManager.default.isExecutableFile(atPath: cliBinaryURL.path) else {
+            return XCTFail("未找到打包进 DevEnv.app 的 CLI 可执行文件：\(cliBinaryURL.path)")
+        }
+
+        let tempDir = try makeShortTempDir(prefix: "devenv-cli-acc")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "DevEnvTests.CLIAccounts.\(UUID().uuidString)"))
+        let socketURL = tempDir.appendingPathComponent("acc.sock")
+
+        let secretPassword = "CliSecretPassword!998"
+        let config = try XCTUnwrap(projectsModel.createRunConfiguration(
+            name: "Admin Console",
+            command: "npm run dev -- --port 14555",
+            workingDirectory: tempDir.path,
+            webURL: "http://localhost:14555",
+            accounts: [
+                ProjectRunAccount(
+                    id: "acc-1",
+                    label: "超级管理员",
+                    username: "root@local.test",
+                    password: secretPassword,
+                    loginURL: "http://localhost:14555/login",
+                    note: "短信验证码 666666",
+                    isDefault: true
+                ),
+                ProjectRunAccount(
+                    id: "acc-2",
+                    label: "只读成员",
+                    username: "viewer@local.test",
+                    password: nil,
+                    isDefault: false
+                ),
+            ]
+        ))
+
+        let controller = LocalControlController(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            socketURL: socketURL,
+            defaults: defaults,
+            scanLocalServices: { [] }
+        )
+        controller.startIfEnabled()
+        defer { controller.stop() }
+
+        let socketPath = socketURL.path
+        func runCLI(_ arguments: [String]) async throws -> (status: Int32, stdout: String, stderr: String) {
+            try await Task.detached {
+                let process = Process()
+                process.executableURL = cliBinaryURL
+                process.arguments = arguments
+                var env = ProcessInfo.processInfo.environment
+                env["DEVENV_SOCKET"] = socketPath
+                env["DEVENV_NO_LAUNCH"] = "1"
+                process.environment = env
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                process.standardOutput = outPipe
+                process.standardError = errPipe
+                try process.run()
+                process.waitUntilExit()
+                let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                return (process.terminationStatus, stdout, stderr)
+            }.value
+        }
+
+        // 1. status (plain text & JSON) shows sanitized summary and NEVER prints plaintext password.
+        let statusText = try await runCLI(["status", config.id])
+        XCTAssertEqual(statusText.status, 0, statusText.stderr)
+        XCTAssertTrue(statusText.stdout.contains("| 账号: 2 个（优先: 超级管理员*）"), statusText.stdout)
+        XCTAssertFalse(statusText.stdout.contains(secretPassword))
+
+        let statusJSON = try await runCLI(["status", config.id, "--json"])
+        XCTAssertEqual(statusJSON.status, 0, statusJSON.stderr)
+        XCTAssertFalse(statusJSON.stdout.contains(secretPassword))
+
+        // 2. accounts without --reveal (plain text & JSON) masks password.
+        let accountsMaskedText = try await runCLI(["accounts", config.id])
+        XCTAssertEqual(accountsMaskedText.status, 0, accountsMaskedText.stderr)
+        XCTAssertTrue(accountsMaskedText.stdout.contains("[默认] 超级管理员 (root@local.test)"), accountsMaskedText.stdout)
+        XCTAssertTrue(accountsMaskedText.stdout.contains("已配置（使用 --reveal 查看）"), accountsMaskedText.stdout)
+        XCTAssertFalse(accountsMaskedText.stdout.contains(secretPassword))
+
+        let accountsMaskedJSON = try await runCLI(["accounts", config.id, "--json"])
+        XCTAssertEqual(accountsMaskedJSON.status, 0, accountsMaskedJSON.stderr)
+        XCTAssertFalse(accountsMaskedJSON.stdout.contains(secretPassword))
+        let maskedDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(accountsMaskedJSON.stdout.utf8))
+        XCTAssertEqual(maskedDecoded.data?.accounts?.revealed, false)
+        XCTAssertEqual(maskedDecoded.data?.accounts?.defaultAccountID, "acc-1")
+        XCTAssertNil(maskedDecoded.data?.accounts?.accounts.first?.password)
+
+        // 3. accounts with --reveal and --account returns plaintext password when setting is ON.
+        let accountsRevealedJSON = try await runCLI(["accounts", config.id, "--account", "超级管理员", "--reveal", "--json"])
+        XCTAssertEqual(accountsRevealedJSON.status, 0, accountsRevealedJSON.stderr)
+        let revealedDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(accountsRevealedJSON.stdout.utf8))
+        XCTAssertEqual(revealedDecoded.data?.accounts?.revealed, true)
+        XCTAssertEqual(revealedDecoded.data?.accounts?.accounts.count, 1)
+        XCTAssertEqual(revealedDecoded.data?.accounts?.accounts.first?.password, secretPassword)
+
+        let accountsRevealedText = try await runCLI(["accounts", config.id, "--account", "acc-1", "--reveal"])
+        XCTAssertEqual(accountsRevealedText.status, 0, accountsRevealedText.stderr)
+        XCTAssertTrue(accountsRevealedText.stdout.contains("密码: \(secretPassword)"), accountsRevealedText.stdout)
+
+        // 4. Turning off the settings toggle rejects --reveal while keeping non-reveal working.
+        controller.setAllowAccountCredentials(false)
+
+        let deniedJSON = try await runCLI(["accounts", config.id, "--reveal", "--json"])
+        XCTAssertNotEqual(deniedJSON.status, 0)
+        XCTAssertFalse(deniedJSON.stdout.contains(secretPassword))
+        let deniedDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(deniedJSON.stdout.utf8))
+        XCTAssertFalse(deniedDecoded.ok)
+        XCTAssertEqual(deniedDecoded.error?.code, "credentials_disabled")
+
+        let stillMaskedJSON = try await runCLI(["accounts", config.id, "--json"])
+        XCTAssertEqual(stillMaskedJSON.status, 0, stillMaskedJSON.stderr)
+        XCTAssertFalse(stillMaskedJSON.stdout.contains(secretPassword))
     }
 }
 

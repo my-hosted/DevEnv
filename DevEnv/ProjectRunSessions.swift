@@ -1109,6 +1109,7 @@ final class ProjectRunCoordinator: ObservableObject {
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
         autoOpenWebDelaySeconds: Int = 2,
+        accounts: [ProjectRunAccount] = [],
         sourceIdentity: String? = nil,
         sourceProjectID: String? = nil
     ) -> ProjectRunConfiguration? {
@@ -1120,6 +1121,7 @@ final class ProjectRunCoordinator: ObservableObject {
             webURL: webURL,
             autoOpenWeb: autoOpenWeb,
             autoOpenWebDelaySeconds: autoOpenWebDelaySeconds,
+            accounts: accounts,
             sourceIdentity: sourceIdentity,
             sourceProjectID: sourceProjectID
         )
@@ -1134,6 +1136,7 @@ final class ProjectRunCoordinator: ObservableObject {
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
         autoOpenWebDelaySeconds: Int = 2,
+        accounts: [ProjectRunAccount]? = nil,
         reassociateProject: Bool = false
     ) -> Bool {
         guard activeDeletion?.configurationIDs.contains(configuration.id) != true,
@@ -1146,6 +1149,7 @@ final class ProjectRunCoordinator: ObservableObject {
                   webURL: webURL,
                   autoOpenWeb: autoOpenWeb,
                   autoOpenWebDelaySeconds: autoOpenWebDelaySeconds,
+                  accounts: accounts,
                   rememberCommand: false,
                   reassociateProject: reassociateProject
               ) else { return false }

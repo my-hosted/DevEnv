@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import DevEnv
 
@@ -1470,5 +1471,211 @@ final class ProjectRecordsTests: XCTestCase {
         let document = try ProjectRecordStore(fileURL: fileURL).load()
         XCTAssertEqual(document.schemaVersion, ProjectRecordDocument.currentSchemaVersion)
         XCTAssertNil(document.records.first?.environmentInjectionCommand)
+    }
+
+    func testVersionNineDocumentMigratesToTenWithEmptyAccountsAndRejectsFutureSchema() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("records.json")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(#"""
+        {
+          "schemaVersion": 9,
+          "records": [],
+          "ignoredProjects": [],
+          "runConfigurations": [{
+            "id": "cfg-v9",
+            "workspaceID": "default",
+            "name": "Web Dev",
+            "command": "npm run dev",
+            "workingDirectory": "/tmp",
+            "webURL": "http://localhost:3000",
+            "autoOpenWeb": false,
+            "autoOpenWebDelaySeconds": 2,
+            "isEnabled": true
+          }],
+          "workspaces": [{"id": "default", "name": "默认工作区"}],
+          "selectedWorkspaceID": "default"
+        }
+        """#.utf8).write(to: fileURL)
+
+        let store = ProjectRecordStore(fileURL: fileURL)
+        let migrated = try store.load()
+        XCTAssertEqual(migrated.schemaVersion, 10)
+        XCTAssertEqual(migrated.runConfigurations.first?.id, "cfg-v9")
+        XCTAssertEqual(migrated.runConfigurations.first?.accounts, [])
+
+        // Persisted file should be upgraded to schemaVersion 10 with tightened permissions.
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.schemaVersion, 10)
+
+        // Future schema (v11) must be rejected with incompatibleSchema.
+        let futureURL = directory.appendingPathComponent("future.json")
+        try Data(#"{"schemaVersion":11,"records":[],"ignoredProjects":[],"runConfigurations":[],"workspaces":[],"selectedWorkspaceID":""}"#.utf8).write(to: futureURL)
+        XCTAssertThrowsError(try ProjectRecordStore(fileURL: futureURL).load()) { error in
+            guard case ProjectRecordStoreError.incompatibleSchema(11) = error else {
+                return XCTFail("期望 incompatibleSchema(11)，实际为 \(error)")
+            }
+        }
+    }
+
+    func testStoreTightensDirectoryTo0700AndFilesAndBackupsTo0600() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devenv-perm-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o755]
+        )
+        let fileURL = directory.appendingPathComponent("project-records.json")
+        let store = ProjectRecordStore(fileURL: fileURL)
+
+        let account = ProjectRunAccount(
+            label: "管理员",
+            username: "admin@example.com",
+            password: "  keep-spaces-pass  ",
+            loginURL: "http://localhost:3000/admin/login",
+            note: "验证码固定 123456",
+            isDefault: true
+        )
+        let config = ProjectRunConfiguration(
+            id: "cfg-1",
+            name: "Admin Web",
+            command: "npm run dev",
+            workingDirectory: "/tmp",
+            webURL: "http://localhost:3000",
+            accounts: [account]
+        )
+        try store.save(ProjectRecordDocument(runConfigurations: [config]))
+
+        var dirStat = stat()
+        XCTAssertEqual(lstat(directory.path, &dirStat), 0)
+        XCTAssertEqual(dirStat.st_mode & 0o777, 0o700, "数据目录权限必须收紧为 0700")
+
+        var fileStat = stat()
+        XCTAssertEqual(lstat(fileURL.path, &fileStat), 0)
+        XCTAssertEqual(fileStat.st_mode & 0o777, 0o600, "project-records.json 权限必须收紧为 0600")
+
+        // Widen permissions manually and verify load() tightens back to 0600.
+        XCTAssertEqual(Darwin.chmod(fileURL.path, 0o644), 0)
+        let loaded = try store.load()
+        XCTAssertEqual(loaded.runConfigurations.first?.accounts.first?.password, "  keep-spaces-pass  ")
+        XCTAssertEqual(lstat(fileURL.path, &fileStat), 0)
+        XCTAssertEqual(fileStat.st_mode & 0o777, 0o600, "load() 应将已有数据文件收紧为 0600")
+
+        // Verify recreatePreservingBackup() tightens both backup and recreated file to 0600.
+        let backupURL = try XCTUnwrap(try store.recreatePreservingBackup())
+        var backupStat = stat()
+        XCTAssertEqual(lstat(backupURL.path, &backupStat), 0)
+        XCTAssertEqual(backupStat.st_mode & 0o777, 0o600, "备份文件权限必须收紧为 0600")
+        XCTAssertEqual(lstat(fileURL.path, &fileStat), 0)
+        XCTAssertEqual(fileStat.st_mode & 0o777, 0o600, "重建后的文件权限必须为 0600")
+    }
+
+    @MainActor
+    func testRunConfigurationAccountNormalizationDefaultRuleDuplicationAndMovePreservation() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+
+        // Multiple accounts marked isDefault -> only first keeps isDefault; whitespace trimmed except password; empty password -> nil.
+        let acc1 = ProjectRunAccount(
+            id: "acc-1",
+            label: "  管理员  ",
+            username: "  admin@test.com ",
+            password: " secret-1 ",
+            loginURL: "  http://localhost:3000/admin  ",
+            note: "  租户码 demo ",
+            isDefault: true
+        )
+        let acc2 = ProjectRunAccount(
+            id: "acc-2",
+            label: "   ",
+            username: "13800138000",
+            password: "",
+            loginURL: "   ",
+            note: "短信验证码固定 123456",
+            isDefault: true
+        )
+
+        let created = try XCTUnwrap(model.createRunConfiguration(
+            name: "Portal",
+            command: "npm run dev",
+            workingDirectory: "/tmp",
+            webURL: "http://localhost:3000",
+            accounts: [acc1, acc2]
+        ))
+        XCTAssertEqual(created.accounts.count, 2)
+        XCTAssertEqual(created.accounts[0].label, "管理员")
+        XCTAssertEqual(created.accounts[0].username, "admin@test.com")
+        XCTAssertEqual(created.accounts[0].password, " secret-1 ")
+        XCTAssertEqual(created.accounts[0].loginURL, "http://localhost:3000/admin")
+        XCTAssertEqual(created.accounts[0].note, "租户码 demo")
+        XCTAssertTrue(created.accounts[0].isDefault)
+
+        XCTAssertNil(created.accounts[1].label)
+        XCTAssertEqual(created.accounts[1].displayTitle, "13800138000")
+        XCTAssertNil(created.accounts[1].password)
+        XCTAssertFalse(created.accounts[1].hasPassword)
+        XCTAssertNil(created.accounts[1].loginURL)
+        XCTAssertFalse(created.accounts[1].isDefault, "同一运行配置内最多保留一个默认账号")
+        XCTAssertEqual(created.preferredAccount?.id, "acc-1")
+
+        // When no account is explicitly default, preferredAccount falls back to the first account.
+        let noDefault = ProjectRunConfiguration(
+            name: "Fallback",
+            command: "echo ok",
+            workingDirectory: "/tmp",
+            accounts: [
+                ProjectRunAccount(id: "first", username: "u1", isDefault: false),
+                ProjectRunAccount(id: "second", username: "u2", isDefault: false),
+            ]
+        )
+        XCTAssertEqual(noDefault.preferredAccount?.id, "first")
+
+        // duplicatingWithFreshID preserves values while generating new IDs.
+        let dup = created.accounts[0].duplicatingWithFreshID()
+        XCTAssertNotEqual(dup.id, created.accounts[0].id)
+        XCTAssertEqual(dup.username, created.accounts[0].username)
+        XCTAssertEqual(dup.password, created.accounts[0].password)
+        XCTAssertEqual(dup.isDefault, created.accounts[0].isDefault)
+
+        // Updating without passing accounts (accounts: nil) must preserve existing accounts.
+        XCTAssertTrue(model.updateRunConfiguration(
+            created,
+            name: "Portal Renamed",
+            command: "npm run dev -- --port 3001",
+            workingDirectory: "/tmp",
+            webURL: "http://localhost:3001"
+        ))
+        let afterUpdate = try XCTUnwrap(model.document.runConfigurations.first(where: { $0.id == created.id }))
+        XCTAssertEqual(afterUpdate.accounts, created.accounts)
+
+        // Invalid account (blank username or NUL byte) is rejected without mutating stored accounts.
+        XCTAssertFalse(model.updateRunConfiguration(
+            afterUpdate,
+            name: afterUpdate.name,
+            command: afterUpdate.command,
+            workingDirectory: afterUpdate.workingDirectory,
+            accounts: [ProjectRunAccount(username: "   ")]
+        ))
+        XCTAssertFalse(model.updateRunConfiguration(
+            afterUpdate,
+            name: afterUpdate.name,
+            command: afterUpdate.command,
+            workingDirectory: afterUpdate.workingDirectory,
+            accounts: [ProjectRunAccount(username: "ok", password: "bad\u{0}pass")]
+        ))
+        let afterRejected = try XCTUnwrap(model.document.runConfigurations.first(where: { $0.id == created.id }))
+        XCTAssertEqual(afterRejected.accounts, created.accounts)
+
+        // Moving configuration to another workspace preserves its accounts.
+        let secondWorkspace = try XCTUnwrap(model.createWorkspace(name: "Second", select: false))
+        XCTAssertTrue(model.move(.configuration(created.id), to: secondWorkspace.id, includingRelated: false))
+        let moved = try XCTUnwrap(model.document.runConfigurations.first(where: { $0.id == created.id }))
+        XCTAssertEqual(moved.workspaceID, secondWorkspace.id)
+        XCTAssertEqual(moved.accounts, created.accounts)
     }
 }

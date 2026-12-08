@@ -806,6 +806,20 @@ struct ContentView: View {
     @State private var runConfigurationWebURL = ""
     @State private var runConfigurationAutoOpenWeb = false
     @State private var runConfigurationAutoOpenWebDelaySeconds = 2
+    @State private var runConfigurationAccounts: [ProjectRunAccount] = []
+    @State private var isEditingRunAccountForm = false
+    @State private var editingRunAccountID: String?
+    @State private var runAccountDraftLabel = ""
+    @State private var runAccountDraftUsername = ""
+    @State private var runAccountDraftPassword = ""
+    @State private var runAccountDraftPasswordVisible = false
+    @State private var runAccountDraftLoginURL = ""
+    @State private var runAccountDraftNote = ""
+    @State private var runAccountDraftIsDefault = false
+    @State private var runAccountDraftError: String?
+    @State private var revealedEditorAccountIDs: Set<String> = []
+    @State private var revealedDetailAccountIDs: Set<String> = []
+    @State private var copiedAccountFeedbackKey: String?
     @State private var runConfigurationSaveAttempted = false
     @State private var runConfigurationSourceIdentity: String?
     @State private var runConfigurationSourceProjectID: String?
@@ -1040,6 +1054,12 @@ struct ContentView: View {
 
     var body: some View {
         mainContent
+        .onChange(of: selectedRunConfigurationID) { _, _ in
+            revealedDetailAccountIDs.removeAll()
+        }
+        .onChange(of: isRunDetailVisible) { _, visible in
+            if !visible { revealedDetailAccountIDs.removeAll() }
+        }
         .onChange(of: projectsModel.document.runConfigurations.filter {
             $0.workspaceID == projectsModel.currentWorkspace.id
         }.map(\.id)) { _, ids in
@@ -2752,6 +2772,9 @@ struct ContentView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                            runDetailRow("关联账号") {
+                                runConfigurationAccountsDetailView(configuration)
+                            }
                             runDetailRow("端口") { Text(runPortsText(configuration)).foregroundStyle(.secondary) }
                             runDetailRow("来源") { Text(configuration.sourceIdentity ?? "手动创建").foregroundStyle(.secondary).textSelection(.enabled) }
                             if let execution = session?.currentExecution {
@@ -2940,6 +2963,7 @@ struct ContentView: View {
         runConfigurationCommandNeedsInitialValue = false
         if runConfigurationProjectID == nil { runConfigurationProjectID = "" }
         runConfigurationName = "\(configuration.name) 副本"
+        runConfigurationAccounts = configuration.accounts.map { $0.duplicatingWithFreshID() }
         runConfigurationSourceIdentity = nil
         runConfigurationSourceProjectID = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -3323,6 +3347,10 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
 
+                    runConfigurationEditorField("关联账号", systemImage: "person.2") {
+                        runConfigurationAccountsEditorSection()
+                    }
+
                     VStack(alignment: .leading, spacing: 7) {
                         Label("启动参数说明", systemImage: "info.circle")
                             .font(.subheadline.weight(.semibold))
@@ -3399,6 +3427,9 @@ struct ContentView: View {
         runConfigurationWebURL = ""
         runConfigurationAutoOpenWeb = false
         runConfigurationAutoOpenWebDelaySeconds = 2
+        runConfigurationAccounts = []
+        resetRunAccountDraft()
+        revealedEditorAccountIDs.removeAll()
         runConfigurationSaveAttempted = false
         runConfigurationSourceIdentity = nil
         runConfigurationSourceProjectID = nil
@@ -3436,6 +3467,9 @@ struct ContentView: View {
         runConfigurationWebURL = ""
         runConfigurationAutoOpenWeb = false
         runConfigurationAutoOpenWebDelaySeconds = 2
+        runConfigurationAccounts = []
+        resetRunAccountDraft()
+        revealedEditorAccountIDs.removeAll()
         runConfigurationSaveAttempted = false
         runConfigurationSourceIdentity = suggestion.sourceIdentity
         runConfigurationSourceProjectID = suggestion.projectID
@@ -3455,6 +3489,9 @@ struct ContentView: View {
         runConfigurationWebURL = configuration.webURL ?? ""
         runConfigurationAutoOpenWeb = configuration.autoOpenWeb
         runConfigurationAutoOpenWebDelaySeconds = configuration.autoOpenWebDelaySeconds
+        runConfigurationAccounts = configuration.accounts
+        resetRunAccountDraft()
+        revealedEditorAccountIDs.removeAll()
         runConfigurationSaveAttempted = false
         runConfigurationSourceIdentity = configuration.sourceIdentity
         runConfigurationSourceProjectID = configuration.sourceProjectID
@@ -3465,6 +3502,18 @@ struct ContentView: View {
 
     private func saveRunConfiguration() {
         runConfigurationSaveAttempted = true
+        if isEditingRunAccountForm {
+            let hasAnyDraftInput = !runAccountDraftLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !runAccountDraftUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !runAccountDraftPassword.isEmpty
+                || !runAccountDraftLoginURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !runAccountDraftNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if editingRunAccountID != nil || hasAnyDraftInput {
+                guard commitRunAccountDraft() else { return }
+            } else {
+                resetRunAccountDraft()
+            }
+        }
         let succeeded: Bool
         if var editingRunConfiguration {
             if let runConfigurationProjectID {
@@ -3478,6 +3527,7 @@ struct ContentView: View {
                 webURL: runConfigurationWebURL,
                 autoOpenWeb: runConfigurationAutoOpenWeb,
                 autoOpenWebDelaySeconds: runConfigurationAutoOpenWebDelaySeconds,
+                accounts: runConfigurationAccounts,
                 reassociateProject: runConfigurationProjectID?.isEmpty == false
             )
         } else {
@@ -3489,11 +3539,483 @@ struct ContentView: View {
                 webURL: runConfigurationWebURL,
                 autoOpenWeb: runConfigurationAutoOpenWeb,
                 autoOpenWebDelaySeconds: runConfigurationAutoOpenWebDelaySeconds,
+                accounts: runConfigurationAccounts,
                 sourceIdentity: runConfigurationSourceIdentity,
                 sourceProjectID: runConfigurationSourceProjectID
             ) != nil
         }
         if succeeded { runConfigurationEditorPresentation = nil }
+    }
+
+    private func resetRunAccountDraft() {
+        isEditingRunAccountForm = false
+        editingRunAccountID = nil
+        runAccountDraftLabel = ""
+        runAccountDraftUsername = ""
+        runAccountDraftPassword = ""
+        runAccountDraftPasswordVisible = false
+        runAccountDraftLoginURL = ""
+        runAccountDraftNote = ""
+        runAccountDraftIsDefault = false
+        runAccountDraftError = nil
+    }
+
+    private func beginAddingRunAccount() {
+        editingRunAccountID = nil
+        runAccountDraftLabel = ""
+        runAccountDraftUsername = ""
+        runAccountDraftPassword = ""
+        runAccountDraftPasswordVisible = false
+        runAccountDraftLoginURL = ""
+        runAccountDraftNote = ""
+        runAccountDraftIsDefault = runConfigurationAccounts.isEmpty
+        runAccountDraftError = nil
+        isEditingRunAccountForm = true
+    }
+
+    private func beginEditingRunAccount(_ account: ProjectRunAccount) {
+        editingRunAccountID = account.id
+        runAccountDraftLabel = account.label ?? ""
+        runAccountDraftUsername = account.username
+        runAccountDraftPassword = account.password ?? ""
+        runAccountDraftPasswordVisible = false
+        runAccountDraftLoginURL = account.loginURL ?? ""
+        runAccountDraftNote = account.note ?? ""
+        runAccountDraftIsDefault = account.isDefault
+        runAccountDraftError = nil
+        isEditingRunAccountForm = true
+    }
+
+    @discardableResult
+    private func commitRunAccountDraft() -> Bool {
+        let trimmedUsername = runAccountDraftUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUsername.isEmpty else {
+            runAccountDraftError = "账号不能为空"
+            return false
+        }
+        guard !trimmedUsername.contains("\0"),
+              !runAccountDraftLabel.contains("\0"),
+              !runAccountDraftPassword.contains("\0"),
+              !runAccountDraftLoginURL.contains("\0"),
+              !runAccountDraftNote.contains("\0") else {
+            runAccountDraftError = "账号信息包含无效字符"
+            return false
+        }
+
+        let targetID = editingRunAccountID ?? UUID().uuidString
+        let account = ProjectRunAccount(
+            id: targetID,
+            label: runAccountDraftLabel,
+            username: trimmedUsername,
+            password: runAccountDraftPassword,
+            loginURL: runAccountDraftLoginURL,
+            note: runAccountDraftNote,
+            isDefault: runAccountDraftIsDefault
+        )
+        if account.isDefault {
+            for index in runConfigurationAccounts.indices {
+                runConfigurationAccounts[index].isDefault = false
+            }
+        }
+        if let index = runConfigurationAccounts.firstIndex(where: { $0.id == targetID }) {
+            runConfigurationAccounts[index] = account
+        } else {
+            runConfigurationAccounts.append(account)
+        }
+        resetRunAccountDraft()
+        return true
+    }
+
+    private func setDefaultRunAccount(id: String) {
+        for index in runConfigurationAccounts.indices {
+            runConfigurationAccounts[index].isDefault = (runConfigurationAccounts[index].id == id)
+        }
+    }
+
+    private func deleteRunAccount(id: String) {
+        runConfigurationAccounts.removeAll { $0.id == id }
+        revealedEditorAccountIDs.remove(id)
+        if editingRunAccountID == id {
+            resetRunAccountDraft()
+        }
+    }
+
+    private func copyAccountSecret(_ value: String, feedbackKey: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        copiedAccountFeedbackKey = feedbackKey
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if copiedAccountFeedbackKey == feedbackKey {
+                copiedAccountFeedbackKey = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func runConfigurationAccountsDetailView(_ configuration: ProjectRunConfiguration) -> some View {
+        if configuration.accounts.isEmpty {
+            HStack(spacing: 8) {
+                Text("未配置").foregroundStyle(.secondary)
+                Button("添加") { beginEditingRunConfiguration(configuration) }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .disabled(projectsModel.mutationsArePaused)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(configuration.accounts) { account in
+                    let isRevealed = revealedDetailAccountIDs.contains(account.id)
+                    let usernameCopyKey = "username:\(account.id)"
+                    let passwordCopyKey = "password:\(account.id)"
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text(account.displayTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            if account.isDefault {
+                                Text("默认")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(AppTheme.accent.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(AppTheme.accent)
+                            }
+                            Spacer(minLength: 0)
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("账号")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, alignment: .leading)
+                            Text(account.username)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Button {
+                                copyAccountSecret(account.username, feedbackKey: usernameCopyKey)
+                            } label: {
+                                Image(systemName: copiedAccountFeedbackKey == usernameCopyKey ? "checkmark" : "doc.on.doc")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(copiedAccountFeedbackKey == usernameCopyKey ? .green : .secondary)
+                            .help("复制账号")
+                            .accessibilityLabel("复制账号 \(account.displayTitle)")
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("密码")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, alignment: .leading)
+                            if let password = account.password, !password.isEmpty {
+                                if isRevealed {
+                                    Text(password)
+                                        .font(.caption.monospaced())
+                                        .textSelection(.enabled)
+                                        .lineLimit(1)
+                                } else {
+                                    Text("••••••••")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 4)
+                                Button {
+                                    if isRevealed {
+                                        revealedDetailAccountIDs.remove(account.id)
+                                    } else {
+                                        revealedDetailAccountIDs.insert(account.id)
+                                    }
+                                } label: {
+                                    Image(systemName: isRevealed ? "eye.slash" : "eye")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .help(isRevealed ? "隐藏密码" : "显示密码")
+                                .accessibilityLabel(isRevealed ? "隐藏 \(account.displayTitle) 密码" : "显示 \(account.displayTitle) 密码")
+                                Button {
+                                    copyAccountSecret(password, feedbackKey: passwordCopyKey)
+                                } label: {
+                                    Image(systemName: copiedAccountFeedbackKey == passwordCopyKey ? "checkmark" : "doc.on.doc")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(copiedAccountFeedbackKey == passwordCopyKey ? .green : .secondary)
+                                .help("复制密码")
+                                .accessibilityLabel("复制 \(account.displayTitle) 密码")
+                            } else {
+                                Text("未设置")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 0)
+                            }
+                        }
+
+                        if let loginURL = account.loginURL, !loginURL.isEmpty {
+                            HStack(spacing: 6) {
+                                Text("入口")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 34, alignment: .leading)
+                                if let parsedURL = projectRunBrowserURL(loginURL) {
+                                    Button {
+                                        NSWorkspace.shared.open(parsedURL)
+                                    } label: {
+                                        Label(loginURL, systemImage: "safari")
+                                            .font(.caption)
+                                            .lineLimit(1)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(AppTheme.accent)
+                                    .help("在默认浏览器打开登录页")
+                                } else {
+                                    Text(loginURL)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+
+                        if let note = account.note, !note.isEmpty {
+                            HStack(alignment: .top, spacing: 6) {
+                                Text("备注")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 34, alignment: .leading)
+                                Text(note)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Color.primary.opacity(0.08))
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func runConfigurationAccountsEditorSection() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if runConfigurationAccounts.isEmpty && !isEditingRunAccountForm {
+                Text("可添加多个测试/登录账号，供 AI 在页面未登录时按需查询登录。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            ForEach(runConfigurationAccounts) { account in
+                let isRevealed = revealedEditorAccountIDs.contains(account.id)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(account.displayTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        if account.isDefault {
+                            Text("默认")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(AppTheme.accent.opacity(0.14), in: Capsule())
+                                .foregroundStyle(AppTheme.accent)
+                        }
+                        Spacer(minLength: 4)
+                        if !account.isDefault {
+                            Button {
+                                setDefaultRunAccount(id: account.id)
+                            } label: {
+                                Image(systemName: "star")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("设为默认账号")
+                            .accessibilityLabel("将 \(account.displayTitle) 设为默认账号")
+                        }
+                        Button {
+                            beginEditingRunAccount(account)
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("编辑账号")
+                        .accessibilityLabel("编辑账号 \(account.displayTitle)")
+                        Button {
+                            deleteRunAccount(id: account.id)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.red.opacity(0.85))
+                        .help("删除账号")
+                        .accessibilityLabel("删除账号 \(account.displayTitle)")
+                    }
+
+                    HStack(spacing: 8) {
+                        Text(account.username)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if let password = account.password, !password.isEmpty {
+                            Text("·")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                            Text(isRevealed ? password : "••••••••")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Button {
+                                if isRevealed {
+                                    revealedEditorAccountIDs.remove(account.id)
+                                } else {
+                                    revealedEditorAccountIDs.insert(account.id)
+                                }
+                            } label: {
+                                Image(systemName: isRevealed ? "eye.slash" : "eye")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help(isRevealed ? "隐藏密码" : "显示密码")
+                        }
+                    }
+
+                    if let loginURL = account.loginURL, !loginURL.isEmpty {
+                        Text("入口：\(loginURL)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if let note = account.note, !note.isEmpty {
+                        Text("备注：\(note)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Color.primary.opacity(0.10))
+                }
+            }
+
+            if isEditingRunAccountForm {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(editingRunAccountID == nil ? "新增关联账号" : "编辑关联账号")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.accent)
+
+                    TextField("角色/标签（可选，例如：管理员 / 普通用户）", text: $runAccountDraftLabel)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.primary.opacity(0.11)) }
+
+                    TextField("账号（必填：用户名 / 邮箱 / 手机号）", text: $runAccountDraftUsername)
+                        .textFieldStyle(.plain)
+                        .font(.body.monospaced())
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.primary.opacity(0.11)) }
+
+                    HStack(spacing: 6) {
+                        Group {
+                            if runAccountDraftPasswordVisible {
+                                TextField("密码（可选，免密或固定验证码可留空）", text: $runAccountDraftPassword)
+                            } else {
+                                SecureField("密码（可选，免密或固定验证码可留空）", text: $runAccountDraftPassword)
+                            }
+                        }
+                        .textFieldStyle(.plain)
+                        .font(.body.monospaced())
+                        Button {
+                            runAccountDraftPasswordVisible.toggle()
+                        } label: {
+                            Image(systemName: runAccountDraftPasswordVisible ? "eye.slash" : "eye")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(runAccountDraftPasswordVisible ? "隐藏密码" : "显示密码")
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.primary.opacity(0.11)) }
+
+                    TextField("专属登录页（可选，留空回退关联网页）", text: $runAccountDraftLoginURL)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.primary.opacity(0.11)) }
+
+                    TextField("备注（可选，如：验证码固定 123456、租户码 demo）", text: $runAccountDraftNote)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.primary.opacity(0.11)) }
+
+                    Toggle("设为默认账号", isOn: $runAccountDraftIsDefault)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+
+                    if let error = runAccountDraftError {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("取消") { resetRunAccountDraft() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        Spacer()
+                        Button(editingRunAccountID == nil ? "添加此账号" : "更新此账号") {
+                            _ = commitRunAccountDraft()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(11)
+                .background(AppTheme.accent.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(AppTheme.accent.opacity(0.18))
+                }
+            } else {
+                Button {
+                    beginAddingRunAccount()
+                } label: {
+                    Label("添加账号", systemImage: "plus")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
     }
 
     private var runConfigurationWebAddressWarning: String? {
@@ -4800,6 +5322,25 @@ struct ContentView: View {
 
                     HStack(spacing: 16) {
                         VStack(alignment: .leading, spacing: 3) {
+                            Text("允许 AI 读取运行配置账号凭证")
+                                .fontWeight(.medium)
+                            Text("允许本地控制接口在显式传参（--reveal）时返回关联账号密码；关闭后仍可查询脱敏账号摘要")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("允许 AI 读取运行配置账号凭证", isOn: localControlAllowAccountCredentialsBinding)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .disabled(!localControlController.isEnabled)
+                    }
+                    .padding(.vertical, 6)
+
+                    Divider()
+                        .padding(.vertical, 14)
+
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("启动时自动同步 AI SKILL")
                                 .fontWeight(.medium)
                             Text("将 devenv SKILL 同步到 ~/.agents/skills/devenv 并为已检测到的 Agent 工具建立软链")
@@ -4932,6 +5473,13 @@ struct ContentView: View {
         Binding(
             get: { localControlController.isEnabled },
             set: { localControlController.setEnabled($0) }
+        )
+    }
+
+    private var localControlAllowAccountCredentialsBinding: Binding<Bool> {
+        Binding(
+            get: { localControlController.allowAccountCredentials },
+            set: { localControlController.setAllowAccountCredentials($0) }
         )
     }
 

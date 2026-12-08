@@ -38,7 +38,7 @@ DevEnv 中属于一个 Workspace、指向一个 Project Root 的独立项目身�
 _Avoid_: Project Snapshot, Project Files, Directory Identity
 
 **Run Configuration**:
-DevEnv 保存、属于一个 Workspace 且可选关联该工作区内一个 Project Record 的独立运行意图，包含稳定身份、名称、命令、工作目录选择、可选关联网页地址和可选来源身份；工作目录可以是绝对路径、项目相对路径或默认目录。它不以项目记录为存在前提，也不表示项目可运行。
+DevEnv 保存、属于一个 Workspace 且可选关联该工作区内一个 Project Record 的独立运行意图，包含稳定身份、名称、命令、工作目录选择、可选关联网页地址、可选关联账号列表和可选来源身份；工作目录可以是绝对路径、项目相对路径或默认目录。它不以项目记录为存在前提，也不表示项目可运行。
 项目删除或项目与配置分开移动会使关联持续失效；后来进入同一 Workspace 也不自动恢复，需显式解除或重新关联。失效不终止当前执行，但阻止之后提交的新启动和重启；移动造成的失效也不取消移动前已提交的重启。
 _Avoid_: Project Requirement, Project Requirements Summary, Runnable Status
 
@@ -49,6 +49,10 @@ _Avoid_: Global Environment, Project ENV File, Startup Script
 **Associated Web Address**:
 Run Configuration 可选保存的、供用户查看或打开的网页地址；它不参与运行命令，也不要求保存时通过网页格式校验。
 _Avoid_: Run Endpoint, Service URL, Health URL
+
+**Associated Account**:
+Run Configuration 可选保存的有序登录身份集合中的单条记录，包含稳定身份、可选角色标签、必填账号名、可选密码、可选专属登录入口、可选备注与唯一默认标记；它不参与运行命令或环境变量注入，供用户查看复制及 AI 在未登录时按需查询登录，随所属 Run Configuration 一同移动或删除。
+_Avoid_: System Account, Service Credential, Auth Session, Logged-in State
 
 **Automatic Web Opening**:
 Run Configuration 在一次 Run Execution 成功提交后，按用户设置的延时尝试使用默认浏览器打开 Associated Web Address 的行为；每次执行最多触发一次，停止、重启、关闭终端或执行提前结束会取消尚未触发的打开。
@@ -63,7 +67,7 @@ _Avoid_: Auto Update, App Upgrade
 _Avoid_: Auto Install, Silent Update
 
 **Local Control Service**:
-DevEnv 仅向当前登录用户本地进程开放的受限控制接口，用于查询工作区、项目、运行状态、终端日志与端口占用，幂等创建或更新配置，并触发服务的启动、停止与重启；它不开放删除工作区、项目或运行配置等破坏性操作，也不用于强杀非 DevEnv 托管的外部进程。
+DevEnv 仅向当前登录用户本地进程开放的受限控制接口，用于查询工作区、项目、运行状态、关联账号摘要与按需显式读取账号凭证、终端日志与端口占用，幂等创建或更新配置，并触发服务的启动、停止与重启；它不开放删除工作区、项目或运行配置等破坏性操作，不开放通过控制接口增删改关联账号，也不用于强杀非 DevEnv 托管的外部进程。
 _Avoid_: Remote API, Admin Daemon, Full Automation Server
 
 **Managed Agent Skill**:

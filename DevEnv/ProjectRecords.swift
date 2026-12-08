@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import Foundation
 
 enum ProjectAvailability: Equatable, Sendable {
@@ -193,6 +194,158 @@ struct ProjectRemovalSummary: Equatable, Sendable {
     var totalCount: Int { projectCount + ignoredProjectCount }
 }
 
+struct ProjectRunAccount: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    var label: String?
+    var username: String
+    var password: String?
+    var loginURL: String?
+    var note: String?
+    var isDefault: Bool
+
+    var displayTitle: String {
+        if let label, !label.isEmpty { return label }
+        return username
+    }
+
+    var hasPassword: Bool {
+        password?.isEmpty == false
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        label: String? = nil,
+        username: String,
+        password: String? = nil,
+        loginURL: String? = nil,
+        note: String? = nil,
+        isDefault: Bool = false
+    ) {
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = trimmedID.isEmpty ? UUID().uuidString : trimmedID
+        let normalizedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.label = normalizedLabel?.isEmpty == false ? normalizedLabel : nil
+        self.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.password = password?.isEmpty == false ? password : nil
+        let normalizedLoginURL = loginURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.loginURL = normalizedLoginURL?.isEmpty == false ? normalizedLoginURL : nil
+        let normalizedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.note = normalizedNote?.isEmpty == false ? normalizedNote : nil
+        self.isDefault = isDefault
+    }
+
+    func duplicatingWithFreshID() -> ProjectRunAccount {
+        ProjectRunAccount(
+            id: UUID().uuidString,
+            label: label,
+            username: username,
+            password: password,
+            loginURL: loginURL,
+            note: note,
+            isDefault: isDefault
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, username, password, loginURL, note, isDefault
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let rawID = try values.decode(String.self, forKey: .id).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawID.isEmpty, !rawID.contains("\0") else {
+            throw ProjectRecordStoreError.corrupt
+        }
+        id = rawID
+        let rawLabel = try values.decodeIfPresent(String.self, forKey: .label)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawLabel, rawLabel.contains("\0") { throw ProjectRecordStoreError.corrupt }
+        label = rawLabel?.isEmpty == false ? rawLabel : nil
+
+        let rawUsername = try values.decode(String.self, forKey: .username)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawUsername.isEmpty, !rawUsername.contains("\0") else {
+            throw ProjectRecordStoreError.corrupt
+        }
+        username = rawUsername
+
+        let rawPassword = try values.decodeIfPresent(String.self, forKey: .password)
+        if let rawPassword, rawPassword.contains("\0") { throw ProjectRecordStoreError.corrupt }
+        password = rawPassword?.isEmpty == false ? rawPassword : nil
+
+        let rawLoginURL = try values.decodeIfPresent(String.self, forKey: .loginURL)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawLoginURL, rawLoginURL.contains("\0") { throw ProjectRecordStoreError.corrupt }
+        loginURL = rawLoginURL?.isEmpty == false ? rawLoginURL : nil
+
+        let rawNote = try values.decodeIfPresent(String.self, forKey: .note)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawNote, rawNote.contains("\0") { throw ProjectRecordStoreError.corrupt }
+        note = rawNote?.isEmpty == false ? rawNote : nil
+
+        isDefault = try values.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+    }
+
+    static func normalizeList(_ accounts: [ProjectRunAccount]) throws -> [ProjectRunAccount] {
+        var result: [ProjectRunAccount] = []
+        var usedIDs: Set<String> = []
+        var hasDefault = false
+
+        for account in accounts {
+            let trimmedUsername = account.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedUsername.isEmpty else {
+                throw ProjectRunConfigurationError.accountUsernameRequired
+            }
+            guard !trimmedUsername.contains("\0"),
+                  !(account.label?.contains("\0") ?? false),
+                  !(account.password?.contains("\0") ?? false),
+                  !(account.loginURL?.contains("\0") ?? false),
+                  !(account.note?.contains("\0") ?? false) else {
+                throw ProjectRunConfigurationError.invalidAccountField
+            }
+            let rawID = account.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedID = (!rawID.isEmpty && !rawID.contains("\0") && usedIDs.insert(rawID).inserted)
+                ? rawID
+                : UUID().uuidString
+            usedIDs.insert(normalizedID)
+
+            let effectiveDefault: Bool
+            if account.isDefault && !hasDefault {
+                effectiveDefault = true
+                hasDefault = true
+            } else {
+                effectiveDefault = false
+            }
+
+            result.append(ProjectRunAccount(
+                id: normalizedID,
+                label: account.label,
+                username: trimmedUsername,
+                password: account.password,
+                loginURL: account.loginURL,
+                note: account.note,
+                isDefault: effectiveDefault
+            ))
+        }
+        return result
+    }
+
+    static func enforceSingleDefault(_ accounts: [ProjectRunAccount]) -> [ProjectRunAccount] {
+        var hasDefault = false
+        return accounts.map { account in
+            var copy = account
+            if copy.isDefault {
+                if hasDefault {
+                    copy.isDefault = false
+                } else {
+                    hasDefault = true
+                }
+            }
+            return copy
+        }
+    }
+}
+
 struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
     let id: String
     var workspaceID: String
@@ -205,9 +358,14 @@ struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
     var webURL: String?
     var autoOpenWeb: Bool
     var autoOpenWebDelaySeconds: Int
+    var accounts: [ProjectRunAccount]
     let sourceIdentity: String?
     let sourceProjectID: String?
     var isEnabled: Bool
+
+    var preferredAccount: ProjectRunAccount? {
+        accounts.first(where: \.isDefault) ?? accounts.first
+    }
 
     var missingProjectTitle: String {
         "\(deletedProjectTitle ?? projectID ?? "项目")（已失效）"
@@ -231,6 +389,7 @@ struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, projectID, name, command, workingDirectory, webURL, autoOpenWeb, autoOpenWebDelaySeconds
+        case accounts
         case sourceIdentity, sourceProjectID, isEnabled, workspaceID
         case deletedProjectTitle, deletedProjectPath
     }
@@ -244,6 +403,7 @@ struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
         autoOpenWebDelaySeconds: Int = 2,
+        accounts: [ProjectRunAccount] = [],
         sourceIdentity: String? = nil,
         sourceProjectID: String? = nil,
         isEnabled: Bool = true,
@@ -258,6 +418,7 @@ struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
         self.webURL = webURL
         self.autoOpenWeb = autoOpenWeb
         self.autoOpenWebDelaySeconds = min(max(autoOpenWebDelaySeconds, 0), 60)
+        self.accounts = ProjectRunAccount.enforceSingleDefault(accounts)
         self.sourceIdentity = sourceIdentity
         self.sourceProjectID = sourceProjectID
         self.isEnabled = isEnabled
@@ -276,6 +437,11 @@ struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
         webURL = try values.decodeIfPresent(String.self, forKey: .webURL)
         autoOpenWeb = try values.decodeIfPresent(Bool.self, forKey: .autoOpenWeb) ?? false
         autoOpenWebDelaySeconds = min(max(try values.decodeIfPresent(Int.self, forKey: .autoOpenWebDelaySeconds) ?? 2, 0), 60)
+        let decodedAccounts = try values.decodeIfPresent([ProjectRunAccount].self, forKey: .accounts) ?? []
+        guard Set(decodedAccounts.map(\.id)).count == decodedAccounts.count else {
+            throw ProjectRecordStoreError.corrupt
+        }
+        accounts = ProjectRunAccount.enforceSingleDefault(decodedAccounts)
         sourceIdentity = try values.decodeIfPresent(String.self, forKey: .sourceIdentity)
         sourceProjectID = try values.decodeIfPresent(String.self, forKey: .sourceProjectID)
         isEnabled = try values.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
@@ -708,7 +874,7 @@ struct ProjectRunSuggestionScanner: Sendable {
 }
 
 struct ProjectRecordDocument: Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 9
+    static let currentSchemaVersion = 10
 
     let schemaVersion: Int
     var records: [ProjectRecord]
@@ -954,6 +1120,8 @@ enum ProjectRunConfigurationError: LocalizedError {
     case workingDirectoryInaccessible
     case workingDirectoryMissing
     case workingDirectoryNotDirectory
+    case accountUsernameRequired
+    case invalidAccountField
 
     var errorDescription: String? {
         switch self {
@@ -965,6 +1133,8 @@ enum ProjectRunConfigurationError: LocalizedError {
         case .workingDirectoryInaccessible: "工作目录不可访问或路径无效"
         case .workingDirectoryMissing: "工作目录不存在"
         case .workingDirectoryNotDirectory: "工作目录不是目录"
+        case .accountUsernameRequired: "关联账号的用户名不能为空"
+        case .invalidAccountField: "关联账号包含无效字符"
         }
     }
 }
@@ -1004,30 +1174,118 @@ struct ProjectRecordStore: Sendable {
         // Publish migrated identities only after the atomic write succeeds.
         if header.schemaVersion < ProjectRecordDocument.currentSchemaVersion {
             try save(document)
+        } else {
+            tightenPermissionsBestEffort(directory: fileURL.deletingLastPathComponent(), fileURL: fileURL)
         }
         return document
     }
 
     func save(_ document: ProjectRecordDocument) throws {
         let directory = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ensurePrivateDirectory(directory)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(document).write(to: fileURL, options: .atomic)
+        let data = try encoder.encode(document)
+        try writePrivateFileAtomically(data, to: fileURL, in: directory)
     }
 
     func recreatePreservingBackup() throws -> URL? {
         let directory = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ensurePrivateDirectory(directory)
         var backupURL: URL?
         if FileManager.default.fileExists(atPath: fileURL.path) {
             let backup = directory.appendingPathComponent("project-records.backup-\(UUID().uuidString).json")
             try FileManager.default.moveItem(at: fileURL, to: backup)
+            _ = Darwin.chmod(backup.path, 0o600)
             backupURL = backup
         }
         try save(ProjectRecordDocument())
         return backupURL
+    }
+
+    private func ensurePrivateDirectory(_ directory: URL) throws {
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+        tightenDirectoryPermissionBestEffort(directory)
+    }
+
+    private func tightenPermissionsBestEffort(directory: URL, fileURL: URL) {
+        tightenDirectoryPermissionBestEffort(directory)
+        var fileStat = stat()
+        if lstat(fileURL.path, &fileStat) == 0,
+           (fileStat.st_mode & S_IFMT) == S_IFREG,
+           fileStat.st_uid == getuid() {
+            let currentMode = fileStat.st_mode & 0o777
+            let tightenedMode = currentMode & 0o600
+            if tightenedMode != currentMode {
+                _ = Darwin.chmod(fileURL.path, tightenedMode)
+            }
+        }
+    }
+
+    private func tightenDirectoryPermissionBestEffort(_ directory: URL) {
+        var dirStat = stat()
+        if lstat(directory.path, &dirStat) == 0,
+           (dirStat.st_mode & S_IFMT) == S_IFDIR,
+           dirStat.st_uid == getuid() {
+            let currentMode = dirStat.st_mode & 0o777
+            let tightenedMode = currentMode & 0o700
+            if tightenedMode != currentMode {
+                _ = Darwin.chmod(directory.path, tightenedMode)
+            }
+        }
+    }
+
+    private func writePrivateFileAtomically(_ data: Data, to destination: URL, in directory: URL) throws {
+        let tempURL = directory.appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
+        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        var closed = false
+        func cleanupOnFailure() {
+            if !closed {
+                Darwin.close(fd)
+                closed = true
+            }
+            _ = Darwin.unlink(tempURL.path)
+        }
+
+        do {
+            try data.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return }
+                var written = 0
+                while written < data.count {
+                    let count = Darwin.write(fd, base.advanced(by: written), data.count - written)
+                    if count < 0 {
+                        if errno == EINTR { continue }
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                    written += count
+                }
+            }
+            guard Darwin.fchmod(fd, 0o600) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            _ = Darwin.fsync(fd)
+            guard Darwin.close(fd) == 0 else {
+                closed = true
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            closed = true
+            guard Darwin.rename(tempURL.path, destination.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        } catch {
+            cleanupOnFailure()
+            throw error
+        }
     }
 }
 
@@ -1418,6 +1676,7 @@ final class ProjectsViewModel: ObservableObject {
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
         autoOpenWebDelaySeconds: Int = 2,
+        accounts: [ProjectRunAccount] = [],
         sourceIdentity: String? = nil,
         sourceProjectID: String? = nil
     ) -> ProjectRunConfiguration? {
@@ -1436,6 +1695,7 @@ final class ProjectsViewModel: ObservableObject {
                 webURL: webURL,
                 autoOpenWeb: autoOpenWeb,
                 autoOpenWebDelaySeconds: autoOpenWebDelaySeconds,
+                accounts: accounts,
                 workspaceID: targetWorkspaceID
             )
             let sourceIdentity = sourceIdentity?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1447,6 +1707,7 @@ final class ProjectsViewModel: ObservableObject {
                 webURL: input.webURL,
                 autoOpenWeb: input.autoOpenWeb,
                 autoOpenWebDelaySeconds: input.autoOpenWebDelaySeconds,
+                accounts: input.accounts,
                 sourceIdentity: sourceIdentity?.isEmpty == false ? sourceIdentity : nil,
                 sourceProjectID: sourceIdentity?.isEmpty == false ? (sourceProjectID ?? projectID) : nil,
                 workspaceID: targetWorkspaceID
@@ -1469,6 +1730,7 @@ final class ProjectsViewModel: ObservableObject {
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
         autoOpenWebDelaySeconds: Int = 2,
+        accounts: [ProjectRunAccount]? = nil,
         rememberCommand: Bool = true,
         reassociateProject: Bool = false
     ) -> Bool {
@@ -1495,6 +1757,7 @@ final class ProjectsViewModel: ObservableObject {
                 webURL: webURL,
                 autoOpenWeb: autoOpenWeb,
                 autoOpenWebDelaySeconds: autoOpenWebDelaySeconds,
+                accounts: accounts ?? existing.accounts,
                 workspaceID: existing.workspaceID,
                 existingProjectID: !reassociateProject && existing.associatedProject(in: records) == nil ? existing.projectID : nil
             )
@@ -1506,6 +1769,7 @@ final class ProjectsViewModel: ObservableObject {
             updated.webURL = input.webURL
             updated.autoOpenWeb = input.autoOpenWeb
             updated.autoOpenWebDelaySeconds = input.autoOpenWebDelaySeconds
+            updated.accounts = input.accounts
             if updated.projectID != existing.projectID || reassociateProject {
                 updated.deletedProjectTitle = nil
                 updated.deletedProjectPath = nil
@@ -1920,9 +2184,10 @@ final class ProjectsViewModel: ObservableObject {
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
         autoOpenWebDelaySeconds: Int = 2,
+        accounts: [ProjectRunAccount] = [],
         workspaceID: String? = nil,
         existingProjectID: String? = nil
-    ) throws -> (name: String, command: String, workingDirectory: String, webURL: String?, autoOpenWeb: Bool, autoOpenWebDelaySeconds: Int) {
+    ) throws -> (name: String, command: String, workingDirectory: String, webURL: String?, autoOpenWeb: Bool, autoOpenWebDelaySeconds: Int, accounts: [ProjectRunAccount]) {
         if let projectID, projectID != existingProjectID {
             guard document.records.contains(where: {
                 $0.id == projectID && $0.workspaceID == (workspaceID ?? document.selectedWorkspaceID)
@@ -1941,7 +2206,16 @@ final class ProjectsViewModel: ObservableObject {
             throw ProjectRunConfigurationError.relativeDirectoryNeedsProject
         }
         let webURL = webURL?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (name, command, path, webURL?.isEmpty == false ? webURL : nil, autoOpenWeb, min(max(autoOpenWebDelaySeconds, 0), 60))
+        let normalizedAccounts = try ProjectRunAccount.normalizeList(accounts)
+        return (
+            name,
+            command,
+            path,
+            webURL?.isEmpty == false ? webURL : nil,
+            autoOpenWeb,
+            min(max(autoOpenWebDelaySeconds, 0), 60),
+            normalizedAccounts
+        )
     }
 
     private func applyDocumentChange(

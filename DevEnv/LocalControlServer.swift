@@ -295,6 +295,7 @@ final class LocalControlRequestHandler {
     private let scanLocalServices: @Sendable () -> [LocalServiceSnapshot]
     private let canBindPort: @Sendable (UInt16) -> Bool
     private let socketPathProvider: () -> String
+    private let allowAccountCredentialsProvider: () -> Bool
     private let appVersion: String
     private let appBuild: String
 
@@ -304,6 +305,7 @@ final class LocalControlRequestHandler {
         scanLocalServices: @escaping @Sendable () -> [LocalServiceSnapshot] = { EnvironmentScanner().scanCurrentLocalServices() },
         canBindPort: @escaping @Sendable (UInt16) -> Bool = { DevEnvPortInspector.isLoopbackPortBindable($0) },
         socketPathProvider: @escaping () -> String = { LocalControlConfiguration.defaultSocketURL().path },
+        allowAccountCredentialsProvider: @escaping () -> Bool = { LocalControlConfiguration.defaultAllowAccountCredentials },
         appVersion: String = DevEnvSkillInstaller.defaultAppVersion(),
         appBuild: String = DevEnvSkillInstaller.defaultAppBuild()
     ) {
@@ -312,6 +314,7 @@ final class LocalControlRequestHandler {
         self.scanLocalServices = scanLocalServices
         self.canBindPort = canBindPort
         self.socketPathProvider = socketPathProvider
+        self.allowAccountCredentialsProvider = allowAccountCredentialsProvider
         self.appVersion = appVersion
         self.appBuild = appBuild
     }
@@ -355,6 +358,9 @@ final class LocalControlRequestHandler {
 
         case .configUpdate:
             return handleConfigUpdate(request)
+
+        case .configAccounts:
+            return handleConfigAccounts(request)
 
         case .runStart:
             return await handleRunStartOrRestart(request, isRestart: false)
@@ -641,6 +647,76 @@ final class LocalControlRequestHandler {
         )
     }
 
+    private func handleConfigAccounts(_ request: LocalControlRequest) -> LocalControlResponse {
+        guard let configID = request.configurationID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !configID.isEmpty,
+              let config = projectsModel.document.runConfigurations.first(where: { $0.id == configID }) else {
+            return .failure(id: request.id, code: "configuration_not_found", message: "未找到指定运行配置")
+        }
+
+        let reveal = request.revealCredentials ?? false
+        if reveal, !allowAccountCredentialsProvider() {
+            return .failure(
+                id: request.id,
+                code: "credentials_disabled",
+                message: "已在 DevEnv「设置 → AI 技能与本地控制」中关闭「允许 AI 读取运行配置账号凭证」，无法返回明文密码；不带 --reveal 仍可查看脱敏账号摘要。"
+            )
+        }
+
+        let matchedAccounts: [ProjectRunAccount]
+        if let query = request.accountQuery?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
+            let exactID = config.accounts.filter { $0.id == query }
+            if !exactID.isEmpty {
+                matchedAccounts = exactID
+            } else {
+                let byLabel = config.accounts.filter {
+                    $0.label?.localizedCaseInsensitiveCompare(query) == .orderedSame
+                }
+                if !byLabel.isEmpty {
+                    matchedAccounts = byLabel
+                } else {
+                    matchedAccounts = config.accounts.filter {
+                        $0.username.localizedCaseInsensitiveCompare(query) == .orderedSame
+                    }
+                }
+            }
+            guard !matchedAccounts.isEmpty else {
+                return .failure(
+                    id: request.id,
+                    code: "account_not_found",
+                    message: "未在运行配置「\(config.name)」中找到匹配的关联账号：\(query)"
+                )
+            }
+        } else {
+            matchedAccounts = config.accounts
+        }
+
+        let items = matchedAccounts.map { account in
+            LocalControlAccountCredentialItem(
+                id: account.id,
+                label: account.label,
+                username: account.username,
+                password: reveal ? account.password : nil,
+                loginURL: account.loginURL,
+                note: account.note,
+                isDefault: account.isDefault,
+                hasPassword: account.hasPassword
+            )
+        }
+
+        return .success(
+            id: request.id,
+            data: LocalControlResponsePayload(accounts: LocalControlAccountsPayload(
+                configurationID: config.id,
+                configurationName: config.name,
+                webURL: config.webURL,
+                revealed: reveal,
+                defaultAccountID: config.preferredAccount?.id,
+                accounts: items
+            ))
+        )
+    }
+
     private func handleRunStartOrRestart(_ request: LocalControlRequest, isRestart: Bool) async -> LocalControlResponse {
         guard let configID = request.configurationID?.trimmingCharacters(in: .whitespacesAndNewlines),
               !configID.isEmpty,
@@ -891,7 +967,18 @@ final class LocalControlRequestHandler {
             lastExitCode: session?.lastExitCode,
             failureMessage: session?.failureMessage,
             ownedProcessIDs: ownedPIDs.map { $0.sorted() },
-            listeners: listeners
+            listeners: listeners,
+            accounts: configuration.accounts.map { account in
+                LocalControlAccountSummaryItem(
+                    id: account.id,
+                    label: account.label,
+                    username: account.username,
+                    loginURL: account.loginURL,
+                    note: account.note,
+                    isDefault: account.isDefault,
+                    hasPassword: account.hasPassword
+                )
+            }
         )
     }
 
@@ -1247,6 +1334,7 @@ final class LocalControlUnixSocketServer: @unchecked Sendable {
 @MainActor
 final class LocalControlController: ObservableObject {
     @Published private(set) var isEnabled: Bool
+    @Published private(set) var allowAccountCredentials: Bool
     @Published private(set) var isListening = false
     @Published private(set) var lastError: String?
 
@@ -1266,11 +1354,17 @@ final class LocalControlController: ObservableObject {
         self.defaults = defaults
         let stored = defaults.object(forKey: LocalControlConfiguration.enabledDefaultsKey) as? Bool
         self.isEnabled = stored ?? LocalControlConfiguration.defaultEnabled
+        let storedAllowCredentials = defaults.object(forKey: LocalControlConfiguration.allowAccountCredentialsDefaultsKey) as? Bool
+        self.allowAccountCredentials = storedAllowCredentials ?? LocalControlConfiguration.defaultAllowAccountCredentials
         self.handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: runCoordinator,
             scanLocalServices: scanLocalServices,
-            socketPathProvider: { socketURL.path }
+            socketPathProvider: { socketURL.path },
+            allowAccountCredentialsProvider: {
+                (defaults.object(forKey: LocalControlConfiguration.allowAccountCredentialsDefaultsKey) as? Bool)
+                    ?? LocalControlConfiguration.defaultAllowAccountCredentials
+            }
         )
     }
 
@@ -1290,6 +1384,11 @@ final class LocalControlController: ObservableObject {
         } else {
             stop()
         }
+    }
+
+    func setAllowAccountCredentials(_ allowed: Bool) {
+        allowAccountCredentials = allowed
+        defaults.set(allowed, forKey: LocalControlConfiguration.allowAccountCredentialsDefaultsKey)
     }
 
     func stop() {

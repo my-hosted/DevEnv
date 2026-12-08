@@ -3935,6 +3935,70 @@ final class ProjectRunSessionsTests: XCTestCase {
         empty.frame = NSRect(x: 0, y: 0, width: 200, height: 200)
         XCTAssertNil(empty.hitTest(NSPoint(x: 10, y: 10)), "未挂载终端的容器不得拦截点击")
     }
+
+    @MainActor
+    func testDeferredCommandDraftCommitPreservesAssociatedAccounts() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let accounts = [
+            ProjectRunAccount(
+                id: "acc-admin",
+                label: "管理员",
+                username: "admin@demo.local",
+                password: "AdminPass!123",
+                loginURL: "http://localhost:3000/admin",
+                note: "验证码 123456",
+                isDefault: true
+            ),
+            ProjectRunAccount(
+                id: "acc-user",
+                label: "普通用户",
+                username: "user@demo.local",
+                password: nil,
+                isDefault: false
+            ),
+        ]
+        let configuration = ProjectRunConfiguration(
+            id: "cfg-draft-accounts",
+            name: "Web Portal",
+            command: "npm run dev",
+            workingDirectory: directory.path,
+            webURL: "http://localhost:3000",
+            accounts: accounts
+        )
+        let fixture = try ProjectRunTestFixture(
+            directory: directory,
+            configurations: [configuration],
+            projectRoots: []
+        )
+
+        // Editing command through ProjectRunCoordinator stores a deferred commandDraft;
+        // simultaneously updating without clearing accounts preserves them.
+        XCTAssertTrue(fixture.coordinator.updateRunConfiguration(
+            configuration,
+            name: configuration.name,
+            command: "npm run dev -- --port 3005",
+            workingDirectory: configuration.workingDirectory,
+            webURL: configuration.webURL,
+            autoOpenWeb: configuration.autoOpenWeb,
+            autoOpenWebDelaySeconds: configuration.autoOpenWebDelaySeconds,
+            accounts: accounts
+        ))
+        XCTAssertTrue(fixture.coordinator.hasCommandDraft(configurationID: configuration.id))
+
+        // Running commits the deferred commandDraft via projectsModel.updateRunConfiguration(...)
+        // and MUST NOT wipe or alter associated accounts.
+        let latest = try XCTUnwrap(fixture.coordinator.runConfigurations().first(where: { $0.id == configuration.id }))
+        let result = fixture.coordinator.run(latest)
+        XCTAssertEqual(result, .started)
+        XCTAssertFalse(fixture.coordinator.hasCommandDraft(configurationID: configuration.id))
+
+        let persisted = try XCTUnwrap(fixture.store.load().runConfigurations.first(where: { $0.id == configuration.id }))
+        XCTAssertEqual(persisted.command, "npm run dev -- --port 3005")
+        XCTAssertEqual(persisted.accounts, accounts, "延迟 commandDraft 落盘不得覆写或丢失关联账号")
+    }
 }
 
 @MainActor
