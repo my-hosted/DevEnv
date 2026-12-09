@@ -2,7 +2,7 @@
 
 > AI 协同开发时代的 macOS 本地服务统一托管台。
 
-本机所有开发任务运行的本地服务，都应由 **DevEnv** 统一托管。当你用 Claude Code、Codex、Antigravity、Cursor 等 AI 工具改完功能、准备做 E2E 测试或接口验证时，AI 不再盲目用 `nohup` 或散落的后台终端重新拉起一套服务，而是通过内置 **`devenv` SKILL** 与原生 **`devenv` CLI** 自动发现已在运行的对应服务并直接复用现成端口与地址；未运行或尚无配置时，再按需拉起、组织工作区、注入开发环境并分配无冲突端口。
+本机所有**长期常驻的本地开发服务**（dev server、前端、后端 API、worker、watcher 等），都应由 **DevEnv** 统一托管。当你用 Claude Code、Codex、Antigravity、Cursor 等 AI 工具改完功能、准备做 E2E 测试或接口验证时，AI 不再盲目用 `nohup` 或散落的后台终端重新拉起一套服务，而是通过内置 **`devenv` SKILL** 与原生 **`devenv` CLI** 自动发现已在运行的对应服务并直接复用现成端口与地址；未运行或尚无配置时，再按需拉起、组织工作区、注入开发环境并分配无冲突端口。**DevEnv 不用于运行一次性配置**——一次性测试、探测、诊断、健康检查或 `docker run --rm` 短生命周期命令应直接在前台终端执行，不要创建 DevEnv 运行配置。
 
 | 常见场景 | 传统散落终端 / 临时后台启动 | DevEnv 统一托管 + AI 自发现 |
 | --- | --- | --- |
@@ -106,23 +106,23 @@ devenv start <config-id> --wait 3 --json
 
 ## 下载与安装
 
-可下载的预览版本为 [`v0.4.0` Private Preview（Build 18）](https://github.com/my-hosted/DevEnv/releases/tag/v0.4.0)，面向受邀测试者，尚不属于稳定正式版。
+可下载的预览版本为 [`v0.4.1` Private Preview（Build 19）](https://github.com/my-hosted/DevEnv/releases/tag/v0.4.1)，面向受邀测试者，尚不属于稳定正式版。
 
 发布版要求 **macOS 15.0 及以上、Apple Silicon（arm64）**，不包含 Intel 构建。
 
-1. 从 [v0.4.0 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.4.0) 下载 `DevEnv-0.4.0-arm64.dmg` 和 `DevEnv-0.4.0-arm64.dmg.sha256`。
+1. 从 [v0.4.1 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.4.1) 下载 `DevEnv-0.4.1-arm64.dmg` 和 `DevEnv-0.4.1-arm64.dmg.sha256`。
 2. 将两个文件放在同一目录，在该目录打开终端并执行：
 
    ```bash
-   shasum -a 256 -c DevEnv-0.4.0-arm64.dmg.sha256
+   shasum -a 256 -c DevEnv-0.4.1-arm64.dmg.sha256
    ```
 
-   确认输出 `DevEnv-0.4.0-arm64.dmg: OK` 后再安装。
+   确认输出 `DevEnv-0.4.1-arm64.dmg: OK` 后再安装。
 3. 完全退出旧版 DevEnv，打开 DMG，将 `DevEnv.app` 拖入 `Applications`，然后启动。
 
 发布版使用 ad-hoc 签名，未使用 Developer ID 签名，也未经 Apple 公证。首次打开若被 Gatekeeper 阻止，请先尝试打开，再到“系统设置 → 隐私与安全性”确认打开；不要全局关闭 Gatekeeper 或递归移除隔离属性。
 
-DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可在菜单栏或应用菜单中点击「检查更新…」。发现新的预览版后，可在应用内直接下载 DMG 并校验 SHA-256，再打开安装包手动完成更新；DevEnv 不会自动替换已安装的 App。升级前建议备份 App 数据，并结束需要保留的工作后完全退出旧版；运行会话和终端输出不会跨 App 进程恢复。版本变更与已知限制见 [v0.4.0 Release Notes](docs/releases/v0.4.0.md)。
+DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可在菜单栏或应用菜单中点击「检查更新…」。发现新的预览版后，可在应用内直接下载 DMG 并校验 SHA-256，再打开安装包手动完成更新；DevEnv 不会自动替换已安装的 App。升级前建议备份 App 数据，并结束需要保留的工作后完全退出旧版；运行会话和终端输出不会跨 App 进程恢复。版本变更与已知限制见 [v0.4.1 Release Notes](docs/releases/v0.4.1.md)。
 
 ## 图形工作台与本机环境检查
 
@@ -142,7 +142,8 @@ DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可
 ### 本地控制面边界
 
 - **仅限本机同用户访问**：本地控制服务通过当前用户私有 Unix Domain Socket 提供访问（默认路径 `~/Library/Application Support/DevEnv/run/control.sock`），目录权限严格校验为 `0700`、Socket 文件权限为 `0600`，每次连接通过 `getpeereid` 校验对端有效用户 ID。
-- **非破坏性接口约束**：仅开放查询、幂等创建/更新及启停/重启/读日志，**明确不开放删除工作区、删除项目记录或删除运行配置等破坏性操作**，且**绝不强杀非 DevEnv 托管的外部进程**。
+- **仅托管长期常驻服务与防滥建护栏**：DevEnv 定位为长期常驻本地开发服务工作台，不用于运行一次性测试/探测/诊断命令；本地控制面对 CLI 新建配置实施防滥建保护，硬拒绝明显带随机哈希/UUID/时间戳后缀的名称，单工作区通过 CLI 最多保存 30 个配置（命中已有配置复用不受影响），并对疑似一次性命令附带提醒。
+- **非破坏性接口约束**：仅开放查询、幂等创建/更新及启停/重启/读日志，**明确不开放删除工作区、删除项目记录或删除运行配置等破坏性操作**，且**绝不强杀非 DevEnv 托管的外部进程**；需要批量清理配置时请在 DevEnv 运行页使用「多选」操作。
 - **随时一键停用**：本地控制服务默认开启，可在「设置 → AI 技能与本地控制」中随时关闭并立即移除 Socket 文件。设计决策见 [ADR-0018](docs/adr/0018-expose-local-control-api-and-sync-agent-skill.md)。
 
 ### 应用运行与扫描边界

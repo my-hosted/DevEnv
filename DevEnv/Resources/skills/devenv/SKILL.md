@@ -1,11 +1,22 @@
 ---
 name: devenv
-description: Manage local development services through DevEnv on macOS. Use whenever starting, checking, restarting, stopping, inspecting logs, allocating ports, or looking up associated workspace login accounts for any local dev server, frontend, backend, API, worker, or project service (本地开发服务、启动/重启/检查服务运行状态、查看服务日志、分配本地端口、创建工作区或运行配置、查询工作区关联账号并在未登录时自动登录). All local development services should be managed by DevEnv instead of ad-hoc background shells.
+description: Manage long-running local development services through DevEnv on macOS. Use ONLY for persistent dev servers, frontends, backends, APIs, workers, watchers, or long-running project services (长期常驻的本地开发服务、启动/重启/检查服务运行状态、查看服务日志、分配本地端口、创建工作区或常驻运行配置、查询工作区关联账号并在未登录时自动登录). Do NOT use DevEnv for one-shot commands, ephemeral tests, probes, health checks, diagnostics, builds, migrations, or `docker run --rm` short-lived jobs — run those directly in a normal foreground shell instead.
 ---
 
 # DevEnv 本地服务管理
 
-本机所有开发任务运行的本地服务统一由 **DevEnv** 托管。不要直接用 `nohup`、后台 `&` 或散落终端私自启动长期运行的本地服务；统一通过 `devenv` CLI 查询、创建、启停并查看终端日志。
+本机所有**长期常驻的本地开发服务**统一由 **DevEnv** 托管。不要直接用 `nohup`、后台 `&` 或散落终端私自启动长期运行的本地服务；统一通过 `devenv` CLI 查询、创建、启停并查看终端日志。
+
+## 0. 定位与禁止场景（必须遵守）
+
+**DevEnv 只用于托管长期常驻的本地开发服务（dev server、前端、后端 API、worker、watcher、需持续监听的本地容器），绝不用于运行一次性配置或短生命周期任务。**
+
+- **严禁为以下一次性命令创建或运行 DevEnv 配置**，请直接在普通前台终端/命令工具中执行：
+  - 一次性测试与校验：`pytest`、`vitest run`、`jest`、`go test`、`cargo test`、`npm/pnpm/yarn/bun test`、E2E 单次脚本；
+  - 一次性探测、健康检查、诊断与读取：`health`、`probe`、`diagnostics`、`curl`、一次性 `docker run --rm` 探测/读取容器、一次性数据库迁移或脚本；
+  - 一次性构建/打包/安装命令：`build`、`lint`、`install`、`generate`。
+- **严禁给 `--name` 拼接随机哈希、UUID、时间戳或批次号**（如 `service-probe-fe253f2038`、`app-1733708000`）。控制面会直接拒绝带随机后缀的名称（`ephemeral_configuration_rejected`），且单工作区通过 CLI 最多允许保存 30 个运行配置（超限返回 `config_limit_exceeded`）。
+- **必须复用已有配置**：同一服务只需微调启动命令、端口或工作目录时，使用 `devenv config update --id <config-id>` 更新原配置，不要重复 `config create` 新建一堆配置。
 
 ## 1. 调用 CLI（含路径回退）
 
@@ -61,18 +72,19 @@ devenv logs <config-id> --tail 80 --json
    ```bash
    devenv project env --project <project-id> --command "source .env.development" --json
    ```
-3. **安排无冲突端口**（见第 4 节）后，**创建运行配置并启动**：
+3. **安排无冲突端口**（见第 4 节）后，**仅为长期常驻服务创建稳定命名的运行配置并启动**（严禁为一次性命令创建配置，严禁在 `--name` 中拼接随机后缀/UUID/时间戳）：
    ```bash
    devenv config create \
      --workspace <ws-id> \
      --project <project-id> \
-     --name "<清晰服务名，如 Web Dev / API Dev>" \
-     --command "<开发环境启动命令>" \
+     --name "<清晰稳定的服务名，如 Web Dev / API Dev>" \
+     --command "<开发环境常驻启动命令>" \
      --cwd "<工作目录>" \
      --web-url "http://localhost:<PORT>" \
      --json
    devenv start <config-id> --wait 3 --json
    ```
+   若同服务配置已存在但需要修改命令/端口/工作目录，使用 `devenv config update --id <config-id> ...` 原地更新，不要另建新配置。
 
 ## 3. 默认运行开发环境（强制约束）
 
@@ -143,5 +155,6 @@ devenv port find --prefer <项目默认端口> --json
 
 ## 7. 权限与边界
 
-- 控制接口仅通过当前用户私有 Unix Socket（`0600`）提供服务，且**不提供删除工作区、项目或运行配置等破坏性操作**，亦不开放通过 CLI 增删改关联账号；如需维护或删除请提示用户在 DevEnv 界面确认操作。
+- 控制接口仅通过当前用户私有 Unix Socket（`0600`）提供服务，且**不提供删除工作区、项目或运行配置等破坏性操作**，亦不开放通过 CLI 增删改关联账号；如需清理无用配置请提示用户在 DevEnv 运行页使用「多选」批量删除。
+- 控制面对 `devenv config create` 实施防滥建护栏：新建配置时硬拒绝带随机十六进制/UUID/时间戳后缀的名称，单工作区通过 CLI 最多保存 30 个配置（命中已有配置复用不受影响）；命中疑似一次性命令特征时返回提醒。
 - 启动服务后务必检查 `devenv logs` 与 `devenv status` 中的 `listeners`，确认服务真正就绪后再告知用户访问地址；若配置已设置 `data.status.configurations[].webURL`，优先汇报该关联网页，未配置时结合 `listeners` 与日志给出实际访问地址。

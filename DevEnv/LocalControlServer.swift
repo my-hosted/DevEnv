@@ -286,6 +286,72 @@ enum DevEnvPortInspector {
     }
 }
 
+// MARK: - Anti-Spam Guardrails for CLI Config Creation
+
+enum DevEnvConfigCreationGuard {
+    static let maxConfigurationsPerWorkspaceViaCLI = 30
+
+    static let ephemeralCommandWarning = "提醒：该配置包含一次性容器、测试、探测或诊断命令特征。DevEnv 仅用于托管长期常驻开发服务（如 dev server / API / worker），一次性命令请直接在前台终端执行，避免残留无用运行配置。"
+
+    /// 识别明显由脚本/Agent 生成的随机后缀名称（如 `-fe253f2038`、UUID、10+ 位时间戳），避免绕过复用产生大量残留配置。
+    static func hasRandomEphemeralSuffix(_ rawName: String) -> Bool {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return false }
+
+        // 1. 完整 UUID（末尾或独立段）
+        let uuidPattern = #"(?i)(?:^|[-_\s])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#
+        if name.range(of: uuidPattern, options: .regularExpression) != nil {
+            return true
+        }
+
+        // 2. 10 位以上纯数字时间戳后缀（如 -1733708000 / _1733708000123 / "check 1733708000"）
+        let timestampPattern = #"[-_\s][0-9]{10,}$"#
+        if name.range(of: timestampPattern, options: .regularExpression) != nil {
+            return true
+        }
+
+        // 3. 末尾 6 位以上十六进制随机后缀（如 -fe253f2038 / "probe fe253f2038"），要求同时含数字与 a-f 字母（或长度 >= 16），避免误伤 -facade/-3000/-20260401
+        let hexSuffixPattern = #"(?i)[-_\s]([0-9a-f]{6,})$"#
+        if let regex = try? NSRegularExpression(pattern: hexSuffixPattern) {
+            let nsName = name as NSString
+            if let match = regex.firstMatch(in: name, range: NSRange(location: 0, length: nsName.length)),
+               match.numberOfRanges >= 2 {
+                let token = nsName.substring(with: match.range(at: 1)).lowercased()
+                let hasDigit = token.contains(where: { $0.isNumber })
+                let hasHexLetter = token.contains(where: { ("a"..."f").contains($0) })
+                if (hasDigit && hasHexLetter) || token.count >= 16 {
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
+    /// 识别疑似一次性测试、探测或短生命周期命令，返回非阻断提醒列表。
+    static func ephemeralWarnings(name rawName: String, command rawCommand: String) -> [String] {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let command = rawCommand.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let hasDockerRunRM = command.range(
+            of: #"\bdocker\s+run\b.*\s--rm(?:\s|$)"#,
+            options: .regularExpression
+        ) != nil
+        let hasOneShotCommand = command.range(
+            of: #"(?:^|[\s;&|])(?:/[^\s;&|]*/)?(?:curl|httpie|pytest|vitest\s+run|jest|go\s+test|cargo\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test)\b"#,
+            options: .regularExpression
+        ) != nil
+        let diagnosticPattern = #"(?:^|[-_\s/])(?:probe|diagnostics?|healthcheck|health[-_]?check|health)(?:$|[-_\s/.:=])"#
+        let hasDiagnosticIndicator = name.range(of: diagnosticPattern, options: .regularExpression) != nil
+            || command.range(of: diagnosticPattern, options: .regularExpression) != nil
+
+        if hasDockerRunRM || hasOneShotCommand || hasDiagnosticIndicator {
+            return [ephemeralCommandWarning]
+        }
+        return []
+    }
+}
+
 // MARK: - Request Router (MainActor)
 
 @MainActor
@@ -593,6 +659,27 @@ final class LocalControlRequestHandler {
             )
         }
 
+        if DevEnvConfigCreationGuard.hasRandomEphemeralSuffix(name) {
+            return .failure(
+                id: request.id,
+                code: "ephemeral_configuration_rejected",
+                message: "运行配置名称「\(name)」包含疑似随机哈希、UUID 或时间戳后缀，已拒绝创建。DevEnv 仅用于托管长期常驻开发服务（如 dev server / API / worker）；一次性测试、探测或诊断命令请直接在前台终端执行，不要创建 DevEnv 运行配置。如需修改已有服务命令，请使用 devenv config update 复用原配置。"
+            )
+        }
+
+        let workspaceConfigCount = projectsModel.document.runConfigurations.filter {
+            $0.workspaceID == resolvedWorkspaceID
+        }.count
+        if workspaceConfigCount >= DevEnvConfigCreationGuard.maxConfigurationsPerWorkspaceViaCLI {
+            return .failure(
+                id: request.id,
+                code: "config_limit_exceeded",
+                message: "目标工作区运行配置数量已达 CLI 创建上限（\(DevEnvConfigCreationGuard.maxConfigurationsPerWorkspaceViaCLI) 个），已拒绝继续新增。请先复用已有配置（devenv list / devenv config update），或在 DevEnv 界面使用多选批量清理无用配置；一次性测试/探测命令请直接在前台终端运行。"
+            )
+        }
+
+        let warnings = DevEnvConfigCreationGuard.ephemeralWarnings(name: name, command: command)
+
         guard let created = projectsModel.createRunConfiguration(
             projectID: request.projectID,
             workspaceID: resolvedWorkspaceID,
@@ -608,7 +695,8 @@ final class LocalControlRequestHandler {
             id: request.id,
             data: LocalControlResponsePayload(configurationMutation: LocalControlConfigurationMutationPayload(
                 configuration: makeConfigurationItem(created, liveServices: []),
-                created: true
+                created: true,
+                warnings: warnings
             ))
         )
     }

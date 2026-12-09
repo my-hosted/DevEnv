@@ -22,3 +22,12 @@ status: accepted
 - `project-records.json` 保持 schema v9，无需数据迁移。
 - DMG 根目录结构保持仅含 `DevEnv.app` 与 `Applications` 符号链接，兼容既有 `verify-release-artifacts.sh` 校验契约；内置 `devenv` 可执行文件须为 `arm64` 并纳入完整 App Bundle 的 ad-hoc 深度签名校验。
 - 新增对外部本地同用户进程执行运行命令的授权面；通过 Unix Socket `0600`、`getpeereid` 同用户核验、无破坏性删除接口及设置页一键总开关控制风险边界。
+
+## 2026-12-09 补充：长期常驻服务定位边界与防滥建护栏
+
+- **明确服务定位边界**：DevEnv 及 `devenv` SKILL 仅用于托管长期常驻的本地开发服务（dev server、前端、后端 API、worker、watcher 等），绝不用于运行一次性测试、探测、诊断、健康检查或短生命周期命令；此类命令应直接在普通前台终端执行。
+- **维持非破坏性护栏不变**：继续严格不开放 CLI 删除工作区、项目记录或运行配置接口，不升级 `project-records.json` schema v10；事后批量清理统一通过 DevEnv 界面运行页多选功能完成。
+- **控制面 `config.create` 防滥建护栏**（仅在真正新建配置时生效，命中已有配置复用时直接放行）：
+  - 硬拒绝末尾带明显随机哈希（6 位及以上含数字与十六进制字母）、UUID 或 10 位以上时间戳后缀的配置名称（错误码 `ephemeral_configuration_rejected`），并引导改为前台执行或使用 `devenv config update` 复用配置；
+  - 单工作区通过 CLI 最多保存 30 个运行配置，超限硬拒绝（错误码 `config_limit_exceeded`；GUI 手动新建不受限）；
+  - 命令行命中疑似一次性命令特征（如 `docker run --rm`、`probe`/`health`/`diagnostics`/单测命令）时不硬拦（避免误伤合法开发容器），通过向后兼容的可选 `warnings` 字段与 CLI 纯文本提醒反馈给调用方。

@@ -5,6 +5,7 @@ import SwiftUI
 extension Notification.Name {
     static let devEnvStatusBarAction = Notification.Name("DevEnv.statusBarAction")
     static let devEnvCheckForUpdates = Notification.Name("DevEnv.checkForUpdates")
+    static let devEnvFocusSearch = Notification.Name("DevEnv.focusSearch")
 }
 
 enum DevEnvStatusBarAction: String {
@@ -450,8 +451,12 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
                 menu.addItem(item)
             }
             menu.addItem(.separator())
-            let start = menuAction("启动未运行配置", symbol: "play", action: #selector(requestRunAll(_:)), id: workspace.id)
-            start.isEnabled = runCoordinator.canStartBatch(in: configurations)
+            let workspaceStartCount = runCoordinator.batchStartCandidates(in: configurations).count
+            let workspaceStartTitle = workspaceStartCount > ProjectRunCoordinator.batchStartConfirmationThreshold
+                ? "启动未运行配置 (\(workspaceStartCount))…"
+                : "启动未运行配置"
+            let start = menuAction(workspaceStartTitle, symbol: "play", action: #selector(requestRunAll(_:)), id: workspace.id)
+            start.isEnabled = workspaceStartCount > 0
             menu.addItem(start)
             let stop = menuAction(runCoordinator.canCloseBatch(in: configurations) ? "关闭所有终端" : "停止此工作区",
                                   symbol: "stop.fill", action: #selector(requestStopAll(_:)), id: workspace.id)
@@ -464,8 +469,12 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         global.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         let globalMenu = makeMenu(width: 230)
         let configurations = runCoordinator.runConfigurations()
-        let start = menuAction("全部工作区启动", symbol: "play", action: #selector(requestRunAll(_:)))
-        start.isEnabled = runCoordinator.canStartBatch(in: configurations)
+        let globalStartCount = runCoordinator.batchStartCandidates(in: configurations).count
+        let globalStartTitle = globalStartCount > ProjectRunCoordinator.batchStartConfirmationThreshold
+            ? "全部工作区启动 (\(globalStartCount))…"
+            : "全部工作区启动"
+        let start = menuAction(globalStartTitle, symbol: "play", action: #selector(requestRunAll(_:)))
+        start.isEnabled = globalStartCount > 0
         globalMenu.addItem(start)
         let stop = menuAction(runCoordinator.canCloseBatch(in: configurations) ? "全部工作区关闭" : "全部工作区停止",
                               symbol: "stop.fill", action: #selector(requestStopAll(_:)))
@@ -738,6 +747,12 @@ struct DevEnvApp: App {
                 Button("检查更新…") {
                     appDelegate.checkForUpdates(userInitiated: true)
                 }
+            }
+            CommandGroup(after: .textEditing) {
+                Button("搜索…") {
+                    NotificationCenter.default.post(name: .devEnvFocusSearch, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: .command)
             }
         }
     }

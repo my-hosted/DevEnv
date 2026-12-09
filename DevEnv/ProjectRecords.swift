@@ -1772,11 +1772,13 @@ final class ProjectsViewModel: ObservableObject {
     }
 
     func records(matching searchText: String, summary: ProjectRequirementsSummary? = nil) -> [ProjectRecord] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return workspaceRecords.filter {
-            (summary == nil || self.summary(for: $0) == summary)
-                && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-                    || $0.path.localizedCaseInsensitiveContains(query))
+        let tokens = searchText.split(whereSeparator: \.isWhitespace).map(String.init)
+        return workspaceRecords.filter { record in
+            (summary == nil || self.summary(for: record) == summary)
+                && tokens.allSatisfy { token in
+                    record.title.localizedCaseInsensitiveContains(token)
+                        || record.path.localizedCaseInsensitiveContains(token)
+                }
         }
     }
 
@@ -1951,6 +1953,22 @@ final class ProjectsViewModel: ObservableObject {
         guard applyDocumentChange({ $0.runConfigurations[index].isEnabled = isEnabled }) else { return false }
         resultMessage = "已\(isEnabled ? "启用" : "禁用")运行配置“\(configuration.name)”"
         return true
+    }
+
+    @discardableResult
+    func setRunConfigurationsEnabled(ids: Set<String>, isEnabled: Bool) -> Int? {
+        guard !mutationsArePaused else { return nil }
+        guard !ids.isEmpty else { return 0 }
+        let targetIndices = document.runConfigurations.indices.filter {
+            ids.contains(document.runConfigurations[$0].id) && document.runConfigurations[$0].isEnabled != isEnabled
+        }
+        guard !targetIndices.isEmpty else { return 0 }
+        guard applyDocumentChange({ document in
+            for index in targetIndices {
+                document.runConfigurations[index].isEnabled = isEnabled
+            }
+        }) else { return nil }
+        return targetIndices.count
     }
 
     @discardableResult

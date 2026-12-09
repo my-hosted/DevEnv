@@ -35,6 +35,191 @@ enum AppAppearance: String, CaseIterable {
     }
 }
 
+enum RunSearchMatchField: Equatable, Sendable {
+    case name
+    case projectTitle
+    case command
+    case ports
+    case webURL
+    case workingDirectory
+    case projectPath
+
+    var hintLabel: String {
+        switch self {
+        case .name: "命中名称"
+        case .projectTitle: "命中项目"
+        case .command: "命中命令"
+        case .ports: "命中端口"
+        case .webURL: "命中网页"
+        case .workingDirectory: "命中目录"
+        case .projectPath: "命中路径"
+        }
+    }
+}
+
+struct RunSearchMatchHint: Equatable, Sendable {
+    let field: RunSearchMatchField
+    let label: String
+    let snippet: String
+    let fullValue: String
+}
+
+enum RunSearchMatcher {
+    static func tokens(from searchText: String) -> [String] {
+        searchText.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    static func matches(
+        _ configuration: ProjectRunConfiguration,
+        searchText: String,
+        projectTitle: String,
+        projectPath: String = "",
+        ports: [Int] = []
+    ) -> Bool {
+        let queryTokens = tokens(from: searchText)
+        guard !queryTokens.isEmpty else { return true }
+        let candidates = searchableFields(
+            for: configuration,
+            projectTitle: projectTitle,
+            projectPath: projectPath,
+            ports: ports
+        ).map(\.value)
+        return queryTokens.allSatisfy { token in
+            candidates.contains { $0.localizedCaseInsensitiveContains(token) }
+        }
+    }
+
+    static func hiddenMatchHint(
+        for configuration: ProjectRunConfiguration,
+        searchText: String,
+        projectTitle: String,
+        projectPath: String = "",
+        ports: [Int] = [],
+        detailColumnCount: Int
+    ) -> RunSearchMatchHint? {
+        let queryTokens = tokens(from: searchText)
+        guard !queryTokens.isEmpty else { return nil }
+
+        let allFields = searchableFields(
+            for: configuration,
+            projectTitle: projectTitle,
+            projectPath: projectPath,
+            ports: ports
+        )
+        let visibleSet = visibleFields(detailColumnCount: detailColumnCount)
+        let visibleValues = allFields.filter { visibleSet.contains($0.field) }.map(\.value)
+
+        guard let hiddenOnlyToken = queryTokens.first(where: { token in
+            !visibleValues.contains { $0.localizedCaseInsensitiveContains(token) }
+        }) else {
+            return nil
+        }
+
+        guard let matched = allFields.first(where: {
+            !visibleSet.contains($0.field) && $0.value.localizedCaseInsensitiveContains(hiddenOnlyToken)
+        }) else {
+            return nil
+        }
+
+        let normalized = collapseWhitespace(matched.value)
+        return RunSearchMatchHint(
+            field: matched.field,
+            label: matched.field.hintLabel,
+            snippet: snippet(in: normalized, matching: hiddenOnlyToken),
+            fullValue: normalized
+        )
+    }
+
+    static func matchesSuggestion(
+        _ suggestion: ProjectRunSuggestion,
+        searchText: String,
+        projectTitle: String,
+        projectPath: String = ""
+    ) -> Bool {
+        let queryTokens = tokens(from: searchText)
+        guard !queryTokens.isEmpty else { return true }
+        let candidates = [
+            suggestion.name,
+            suggestion.command,
+            suggestion.workingDirectory,
+            projectTitle,
+            projectPath,
+        ]
+        return queryTokens.allSatisfy { token in
+            candidates.contains { $0.localizedCaseInsensitiveContains(token) }
+        }
+    }
+
+    static func activeFilterSummary(
+        searchText: String,
+        statusFilter: RunListStatusFilter,
+        projectTitle: String?
+    ) -> String {
+        var parts: [String] = []
+        let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            parts.append("关键词「\(trimmedQuery)」")
+        }
+        if statusFilter != .all {
+            parts.append("状态「\(statusFilter.rawValue)」")
+        }
+        if let projectTitle, !projectTitle.isEmpty {
+            parts.append("项目「\(projectTitle)」")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func visibleFields(detailColumnCount: Int) -> Set<RunSearchMatchField> {
+        var fields: Set<RunSearchMatchField> = [.name]
+        if detailColumnCount >= 1 { fields.insert(.projectTitle) }
+        if detailColumnCount >= 2 { fields.insert(.command) }
+        if detailColumnCount >= 3 { fields.insert(.ports) }
+        return fields
+    }
+
+    private static func searchableFields(
+        for configuration: ProjectRunConfiguration,
+        projectTitle: String,
+        projectPath: String,
+        ports: [Int]
+    ) -> [(field: RunSearchMatchField, value: String)] {
+        let portsText = ports.map(String.init).joined(separator: ", ")
+        return [
+            (.name, configuration.name),
+            (.projectTitle, projectTitle),
+            (.command, configuration.command),
+            (.ports, portsText),
+            (.webURL, configuration.webURL ?? ""),
+            (.workingDirectory, configuration.workingDirectory),
+            (.projectPath, projectPath),
+        ].filter { !$0.value.isEmpty }
+    }
+
+    private static func collapseWhitespace(_ value: String) -> String {
+        value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func snippet(in text: String, matching token: String, maxLength: Int = 48) -> String {
+        guard text.count > maxLength else { return text }
+        guard let range = text.range(of: token, options: [.caseInsensitive], locale: .current) else {
+            return String(text.prefix(maxLength)) + "…"
+        }
+        let matchStart = text.distance(from: text.startIndex, to: range.lowerBound)
+        let matchLength = text.distance(from: range.lowerBound, to: range.upperBound)
+        let budget = max(maxLength - matchLength, 0)
+        let leadingContext = min(matchStart, max(budget / 3, 10))
+        let startOffset = max(0, matchStart - leadingContext)
+        let endOffset = min(text.count, startOffset + maxLength)
+        let adjustedStart = max(0, endOffset - maxLength)
+        let startIndex = text.index(text.startIndex, offsetBy: adjustedStart)
+        let endIndex = text.index(text.startIndex, offsetBy: endOffset)
+        var result = String(text[startIndex ..< endIndex])
+        if adjustedStart > 0 { result = "…" + result }
+        if endOffset < text.count { result += "…" }
+        return result
+    }
+}
+
 enum RunListStatusFilter: String, CaseIterable {
     case all = "全部状态"
     case active = "活动运行"
@@ -43,7 +228,15 @@ enum RunListStatusFilter: String, CaseIterable {
     case failed = "异常"
     case disabled = "已禁用"
 
-    func includes(_ configuration: ProjectRunConfiguration, state: ProjectRunSessionState, searchText: String, projectTitle: String, hasFailure: Bool = false) -> Bool {
+    func includes(
+        _ configuration: ProjectRunConfiguration,
+        state: ProjectRunSessionState,
+        searchText: String,
+        projectTitle: String,
+        projectPath: String = "",
+        ports: [Int] = [],
+        hasFailure: Bool = false
+    ) -> Bool {
         let matchesStatus: Bool = switch self {
         case .all: true
         case .active: configuration.isEnabled && state.isLive
@@ -52,10 +245,13 @@ enum RunListStatusFilter: String, CaseIterable {
         case .failed: configuration.isEnabled && (hasFailure || state.summaryCategory == .exceptional)
         case .disabled: !configuration.isEnabled
         }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return matchesStatus && (query.isEmpty || [configuration.name, configuration.command, projectTitle].contains {
-            $0.localizedCaseInsensitiveContains(query)
-        })
+        return matchesStatus && RunSearchMatcher.matches(
+            configuration,
+            searchText: searchText,
+            projectTitle: projectTitle,
+            projectPath: projectPath,
+            ports: ports
+        )
     }
 }
 
@@ -100,14 +296,25 @@ final class ProjectTerminalContainerView: NSView {
     private weak var terminalView: NSView?
     /// 容器还没进入窗口时先记住要接管终端，等真正上屏后再挂载。
     private var wantsTerminal = false
+    /// 是否允许挂载/上屏时自动聚焦终端；搜索框或文本输入激活时必须为 false，避免抢焦。
+    private var autoFocusesTerminal = true
+
+    /// 已有文本输入框（字段编辑器 `NSText` 或 `NSTextField`）持有焦点时，绝不允许终端抢走焦点。
+    static func shouldStealFocus(from firstResponder: NSResponder?) -> Bool {
+        guard let firstResponder else { return true }
+        if firstResponder is NSText { return false }
+        if firstResponder is NSTextField { return false }
+        return true
+    }
 
     /// 把共享的终端视图挂到这个容器里。
     /// - Parameter adopting: 新建容器（`makeNSView`）时为 `true`，最新且已经上屏的容器接管终端；
     ///   更新（`false`）时绝不从已持有终端的其他容器手里把它抢回来。否则 SwiftUI 对
     ///   正在销毁的卡片触发一次「僵尸」`updateNSView`（例如离开平铺网格或经 `GeometryReader`
     ///   进入单卡全屏时），会把终端重新挂到一个马上被移除的视图上，导致可见的全屏卡片空白。
-    func mount(_ terminalView: NSView, adopting: Bool) {
+    func mount(_ terminalView: NSView, adopting: Bool, autoFocus: Bool = true) {
         self.terminalView = terminalView
+        autoFocusesTerminal = autoFocus
         if !adopting, let currentSuperview = terminalView.superview, currentSuperview !== self {
             return
         }
@@ -126,12 +333,19 @@ final class ProjectTerminalContainerView: NSView {
         wantsTerminal = false
         guard terminalView.superview !== self else {
             resizeTerminalIfPossible()
-            window?.makeFirstResponder(terminalView)
+            focusTerminalIfAllowed(terminalView)
             return
         }
         addSubview(terminalView)
         resizeTerminalIfPossible()
-        window?.makeFirstResponder(terminalView)
+        focusTerminalIfAllowed(terminalView)
+    }
+
+    private func focusTerminalIfAllowed(_ terminalView: NSView) {
+        guard autoFocusesTerminal,
+              let window,
+              Self.shouldStealFocus(from: window.firstResponder) else { return }
+        window.makeFirstResponder(terminalView)
     }
 
     override func viewDidMoveToWindow() {
@@ -141,7 +355,7 @@ final class ProjectTerminalContainerView: NSView {
             adopt(terminalView)
         } else if let terminalView, terminalView.superview === self {
             resizeTerminalIfPossible()
-            window?.makeFirstResponder(terminalView)
+            focusTerminalIfAllowed(terminalView)
         }
     }
 
@@ -173,15 +387,16 @@ final class ProjectTerminalContainerView: NSView {
 
 struct ProjectTerminalView: NSViewRepresentable {
     let terminalView: NSView
+    var autoFocus: Bool = true
 
     func makeNSView(context _: Context) -> ProjectTerminalContainerView {
         let container = ProjectTerminalContainerView()
-        container.mount(terminalView, adopting: true)
+        container.mount(terminalView, adopting: true, autoFocus: autoFocus)
         return container
     }
 
     func updateNSView(_ container: ProjectTerminalContainerView, context _: Context) {
-        container.mount(terminalView, adopting: false)
+        container.mount(terminalView, adopting: false, autoFocus: autoFocus)
     }
 
     static func dismantleNSView(_ container: ProjectTerminalContainerView, coordinator _: ()) {
@@ -777,6 +992,8 @@ struct ContentView: View {
     @State private var selectedServiceTab = ServiceTab.local
     @State private var isSelectingProjects = false
     @State private var selectedProjectIDs: Set<String> = []
+    @State private var isSelectingRunConfigurations = false
+    @State private var selectedRunConfigurationIDs: Set<String> = []
     @State private var pendingProjectRemovalIDs: Set<String> = []
     @State private var isConfirmingProjectStoreReset = false
     @State private var selectedProjectID: String?
@@ -870,6 +1087,9 @@ struct ContentView: View {
         .onChange(of: projectsModel.currentWorkspace.id) { _, _ in
             selectedProjectIDs.removeAll()
             isSelectingProjects = false
+            selectedRunConfigurationIDs.removeAll()
+            isSelectingRunConfigurations = false
+            runCoordinator.clearBatchActionNotice()
             if !projectsModel.workspaceRecords.contains(where: { $0.id == selectedProjectID }) {
                 selectedProjectID = nil
             }
@@ -938,6 +1158,28 @@ struct ContentView: View {
                 }
             case .showRuns:
                 selectPage(.runs)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .devEnvFocusSearch)) { _ in
+            guard runConfigurationEditorPresentation == nil,
+                  renamingProject == nil,
+                  environmentInjectionProject == nil,
+                  !isShowingWorkspaceEditor,
+                  movingTarget == nil,
+                  expandedTerminalConfiguration == nil else { return }
+            switch selectedPage {
+            case .runs?:
+                if isRunTiled {
+                    fullscreenRunConfigurationID = nil
+                    isRunTiled = false
+                    DispatchQueue.main.async { runSearchIsFocused = true }
+                } else {
+                    runSearchIsFocused = true
+                }
+            case .projects?:
+                projectSearchIsFocused = true
+            default:
+                break
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
@@ -1085,6 +1327,16 @@ struct ContentView: View {
         } message: {
             Text(runCoordinator.deletionError ?? "")
         }
+        .alert(
+            "确认批量启动？",
+            isPresented: isConfirmingBatchStart,
+            presenting: runCoordinator.pendingBatchStartSummary
+        ) { _ in
+            Button("取消", role: .cancel) { runCoordinator.cancelBatchStart() }
+            Button("全部启动") { runCoordinator.confirmBatchStart() }
+        } message: { summary in
+            Text(summary.message)
+        }
     }
 
     private var autoRefreshSchedule: AutoRefreshSchedule {
@@ -1122,6 +1374,13 @@ struct ContentView: View {
         Binding(
             get: { runCoordinator.pendingDeletion != nil },
             set: { if !$0 { runCoordinator.cancelDeletion() } }
+        )
+    }
+
+    private var isConfirmingBatchStart: Binding<Bool> {
+        Binding(
+            get: { runCoordinator.pendingBatchStart != nil },
+            set: { if !$0 { runCoordinator.cancelBatchStart() } }
         )
     }
 
@@ -1306,7 +1565,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 workspaceNavigation
                 if runCoordinator.activeDeletion != nil {
-                    ProgressView("正在安全停止相关运行，完成后删除保存内容…").padding()
+                    activeDeletionBanner
                 }
                 if projectsModel.document.workspaces.isEmpty {
                     ContentUnavailableView("暂无工作区", systemImage: "folder", description: Text("点击“新建工作区”开始添加项目或运行配置。"))
@@ -1787,6 +2046,10 @@ struct ContentView: View {
         }
         .onChange(of: workspaceRunConfigurationIDs) { _, ids in
             let existing = Set(ids)
+            if existing.isEmpty {
+                selectedRunConfigurationIDs.removeAll()
+                isSelectingRunConfigurations = false
+            }
             let pruned = RunTileOrder.pruning(runTileOrder, to: existing)
             if pruned != runTileOrder {
                 runTileOrder = pruned
@@ -1816,6 +2079,12 @@ struct ContentView: View {
         .onChange(of: runStatusFilter) { _, _ in
             if !visibleRunConfigurations.contains(where: { $0.id == selectedRunConfigurationID }) {
                 selectedRunConfigurationID = visibleRunConfigurations.first?.id
+            }
+        }
+        .onChange(of: visibleRunConfigurationIDs) { _, ids in
+            selectedRunConfigurationIDs.formIntersection(ids)
+            if workspaceRunConfigurationIDs.isEmpty {
+                isSelectingRunConfigurations = false
             }
         }
         .onChange(of: runSearchText) { _, _ in
@@ -1993,11 +2262,19 @@ struct ContentView: View {
                 runTileFullscreenCard(configuration)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
+                    if hasActiveRunFilters {
+                        runTiledFilterBar
+                            .padding(.bottom, 12)
+                    }
                     if visibleRunConfigurations.isEmpty {
                         ContentUnavailableView {
                             Label(workspaceRunConfigurations.isEmpty ? "没有运行配置" : "没有匹配的运行配置", systemImage: "play.rectangle")
                         } description: {
                             Text(workspaceRunConfigurations.isEmpty ? runEmptyDescription : "试试其他关键词或筛选条件。")
+                        } actions: {
+                            if hasActiveRunFilters {
+                                Button("清除筛选", action: clearRunFilters)
+                            }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
@@ -2017,6 +2294,37 @@ struct ContentView: View {
         .sheet(item: $expandedTerminalConfiguration) { expandedTerminalView($0) }
     }
 
+    private var runTiledFilterBar: some View {
+        let projectTitle = runProjectFilterID.flatMap { id in
+            projectsModel.workspaceRecords.first(where: { $0.id == id })?.title
+        }
+        let summary = RunSearchMatcher.activeFilterSummary(
+            searchText: runSearchText,
+            statusFilter: runStatusFilter,
+            projectTitle: projectTitle
+        )
+        return HStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .foregroundStyle(AppTheme.accent)
+            Text(summary.isEmpty ? "已启用筛选" : "当前筛选：\(summary)")
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text("显示 \(visibleRunConfigurations.count)/\(workspaceRunConfigurationIDs.count) 项")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            Spacer(minLength: 0)
+            Button("清除筛选", action: clearRunFilters)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.accent.opacity(0.16)))
+    }
+
     private func runTileFullscreenCard(_ configuration: ProjectRunConfiguration) -> some View {
         let project = configuration.associatedProject(in: projectsModel.records)
         let session = runCoordinator.session(for: configuration.id)
@@ -2029,7 +2337,8 @@ struct ContentView: View {
                 configuration,
                 session: session,
                 hasOutput: hasOutput,
-                expandedElsewhere: expandedTerminalConfiguration?.id == configuration.id
+                expandedElsewhere: expandedTerminalConfiguration?.id == configuration.id,
+                autoFocus: !runSearchIsFocused
             )
         }
         .background(AppTheme.cardRaised)
@@ -2063,7 +2372,8 @@ struct ContentView: View {
                 configuration,
                 session: session,
                 hasOutput: hasOutput,
-                expandedElsewhere: expandedElsewhere
+                expandedElsewhere: expandedElsewhere,
+                autoFocus: false
             )
         }
         .frame(maxWidth: .infinity)
@@ -2286,10 +2596,11 @@ struct ContentView: View {
         _ configuration: ProjectRunConfiguration,
         session: ProjectRunSession?,
         hasOutput: Bool,
-        expandedElsewhere: Bool
+        expandedElsewhere: Bool,
+        autoFocus: Bool = false
     ) -> some View {
         if let session, hasOutput, !expandedElsewhere {
-            ProjectTerminalView(terminalView: session.terminalView)
+            ProjectTerminalView(terminalView: session.terminalView, autoFocus: autoFocus)
                 .id(configuration.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityLabel("运行配置 \(configuration.name) 的终端")
@@ -2303,7 +2614,10 @@ struct ContentView: View {
                     .foregroundStyle(.white.opacity(0.85))
                     .multilineTextAlignment(.center)
                 if !expandedElsewhere {
-                    Button("打开终端") { runCoordinator.openTerminal(configuration) }
+                    Button("打开终端") {
+                        runSearchIsFocused = false
+                        runCoordinator.openTerminal(configuration)
+                    }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(!configuration.isEnabled || (configuration.projectID != nil && configuration.associatedProject(in: projectsModel.records) == nil))
@@ -2352,8 +2666,32 @@ struct ContentView: View {
         .shadow(color: Color.black.opacity(0.28), radius: 14, x: 0, y: 8)
     }
 
+    private var hasActiveRunFilters: Bool {
+        !runSearchText.isEmpty || runStatusFilter != .all || runProjectFilterID != nil
+    }
+
+    private func clearRunFilters() {
+        runSearchText = ""
+        runStatusFilter = .all
+        runProjectFilterID = nil
+    }
+
     private var selectedRunSuggestions: [ProjectRunSuggestion] {
-        runCoordinator.runSuggestions(projectID: runProjectFilterID, workspaceID: projectsModel.currentWorkspace.id)
+        let suggestions = runCoordinator.runSuggestions(
+            projectID: runProjectFilterID,
+            workspaceID: projectsModel.currentWorkspace.id
+        )
+        guard !RunSearchMatcher.tokens(from: runSearchText).isEmpty else { return suggestions }
+        let projectsByID = Dictionary(uniqueKeysWithValues: projectsModel.records.map { ($0.id, $0) })
+        return suggestions.filter { suggestion in
+            let project = projectsByID[suggestion.projectID]
+            return RunSearchMatcher.matchesSuggestion(
+                suggestion,
+                searchText: runSearchText,
+                projectTitle: project?.title ?? "",
+                projectPath: project?.path ?? ""
+            )
+        }
     }
 
     private var workspaceRunConfigurations: [ProjectRunConfiguration] {
@@ -2362,14 +2700,79 @@ struct ContentView: View {
 
     private var visibleRunConfigurations: [ProjectRunConfiguration] {
         runCoordinator.activeConfigurationsFirst(workspaceRunConfigurations).filter { configuration in
-            runStatusFilter.includes(
+            let project = configuration.associatedProject(in: projectsModel.records)
+            return runStatusFilter.includes(
                 configuration,
                 state: runCoordinator.session(for: configuration.id)?.state ?? .inactive,
                 searchText: runSearchText,
-                projectTitle: configuration.associatedProject(in: projectsModel.records)?.title ?? (configuration.projectID == nil ? "" : configuration.missingProjectTitle),
+                projectTitle: project?.title ?? (configuration.projectID == nil ? "" : configuration.missingProjectTitle),
+                projectPath: project?.path ?? configuration.deletedProjectPath ?? "",
+                ports: runListeningPorts(configuration),
                 hasFailure: runCoordinator.session(for: configuration.id)?.failureMessage != nil
             )
         }
+    }
+
+    private var visibleRunConfigurationIDs: Set<String> {
+        Set(visibleRunConfigurations.map(\.id))
+    }
+
+    private var selectedRunConfigurations: [ProjectRunConfiguration] {
+        visibleRunConfigurations.filter { selectedRunConfigurationIDs.contains($0.id) }
+    }
+
+    private func runConfigurationSelectionBinding(_ configurationID: String) -> Binding<Bool> {
+        Binding(
+            get: { selectedRunConfigurationIDs.contains(configurationID) },
+            set: { isSelected in
+                if isSelected {
+                    selectedRunConfigurationIDs.insert(configurationID)
+                } else {
+                    selectedRunConfigurationIDs.remove(configurationID)
+                }
+            }
+        )
+    }
+
+    private var activeDeletionBanner: some View {
+        let progress = runCoordinator.activeDeletionProgress
+        let failureMessage = runCoordinator.activeDeletionFailureMessage
+        let label: String = if let failureMessage {
+            failureMessage
+        } else if let progress, progress.total > 0 {
+            "正在安全停止相关运行 (\(progress.stopped)/\(progress.total))，完成后删除保存内容…"
+        } else {
+            "正在删除保存内容…"
+        }
+        return HStack(spacing: 12) {
+            if failureMessage != nil {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(failureMessage != nil ? .primary : .secondary)
+                .monospacedDigit()
+            if runCoordinator.canEscapeActiveDeletion {
+                Spacer(minLength: 8)
+                Button("取消删除") {
+                    runCoordinator.cancelActiveDeletion()
+                }
+                .controlSize(.small)
+                Button("强制删除记录（跳过残留进程）", role: .destructive) {
+                    runCoordinator.forceCompleteActiveDeletion()
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(AppTheme.innerCard.opacity(0.65))
+        .overlay(alignment: .bottom) { Divider().opacity(0.6) }
     }
 
     private var selectedRunConfiguration: ProjectRunConfiguration? {
@@ -2402,18 +2805,20 @@ struct ContentView: View {
             .padding(.horizontal, 14).padding(.top, 10)
             Divider().opacity(0.6)
             runListFilters.padding(14)
+            if isSelectingRunConfigurations {
+                runSelectionActionBar
+            }
+            if let notice = runCoordinator.batchActionNotice {
+                runBatchActionNoticeBanner(notice)
+            }
             if visibleRunConfigurations.isEmpty {
                 ContentUnavailableView {
                     Label(workspaceRunConfigurations.isEmpty ? "没有运行配置" : "没有匹配的运行配置", systemImage: "play.rectangle")
                 } description: {
                     Text(workspaceRunConfigurations.isEmpty ? runEmptyDescription : "试试其他关键词或筛选条件。")
                 } actions: {
-                    if !runSearchText.isEmpty || runStatusFilter != .all || runProjectFilterID != nil {
-                        Button("清除筛选") {
-                            runSearchText = ""
-                            runStatusFilter = .all
-                            runProjectFilterID = nil
-                        }
+                    if hasActiveRunFilters {
+                        Button("清除筛选", action: clearRunFilters)
                     } else {
                         Button("新建运行配置", action: beginCreatingRunConfiguration)
                             .disabled(projectsModel.mutationsArePaused)
@@ -2423,7 +2828,8 @@ struct ContentView: View {
             } else {
                 GeometryReader { geometry in
                     // Keep name, status and actions; add project, command, then ports as space permits.
-                    let detailColumnCount = [444.0, 554, 604].filter { geometry.size.width >= $0 }.count
+                    let availableWidth = geometry.size.width - (isSelectingRunConfigurations ? 28 : 0)
+                    let detailColumnCount = [444.0, 554, 604].filter { availableWidth >= $0 }.count
                     VStack(spacing: 0) {
                         runTableHeader(detailColumnCount: detailColumnCount)
                         ScrollView(.vertical) {
@@ -2444,7 +2850,11 @@ struct ContentView: View {
             HStack {
                 Text("共 \(visibleRunConfigurations.count) 个运行配置")
                 Spacer()
-                Text("\(visibleRunConfigurations.filter { runCoordinator.session(for: $0.id)?.state.isLive == true }.count) 个活动会话")
+                if isSelectingRunConfigurations {
+                    Text("已选择 \(selectedRunConfigurationIDs.count) 项")
+                } else {
+                    Text("\(visibleRunConfigurations.filter { runCoordinator.session(for: $0.id)?.state.isLive == true }.count) 个活动会话")
+                }
             }
             .font(.caption).foregroundStyle(.secondary)
             .padding(18)
@@ -2491,59 +2901,142 @@ struct ContentView: View {
     }
 
     private var runListFilters: some View {
-        HStack(spacing: 8) {
-            runSearchAndStatusFilters
-            Picker("筛选项目", selection: $runProjectFilterID) {
-                Text("全部项目").tag(Optional<String>.none)
-                ForEach(projectsModel.workspaceRecords) { Text($0.title).tag(Optional($0.id)) }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                runSearchField.frame(maxWidth: 260)
+                runStatusPicker
+                runProjectPicker
+                Spacer(minLength: 0)
+                runSelectionToggleButton
             }
-            .labelsHidden().frame(width: 96)
-            .accessibilityLabel("按项目筛选运行配置")
-            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 8) {
+                runSearchField
+                HStack(spacing: 8) {
+                    runStatusPicker
+                    runProjectPicker
+                    Spacer(minLength: 0)
+                    runSelectionToggleButton
+                }
+            }
         }
         .font(.system(size: 12))
         .controlSize(.regular)
         .lineLimit(1)
-        .background {
-            Button("搜索运行配置") { runSearchIsFocused = true }
-                .keyboardShortcut("f", modifiers: .command).hidden()
-        }
     }
 
-    private var runSearchAndStatusFilters: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索…", text: $runSearchText)
-                    .textFieldStyle(.plain)
-                    .focused($runSearchIsFocused)
-                    .accessibilityLabel("搜索运行配置")
-                if !runSearchText.isEmpty {
-                    Button { runSearchText = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .accessibilityLabel("清除搜索")
-                }
+    private var runSearchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("搜索…", text: $runSearchText)
+                .textFieldStyle(.plain)
+                .focused($runSearchIsFocused)
+                .accessibilityLabel("搜索运行配置")
+            if !runSearchText.isEmpty {
+                Button { runSearchText = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel("清除搜索")
             }
-            .padding(.horizontal, 8).frame(minWidth: 60, maxWidth: 240).frame(height: 30)
-            .background(AppTheme.innerCard.opacity(0.45), in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(0.08)))
-            .help("搜索配置名称、命令、项目")
-            Picker("状态", selection: $runStatusFilter) {
-                ForEach(RunListStatusFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .labelsHidden().frame(width: 96)
-            .accessibilityLabel("按状态筛选运行配置")
         }
+        .padding(.horizontal, 8)
+        .frame(minWidth: 140, maxWidth: .infinity)
+        .frame(height: 30)
+        .background(AppTheme.innerCard.opacity(0.45), in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(0.08)))
+        .help("搜索配置名称、命令、项目、目录、网页、端口（支持空格多词）")
+    }
+
+    private var runStatusPicker: some View {
+        Picker("状态", selection: $runStatusFilter) {
+            ForEach(RunListStatusFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .labelsHidden().frame(width: 96)
+        .accessibilityLabel("按状态筛选运行配置")
+    }
+
+    private var runProjectPicker: some View {
+        Picker("筛选项目", selection: $runProjectFilterID) {
+            Text("全部项目").tag(Optional<String>.none)
+            ForEach(projectsModel.workspaceRecords) { Text($0.title).tag(Optional($0.id)) }
+        }
+        .labelsHidden().frame(width: 96)
+        .accessibilityLabel("按项目筛选运行配置")
+    }
+
+    private var runSelectionToggleButton: some View {
+        Button(isSelectingRunConfigurations ? "取消多选" : "多选") {
+            selectedRunConfigurationIDs.removeAll()
+            isSelectingRunConfigurations.toggle()
+        }
+        .fixedSize()
+        .disabled(visibleRunConfigurations.isEmpty && !isSelectingRunConfigurations)
+    }
+
+    private func runBatchActionNoticeBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(AppTheme.accent)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 0)
+            Button {
+                runCoordinator.clearBatchActionNotice()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭批量操作提示")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(AppTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.accent.opacity(0.20)))
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
+    }
+
+    private var runSelectionActionBar: some View {
+        let targets = selectedRunConfigurations
+        let hasDisabledTarget = targets.contains { !$0.isEnabled }
+        let hasEnabledTarget = targets.contains { $0.isEnabled }
+        return HStack(spacing: 8) {
+            Button("全选") {
+                selectedRunConfigurationIDs = visibleRunConfigurationIDs
+            }
+            .disabled(selectedRunConfigurationIDs == visibleRunConfigurationIDs || visibleRunConfigurationIDs.isEmpty)
+            Text("已选择 \(selectedRunConfigurationIDs.count) 项")
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button("启用所选") {
+                _ = runCoordinator.setRunConfigurationsEnabled(targets, isEnabled: true)
+            }
+            .disabled(!hasDisabledTarget || projectsModel.mutationsArePaused || runCoordinator.activeDeletion != nil)
+            Button("禁用所选") {
+                _ = runCoordinator.setRunConfigurationsEnabled(targets, isEnabled: false)
+            }
+            .disabled(!hasEnabledTarget || projectsModel.mutationsArePaused || runCoordinator.activeDeletion != nil)
+            .help("批量禁用所选运行配置（活动会话将自动跳过）")
+            Button("删除所选 (\(selectedRunConfigurationIDs.count))…", role: .destructive) {
+                runCoordinator.requestDeletion(configurationIDs: selectedRunConfigurationIDs)
+            }
+            .disabled(selectedRunConfigurationIDs.isEmpty || projectsModel.mutationsArePaused || runCoordinator.activeDeletion != nil)
+        }
+        .font(.caption)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 12)
     }
 
     private var runBatchActions: some View {
+        let startCount = runCoordinator.batchStartCandidates(in: visibleRunConfigurations).count
         let closesTerminals = runCoordinator.canCloseBatch(in: visibleRunConfigurations)
         return HStack(spacing: 8) {
             Button(action: requestRunAll) {
-                Label("全部启动", systemImage: "play.fill")
+                Label(startCount > 1 ? "全部启动 (\(startCount))" : "全部启动", systemImage: "play.fill")
             }
             .tint(AppTheme.accent)
-            .disabled(!runCoordinator.canStartBatch(in: visibleRunConfigurations))
+            .disabled(startCount == 0)
             .help("启动当前筛选结果中的运行配置")
             Button(role: .destructive, action: requestStopAll) {
                 Label(closesTerminals ? "全部关闭" : "全部暂停", systemImage: closesTerminals ? "xmark" : "pause.fill")
@@ -2557,6 +3050,7 @@ struct ContentView: View {
 
     private func runTableHeader(detailColumnCount: Int) -> some View {
         HStack(spacing: 10) {
+            if isSelectingRunConfigurations { Color.clear.frame(width: 18) }
             Text("名称").frame(minWidth: detailColumnCount > 0 ? 128 : 0, maxWidth: .infinity, alignment: .leading)
             Text("状态").frame(width: 76, alignment: .leading)
             if detailColumnCount >= 1 {
@@ -2580,15 +3074,48 @@ struct ContentView: View {
         let project = configuration.associatedProject(in: projectsModel.records)
         let state = runCoordinator.session(for: configuration.id)?.state ?? .inactive
         let isSelected = isRunDetailVisible && selectedRunConfiguration?.id == configuration.id
+        let projectTitle = project?.title ?? (configuration.projectID == nil ? "" : configuration.missingProjectTitle)
+        let matchHint = RunSearchMatcher.hiddenMatchHint(
+            for: configuration,
+            searchText: runSearchText,
+            projectTitle: projectTitle,
+            projectPath: project?.path ?? configuration.deletedProjectPath ?? "",
+            ports: runListeningPorts(configuration),
+            detailColumnCount: detailColumnCount
+        )
         return HStack(spacing: 10) {
+            if isSelectingRunConfigurations {
+                Toggle("", isOn: runConfigurationSelectionBinding(configuration.id))
+                    .labelsHidden().toggleStyle(.checkbox).frame(width: 18)
+                    .accessibilityLabel("选择 \(configuration.name)")
+            }
             Button {
-                selectedRunConfigurationID = configuration.id
-                isRunDetailVisible = true
+                if isSelectingRunConfigurations {
+                    if selectedRunConfigurationIDs.contains(configuration.id) {
+                        selectedRunConfigurationIDs.remove(configuration.id)
+                    } else {
+                        selectedRunConfigurationIDs.insert(configuration.id)
+                    }
+                } else {
+                    runSearchIsFocused = false
+                    selectedRunConfigurationID = configuration.id
+                    isRunDetailVisible = true
+                }
             } label: {
                 HStack(spacing: 10) {
                     HStack(spacing: 9) {
                         runConfigurationLogo(configuration, size: 28)
-                        Text(configuration.name).fontWeight(.medium).lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(configuration.name).fontWeight(.medium).lineLimit(1)
+                            if let matchHint {
+                                Text("\(matchHint.label)：\(matchHint.snippet)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .help("\(matchHint.label)：\(matchHint.fullValue)")
+                            }
+                        }
                     }
                     .frame(minWidth: detailColumnCount > 0 ? 128 : 0, maxWidth: .infinity, alignment: .leading)
                     projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
@@ -2674,10 +3201,18 @@ struct ContentView: View {
         }
     }
 
+    private func runListeningPorts(_ configuration: ProjectRunConfiguration) -> [Int] {
+        guard let session = runCoordinator.session(for: configuration.id),
+              session.state == .running || session.state == .ready,
+              let ids = session.ownedProcessIDs,
+              let snapshot = model.snapshot else { return [] }
+        return Set(snapshot.localServices.filter { ids.contains($0.pid) }.flatMap(\.bindings).map { Int($0.port) }).sorted()
+    }
+
     private func runPortsText(_ configuration: ProjectRunConfiguration) -> String {
         guard let session = runCoordinator.session(for: configuration.id), session.state == .running || session.state == .ready else { return "—" }
-        guard let ids = session.ownedProcessIDs, let snapshot = model.snapshot else { return "未知" }
-        let ports = Set(snapshot.localServices.filter { ids.contains($0.pid) }.flatMap(\.bindings).map(\.port)).sorted()
+        guard session.ownedProcessIDs != nil, model.snapshot != nil else { return "未知" }
+        let ports = runListeningPorts(configuration)
         return ports.isEmpty ? "无监听" : ports.map(String.init).joined(separator: ", ")
     }
 
@@ -2941,6 +3476,7 @@ struct ContentView: View {
     private func runConfigurationMenu(_ configuration: ProjectRunConfiguration) -> some View {
         let state = runCoordinator.session(for: configuration.id)?.state ?? .inactive
         Button("打开终端") {
+            runSearchIsFocused = false
             selectedRunConfigurationID = configuration.id
             isRunDetailVisible = true
             runDetailTab = "终端"
@@ -3028,7 +3564,7 @@ struct ContentView: View {
             .padding(.horizontal, 16).frame(height: 42)
             .background(Color(white: 0.18))
             if let session, hasOutput, expandedTerminalConfiguration?.id != configuration.id {
-                ProjectTerminalView(terminalView: session.terminalView)
+                ProjectTerminalView(terminalView: session.terminalView, autoFocus: !runSearchIsFocused)
                     .id(configuration.id)
                     .frame(minHeight: 180, maxHeight: .infinity)
                     .accessibilityLabel("运行配置 \(configuration.name) 的终端")
@@ -3042,7 +3578,10 @@ struct ContentView: View {
                         .font(.callout).foregroundStyle(.white.opacity(0.5))
                         .multilineTextAlignment(.center)
                     if !hasOutput {
-                        Button("打开终端") { runCoordinator.openTerminal(configuration) }
+                        Button("打开终端") {
+                            runSearchIsFocused = false
+                            runCoordinator.openTerminal(configuration)
+                        }
                             .disabled(!configuration.isEnabled || (configuration.projectID != nil && configuration.associatedProject(in: projectsModel.records) == nil))
                     }
                 }
@@ -4003,9 +4542,9 @@ struct ContentView: View {
     }
 
     private var matchingIgnoredProjects: [IgnoredProject] {
-        let query = projectSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return projectStatusFilter == nil ? projectsModel.ignoredProjects.filter {
-            query.isEmpty || $0.path.localizedCaseInsensitiveContains(query)
+        let tokens = RunSearchMatcher.tokens(from: projectSearchText)
+        return projectStatusFilter == nil ? projectsModel.ignoredProjects.filter { project in
+            tokens.allSatisfy { project.path.localizedCaseInsensitiveContains($0) }
         } : []
     }
 

@@ -1522,6 +1522,185 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertEqual(stillMaskedJSON.status, 0, stillMaskedJSON.stderr)
         XCTAssertFalse(stillMaskedJSON.stdout.contains(secretPassword))
     }
+
+    // MARK: - Anti-Spam Guardrails & Scope Boundary Contracts (DEC-019 ~ DEC-021)
+
+    @MainActor
+    func testConfigCreationRejectsRandomEphemeralSuffixesAndAllowsValidSemanticNames() async throws {
+        // 纯规则单元测试：覆盖截图样本、空格分隔后缀与边界词
+        XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("biot-realm-health-0e17fa2274"))
+        XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("biot-platform-probe-43406fff0e"))
+        XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("probe-a1b2c3"))
+        XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("probe fe253f2038"))
+        XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("job-550e8400-e29b-41d4-a716-446655440000"))
+        XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("check-1733708000"))
+        XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("check_1733708000123"))
+        XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("check 1733708000"))
+
+        XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("Web Dev"))
+        XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("api-v2"))
+        XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("service-3000"))
+        XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("auth-facade"))
+        XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("auth facade"))
+        XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("release-20260401"))
+
+        let dir = try makeShortTempDir(prefix: "devenv-guard")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (projectsModel, coordinator, _) = makeModels(in: dir)
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] }
+        )
+
+        let rejected = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "biot-realm-health-0e17fa2274",
+            command: "/opt/homebrew/bin/docker run --rm --pull=never -i --name biot-realm-health-0e17fa2274 busybox"
+        ))
+        XCTAssertFalse(rejected.ok)
+        XCTAssertEqual(rejected.error?.code, "ephemeral_configuration_rejected")
+        XCTAssertTrue(rejected.error?.message.contains("前台终端") == true)
+        XCTAssertTrue(projectsModel.document.runConfigurations.isEmpty)
+
+        // 合法语义名称放行
+        let allowed = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "biot-api-dev",
+            command: "npm run dev -- --port 3000"
+        ))
+        XCTAssertTrue(allowed.ok)
+        XCTAssertEqual(allowed.data?.configurationMutation?.created, true)
+        XCTAssertNil(allowed.data?.configurationMutation?.warnings)
+    }
+
+    @MainActor
+    func testConfigCreationEnforcesPerWorkspaceLimitWhileAllowingReuseAndManualUI() async throws {
+        let dir = try makeShortTempDir(prefix: "devenv-limit")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (projectsModel, coordinator, _) = makeModels(in: dir)
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] }
+        )
+        let limit = DevEnvConfigCreationGuard.maxConfigurationsPerWorkspaceViaCLI
+
+        for index in 1 ... limit {
+            let response = await handler.handle(LocalControlRequest(
+                action: LocalControlAction.configCreate.rawValue,
+                name: "Service \(index)",
+                command: "npm run dev -- --port \(3000 + index)"
+            ))
+            XCTAssertTrue(response.ok, "第 \(index) 个配置应允许创建")
+            XCTAssertEqual(response.data?.configurationMutation?.created, true)
+        }
+
+        // 达到 30 个上限后，新建被拒绝
+        let overLimit = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Service \(limit + 1)",
+            command: "npm run dev -- --port \(3000 + limit + 1)"
+        ))
+        XCTAssertFalse(overLimit.ok)
+        XCTAssertEqual(overLimit.error?.code, "config_limit_exceeded")
+        XCTAssertEqual(projectsModel.document.runConfigurations.count, limit)
+
+        // 命中已有配置复用时豁免上限
+        let reused = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Service 1",
+            command: "npm run dev -- --port 3001"
+        ))
+        XCTAssertTrue(reused.ok)
+        XCTAssertEqual(reused.data?.configurationMutation?.created, false)
+
+        // GUI 手动创建不受 CLI 上限限制
+        let manual = projectsModel.createRunConfiguration(
+            name: "Manual Service",
+            command: "npm run dev",
+            workingDirectory: ""
+        )
+        XCTAssertNotNil(manual)
+        XCTAssertEqual(projectsModel.document.runConfigurations.count, limit + 1)
+    }
+
+    @MainActor
+    func testConfigCreationAttachesNonBlockingWarningsForEphemeralCommands() async throws {
+        let dir = try makeShortTempDir(prefix: "devenv-warn")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (projectsModel, coordinator, _) = makeModels(in: dir)
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] }
+        )
+
+        let dockerRM = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Biot Local Container",
+            command: "/opt/homebrew/bin/docker run --rm -p 8080:8080 my-dev-image"
+        ))
+        XCTAssertTrue(dockerRM.ok, "docker run --rm 不应硬拦截，避免误伤合法本地开发容器")
+        XCTAssertEqual(dockerRM.data?.configurationMutation?.created, true)
+        XCTAssertEqual(dockerRM.data?.configurationMutation?.warnings?.isEmpty, false)
+
+        // REV-003: 绝对路径一次性命令与仅 command 含 health-probe 同样应触发非阻断提醒
+        let absoluteCurl = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Local Endpoint Check",
+            command: "/usr/bin/curl -sf http://127.0.0.1:8080/ping"
+        ))
+        XCTAssertTrue(absoluteCurl.ok)
+        XCTAssertEqual(absoluteCurl.data?.configurationMutation?.warnings?.isEmpty, false)
+
+        let absolutePytest = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Suite Runner",
+            command: "/opt/homebrew/bin/pytest tests/smoke_test.py"
+        ))
+        XCTAssertTrue(absolutePytest.ok)
+        XCTAssertEqual(absolutePytest.data?.configurationMutation?.warnings?.isEmpty, false)
+
+        let commandOnlyProbe = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Biot Worker",
+            command: "python3 scripts/health-probe.py --once"
+        ))
+        XCTAssertTrue(commandOnlyProbe.ok)
+        XCTAssertEqual(commandOnlyProbe.data?.configurationMutation?.warnings?.isEmpty, false)
+
+        // 常规长驻开发服务不带 warnings，且 JSON 中应省略该字段保持向后兼容
+        let normal = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Web Dev",
+            command: "pnpm run dev -- --port 5173"
+        ))
+        XCTAssertTrue(normal.ok)
+        XCTAssertNil(normal.data?.configurationMutation?.warnings)
+        let encoded = try LocalControlSocketIO.makeEncoder().encode(normal)
+        let jsonText = String(decoding: encoded, as: UTF8.self)
+        XCTAssertFalse(jsonText.contains("\"warnings\""))
+
+        // ADR-0018 护栏：仍拒绝任何删除类破坏性 action
+        let deleteAttempt = await handler.handle(LocalControlRequest(action: "config.delete"))
+        XCTAssertFalse(deleteAttempt.ok)
+        XCTAssertEqual(deleteAttempt.error?.code, "unsupported_action")
+    }
+
+    func testBundledSkillExplicitlyDocumentsLongRunningScopeAndAntiSpamGuardrails() throws {
+        let skillURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("DevEnv/Resources/skills/devenv/SKILL.md")
+        let content = try String(contentsOf: skillURL, encoding: .utf8)
+        XCTAssertTrue(content.contains("Do NOT use DevEnv for one-shot commands"))
+        XCTAssertTrue(content.contains("长期常驻"))
+        XCTAssertTrue(content.contains("docker run --rm"))
+        XCTAssertTrue(content.contains("ephemeral_configuration_rejected"))
+        XCTAssertTrue(content.contains("config_limit_exceeded"))
+        XCTAssertTrue(content.contains("devenv config update"))
+    }
 }
 
 // MARK: - Test Doubles

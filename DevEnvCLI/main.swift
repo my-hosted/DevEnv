@@ -287,6 +287,9 @@ private struct CLI {
             } else if let mutation = response.data?.configurationMutation {
                 let verb = mutation.created ? "已创建" : "已复用"
                 print("\(verb)运行配置：\(mutation.configuration.name) (\(mutation.configuration.id))\(formattedWebURLSuffix(mutation.configuration.webURL))")
+                for warning in mutation.warnings ?? [] {
+                    print("⚠ \(warning)")
+                }
             }
 
         case "update":
@@ -709,7 +712,8 @@ private struct CLI {
 
     private func printUsage() {
         print("""
-        DevEnv CLI — 通过 DevEnv 统一管理本地开发服务
+        DevEnv CLI — 统一管理长期常驻的本地开发服务（dev server / API / worker）
+        注意：DevEnv 不用于运行一次性配置；一次性测试、探测、诊断、构建或短命令请直接在前台终端运行，不要创建 DevEnv 运行配置。
 
         用法：
           devenv ping [--json]
