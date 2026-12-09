@@ -777,6 +777,8 @@ struct ContentView: View {
     @State private var selectedServiceTab = ServiceTab.local
     @State private var isSelectingProjects = false
     @State private var selectedProjectIDs: Set<String> = []
+    @State private var isSelectingRunConfigurations = false
+    @State private var selectedRunConfigurationIDs: Set<String> = []
     @State private var pendingProjectRemovalIDs: Set<String> = []
     @State private var isConfirmingProjectStoreReset = false
     @State private var selectedProjectID: String?
@@ -870,6 +872,8 @@ struct ContentView: View {
         .onChange(of: projectsModel.currentWorkspace.id) { _, _ in
             selectedProjectIDs.removeAll()
             isSelectingProjects = false
+            selectedRunConfigurationIDs.removeAll()
+            isSelectingRunConfigurations = false
             if !projectsModel.workspaceRecords.contains(where: { $0.id == selectedProjectID }) {
                 selectedProjectID = nil
             }
@@ -1085,6 +1089,16 @@ struct ContentView: View {
         } message: {
             Text(runCoordinator.deletionError ?? "")
         }
+        .alert(
+            "确认批量启动？",
+            isPresented: isConfirmingBatchStart,
+            presenting: runCoordinator.pendingBatchStartSummary
+        ) { _ in
+            Button("取消", role: .cancel) { runCoordinator.cancelBatchStart() }
+            Button("全部启动") { runCoordinator.confirmBatchStart() }
+        } message: { summary in
+            Text(summary.message)
+        }
     }
 
     private var autoRefreshSchedule: AutoRefreshSchedule {
@@ -1122,6 +1136,13 @@ struct ContentView: View {
         Binding(
             get: { runCoordinator.pendingDeletion != nil },
             set: { if !$0 { runCoordinator.cancelDeletion() } }
+        )
+    }
+
+    private var isConfirmingBatchStart: Binding<Bool> {
+        Binding(
+            get: { runCoordinator.pendingBatchStart != nil },
+            set: { if !$0 { runCoordinator.cancelBatchStart() } }
         )
     }
 
@@ -1306,7 +1327,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 workspaceNavigation
                 if runCoordinator.activeDeletion != nil {
-                    ProgressView("正在安全停止相关运行，完成后删除保存内容…").padding()
+                    activeDeletionBanner
                 }
                 if projectsModel.document.workspaces.isEmpty {
                     ContentUnavailableView("暂无工作区", systemImage: "folder", description: Text("点击“新建工作区”开始添加项目或运行配置。"))
@@ -1816,6 +1837,12 @@ struct ContentView: View {
         .onChange(of: runStatusFilter) { _, _ in
             if !visibleRunConfigurations.contains(where: { $0.id == selectedRunConfigurationID }) {
                 selectedRunConfigurationID = visibleRunConfigurations.first?.id
+            }
+        }
+        .onChange(of: visibleRunConfigurationIDs) { _, ids in
+            selectedRunConfigurationIDs.formIntersection(ids)
+            if ids.isEmpty {
+                isSelectingRunConfigurations = false
             }
         }
         .onChange(of: runSearchText) { _, _ in
@@ -2372,6 +2399,60 @@ struct ContentView: View {
         }
     }
 
+    private var visibleRunConfigurationIDs: Set<String> {
+        Set(visibleRunConfigurations.map(\.id))
+    }
+
+    private var selectedRunConfigurations: [ProjectRunConfiguration] {
+        visibleRunConfigurations.filter { selectedRunConfigurationIDs.contains($0.id) }
+    }
+
+    private func runConfigurationSelectionBinding(_ configurationID: String) -> Binding<Bool> {
+        Binding(
+            get: { selectedRunConfigurationIDs.contains(configurationID) },
+            set: { isSelected in
+                if isSelected {
+                    selectedRunConfigurationIDs.insert(configurationID)
+                } else {
+                    selectedRunConfigurationIDs.remove(configurationID)
+                }
+            }
+        )
+    }
+
+    private var activeDeletionBanner: some View {
+        let progress = runCoordinator.activeDeletionProgress
+        let label: String = if let progress, progress.total > 0 {
+            "正在安全停止相关运行 (\(progress.stopped)/\(progress.total))，完成后删除保存内容…"
+        } else {
+            "正在删除保存内容…"
+        }
+        return HStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.small)
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            if runCoordinator.canEscapeActiveDeletion {
+                Spacer(minLength: 8)
+                Button("取消删除") {
+                    runCoordinator.cancelActiveDeletion()
+                }
+                .controlSize(.small)
+                Button("强制删除记录（跳过残留进程）", role: .destructive) {
+                    runCoordinator.forceCompleteActiveDeletion()
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(AppTheme.innerCard.opacity(0.65))
+        .overlay(alignment: .bottom) { Divider().opacity(0.6) }
+    }
+
     private var selectedRunConfiguration: ProjectRunConfiguration? {
         guard let selectedRunConfigurationID else { return visibleRunConfigurations.first }
         return visibleRunConfigurations.first { $0.id == selectedRunConfigurationID }
@@ -2402,6 +2483,9 @@ struct ContentView: View {
             .padding(.horizontal, 14).padding(.top, 10)
             Divider().opacity(0.6)
             runListFilters.padding(14)
+            if isSelectingRunConfigurations {
+                runSelectionActionBar
+            }
             if visibleRunConfigurations.isEmpty {
                 ContentUnavailableView {
                     Label(workspaceRunConfigurations.isEmpty ? "没有运行配置" : "没有匹配的运行配置", systemImage: "play.rectangle")
@@ -2423,7 +2507,8 @@ struct ContentView: View {
             } else {
                 GeometryReader { geometry in
                     // Keep name, status and actions; add project, command, then ports as space permits.
-                    let detailColumnCount = [444.0, 554, 604].filter { geometry.size.width >= $0 }.count
+                    let availableWidth = geometry.size.width - (isSelectingRunConfigurations ? 28 : 0)
+                    let detailColumnCount = [444.0, 554, 604].filter { availableWidth >= $0 }.count
                     VStack(spacing: 0) {
                         runTableHeader(detailColumnCount: detailColumnCount)
                         ScrollView(.vertical) {
@@ -2444,7 +2529,11 @@ struct ContentView: View {
             HStack {
                 Text("共 \(visibleRunConfigurations.count) 个运行配置")
                 Spacer()
-                Text("\(visibleRunConfigurations.filter { runCoordinator.session(for: $0.id)?.state.isLive == true }.count) 个活动会话")
+                if isSelectingRunConfigurations {
+                    Text("已选择 \(selectedRunConfigurationIDs.count) 项")
+                } else {
+                    Text("\(visibleRunConfigurations.filter { runCoordinator.session(for: $0.id)?.state.isLive == true }.count) 个活动会话")
+                }
             }
             .font(.caption).foregroundStyle(.secondary)
             .padding(18)
@@ -2500,6 +2589,11 @@ struct ContentView: View {
             .labelsHidden().frame(width: 96)
             .accessibilityLabel("按项目筛选运行配置")
             Spacer(minLength: 0)
+            Button(isSelectingRunConfigurations ? "取消多选" : "多选") {
+                selectedRunConfigurationIDs.removeAll()
+                isSelectingRunConfigurations.toggle()
+            }
+            .disabled(visibleRunConfigurations.isEmpty && !isSelectingRunConfigurations)
         }
         .font(.system(size: 12))
         .controlSize(.regular)
@@ -2536,14 +2630,46 @@ struct ContentView: View {
         }
     }
 
+    private var runSelectionActionBar: some View {
+        let targets = selectedRunConfigurations
+        let hasDisabledTarget = targets.contains { !$0.isEnabled }
+        let hasEnabledTarget = targets.contains { $0.isEnabled }
+        return HStack(spacing: 8) {
+            Button("全选") {
+                selectedRunConfigurationIDs = visibleRunConfigurationIDs
+            }
+            .disabled(selectedRunConfigurationIDs == visibleRunConfigurationIDs || visibleRunConfigurationIDs.isEmpty)
+            Text("已选择 \(selectedRunConfigurationIDs.count) 项")
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button("启用所选") {
+                _ = runCoordinator.setRunConfigurationsEnabled(targets, isEnabled: true)
+            }
+            .disabled(!hasDisabledTarget || projectsModel.mutationsArePaused || runCoordinator.activeDeletion != nil)
+            Button("禁用所选") {
+                _ = runCoordinator.setRunConfigurationsEnabled(targets, isEnabled: false)
+            }
+            .disabled(!hasEnabledTarget || projectsModel.mutationsArePaused || runCoordinator.activeDeletion != nil)
+            .help("批量禁用所选运行配置（活动会话将自动跳过）")
+            Button("删除所选 (\(selectedRunConfigurationIDs.count))…", role: .destructive) {
+                runCoordinator.requestDeletion(configurationIDs: selectedRunConfigurationIDs)
+            }
+            .disabled(selectedRunConfigurationIDs.isEmpty || projectsModel.mutationsArePaused || runCoordinator.activeDeletion != nil)
+        }
+        .font(.caption)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 12)
+    }
+
     private var runBatchActions: some View {
+        let startCount = runCoordinator.batchStartCandidates(in: visibleRunConfigurations).count
         let closesTerminals = runCoordinator.canCloseBatch(in: visibleRunConfigurations)
         return HStack(spacing: 8) {
             Button(action: requestRunAll) {
-                Label("全部启动", systemImage: "play.fill")
+                Label(startCount > 1 ? "全部启动 (\(startCount))" : "全部启动", systemImage: "play.fill")
             }
             .tint(AppTheme.accent)
-            .disabled(!runCoordinator.canStartBatch(in: visibleRunConfigurations))
+            .disabled(startCount == 0)
             .help("启动当前筛选结果中的运行配置")
             Button(role: .destructive, action: requestStopAll) {
                 Label(closesTerminals ? "全部关闭" : "全部暂停", systemImage: closesTerminals ? "xmark" : "pause.fill")
@@ -2557,6 +2683,7 @@ struct ContentView: View {
 
     private func runTableHeader(detailColumnCount: Int) -> some View {
         HStack(spacing: 10) {
+            if isSelectingRunConfigurations { Color.clear.frame(width: 18) }
             Text("名称").frame(minWidth: detailColumnCount > 0 ? 128 : 0, maxWidth: .infinity, alignment: .leading)
             Text("状态").frame(width: 76, alignment: .leading)
             if detailColumnCount >= 1 {
@@ -2581,9 +2708,22 @@ struct ContentView: View {
         let state = runCoordinator.session(for: configuration.id)?.state ?? .inactive
         let isSelected = isRunDetailVisible && selectedRunConfiguration?.id == configuration.id
         return HStack(spacing: 10) {
+            if isSelectingRunConfigurations {
+                Toggle("", isOn: runConfigurationSelectionBinding(configuration.id))
+                    .labelsHidden().toggleStyle(.checkbox).frame(width: 18)
+                    .accessibilityLabel("选择 \(configuration.name)")
+            }
             Button {
-                selectedRunConfigurationID = configuration.id
-                isRunDetailVisible = true
+                if isSelectingRunConfigurations {
+                    if selectedRunConfigurationIDs.contains(configuration.id) {
+                        selectedRunConfigurationIDs.remove(configuration.id)
+                    } else {
+                        selectedRunConfigurationIDs.insert(configuration.id)
+                    }
+                } else {
+                    selectedRunConfigurationID = configuration.id
+                    isRunDetailVisible = true
+                }
             } label: {
                 HStack(spacing: 10) {
                     HStack(spacing: 9) {

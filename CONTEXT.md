@@ -38,9 +38,9 @@ DevEnv 中属于一个 Workspace、指向一个 Project Root 的独立项目身�
 _Avoid_: Project Snapshot, Project Files, Directory Identity
 
 **Run Configuration**:
-DevEnv 保存、属于一个 Workspace 且可选关联该工作区内一个 Project Record 的独立运行意图，包含稳定身份、名称、命令、工作目录选择、可选关联网页地址和可选来源身份；工作目录可以是绝对路径、项目相对路径或默认目录。它不以项目记录为存在前提，也不表示项目可运行。
+DevEnv 保存、属于一个 Workspace 且可选关联该工作区内一个 Project Record 的长期常驻开发服务运行意图（如 dev server、API、worker、watcher），包含稳定身份、清晰稳定的名称、命令、工作目录选择、可选关联网页地址和可选来源身份；工作目录可以是绝对路径、项目相对路径或默认目录。它不用于运行一次性测试、探测、诊断或短生命周期脚本，不以项目记录为存在前提，也不表示项目可运行。
 项目删除或项目与配置分开移动会使关联持续失效；后来进入同一 Workspace 也不自动恢复，需显式解除或重新关联。失效不终止当前执行，但阻止之后提交的新启动和重启；移动造成的失效也不取消移动前已提交的重启。
-_Avoid_: Project Requirement, Project Requirements Summary, Runnable Status
+_Avoid_: Project Requirement, Project Requirements Summary, Runnable Status, One-shot Command, Ephemeral Job
 
 **Project Environment Injection**:
 一个 Project Record 可选保存的 Shell 片段，在该项目关联的每个 Run Configuration 执行配置命令前，于该次执行解析出的工作目录内先运行，用于注入环境变量（例如 `source .env`）。它不改变配置命令本身，随启动冻结进对应的 Run Execution，且不适用于未关联该项目的运行配置。
@@ -67,8 +67,8 @@ _Avoid_: Auto Update, App Upgrade
 _Avoid_: Auto Install, Silent Update
 
 **Local Control Service**:
-DevEnv 仅向当前登录用户本地进程开放的受限控制接口，用于查询工作区、项目、运行状态、工作区关联账号摘要与显式定位工作区按需读取账号凭证、终端日志与端口占用，幂等创建或更新配置，并触发服务的启动、停止与重启；它不开放删除工作区、项目或运行配置等破坏性操作，不开放通过控制接口增删改关联账号，也不用于强杀非 DevEnv 托管的外部进程。
-_Avoid_: Remote API, Admin Daemon, Full Automation Server
+DevEnv 仅向当前登录用户本地进程开放的受限控制接口，面向长期常驻开发服务，用于查询工作区、项目、运行状态、工作区关联账号摘要与显式定位工作区按需读取账号凭证、终端日志与端口占用，幂等创建或更新常驻运行配置，并触发服务的启动、停止与重启；它不用于运行一次性测试/探测/诊断命令，新建配置时拒绝明显随机后缀名称并实施单工作区数量上限护栏，不开放删除工作区、项目或运行配置等破坏性操作，不开放通过控制接口增删改关联账号，也不用于强杀非 DevEnv 托管的外部进程。
+_Avoid_: Remote API, Admin Daemon, Full Automation Server, Ephemeral Task Runner
 
 **Managed Agent Skill**:
 随 DevEnv 打包并在启动时同步到本机通用 Agent Skill 目录的 `devenv` 技能包，附带版本与内容校验标记，并为本机已存在的受支持 Agent 工具建立软链；仅在未发生本地手动修改或非托管冲突时自动升级，卸载只清理 DevEnv 托管内容。

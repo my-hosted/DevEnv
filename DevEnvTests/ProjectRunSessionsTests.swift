@@ -1005,8 +1005,8 @@ final class ProjectRunSessionsTests: XCTestCase {
         XCTAssertNil(rows.first?.toolTip)
         XCTAssertEqual(delegate.statusMenu.minimumWidth, 320)
         XCTAssertTrue(delegate.statusMenu.items.allSatisfy { $0.view == nil })
-        let global = try XCTUnwrap(delegate.statusMenu.items.first { $0.submenu?.item(withTitle: "全部工作区启动") != nil })
-        XCTAssertEqual(global.submenu?.items.map(\.title), ["全部工作区启动", "全部工作区停止"])
+        let global = try XCTUnwrap(delegate.statusMenu.items.first { $0.submenu?.item(withTitle: "全部工作区启动 (13)…") != nil })
+        XCTAssertEqual(global.submenu?.items.map(\.title), ["全部工作区启动 (13)…", "全部工作区停止"])
         XCTAssertEqual(delegate.statusMenu.items.last?.keyEquivalent, "q")
 
         let choices = try XCTUnwrap(delegate.statusMenu.item(withTitle: workspace.name)?.submenu)
@@ -3170,13 +3170,13 @@ final class ProjectRunSessionsTests: XCTestCase {
         let firstEngine = try XCTUnwrap(factory.engines.first)
         firstEngine.clearsOwnedProcessesOnKill = false
         XCTAssertEqual(retainedSession.state, .stopping)
-        XCTAssertEqual(firstEngine.signals, [SIGINT])
+        XCTAssertEqual(firstEngine.signals, [SIGHUP])
         firstEngine.finish(exitCode: 130)
         XCTAssertEqual(retainedSession.state, .stopping)
         scheduler.runNext()
-        XCTAssertEqual(firstEngine.signals, [SIGINT, SIGTERM])
+        XCTAssertEqual(firstEngine.signals, [SIGHUP, SIGTERM])
         scheduler.runNext()
-        XCTAssertEqual(firstEngine.signals, [SIGINT, SIGTERM, SIGKILL, 0])
+        XCTAssertEqual(firstEngine.signals, [SIGHUP, SIGTERM, SIGKILL, 0])
         XCTAssertEqual(retainedSession.state, .stopping)
         firstEngine.ownedProcessIDs = []
         scheduler.runNext()
@@ -3188,7 +3188,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         secondEngine.signalSucceeds = false
         XCTAssertFalse(coordinator.terminateAllForApplicationExit())
         XCTAssertEqual(coordinator.session(for: second.id)?.state, .stopping)
-        XCTAssertEqual(firstEngine.signals, [SIGINT, SIGTERM, SIGKILL, 0, 0])
+        XCTAssertEqual(firstEngine.signals, [SIGHUP, SIGTERM, SIGKILL, 0, 0])
         XCTAssertFalse(coordinator.sessions.isEmpty)
         secondEngine.signalSucceeds = true
         XCTAssertTrue(coordinator.terminateAllForApplicationExit())
@@ -3985,6 +3985,269 @@ final class ProjectRunSessionsTests: XCTestCase {
         XCTAssertNil(fixture.coordinator.deletionError)
         XCTAssertTrue(fixture.projectsModel.document.workspaces.isEmpty)
         XCTAssertTrue(try fixture.store.load().workspaces.isEmpty)
+    }
+
+    func testZombieProcessStatusIsTreatedAsGone() {
+        let zombie = ProjectRunProcessIdentityToken.state(
+            fromBSDStatus: UInt32(SZOMB),
+            startSeconds: 100,
+            startMicroseconds: 200,
+            expectedStartSeconds: 100,
+            expectedStartMicroseconds: 200,
+            processGroup: 4242
+        )
+        XCTAssertEqual(String(describing: zombie), String(describing: ProjectRunProcessIdentityState.gone))
+
+        let running = ProjectRunProcessIdentityToken.state(
+            fromBSDStatus: UInt32(SRUN),
+            startSeconds: 100,
+            startMicroseconds: 200,
+            expectedStartSeconds: 100,
+            expectedStartMicroseconds: 200,
+            processGroup: 4242
+        )
+        if case let .current(group) = running {
+            XCTAssertEqual(group, 4242)
+        } else {
+            XCTFail("期望运行中进程返回 .current，实际返回 \(running)")
+        }
+    }
+
+    func testSharedProcessSnapshotMonitorServesMultipleSubscribersWithSinglePollAndStopsWhenEmpty() async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                value += 1
+                return value
+            }
+            var count: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return value
+            }
+        }
+        let pollCounter = Counter()
+        let monitor = ProjectRunProcessSnapshotMonitor(
+            interval: .milliseconds(30),
+            leeway: .milliseconds(5),
+            reader: {
+                _ = pollCounter.increment()
+                return []
+            }
+        )
+        var firstDeliveries = 0
+        var secondDeliveries = 0
+        let firstID = monitor.subscribe { _ in firstDeliveries += 1 }
+        let secondID = monitor.subscribe { _ in secondDeliveries += 1 }
+        XCTAssertEqual(monitor.subscriberCount, 2)
+        XCTAssertTrue(monitor.isTimerActive)
+
+        for _ in 0 ..< 40 where firstDeliveries == 0 || secondDeliveries == 0 {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertGreaterThan(firstDeliveries, 0)
+        XCTAssertGreaterThan(secondDeliveries, 0)
+        XCTAssertEqual(firstDeliveries, secondDeliveries, "两个订阅者应共享同一批次快照分发")
+        XCTAssertLessThanOrEqual(pollCounter.count, firstDeliveries + 1)
+
+        monitor.unsubscribe(firstID)
+        XCTAssertTrue(monitor.isTimerActive)
+        monitor.unsubscribe(secondID)
+        XCTAssertEqual(monitor.subscriberCount, 0)
+        XCTAssertFalse(monitor.isTimerActive, "全部退订后共享定时器应立即停止")
+    }
+
+    func testMultiSelectDeletionTracksProgressAndSupportsTimeoutCancelAndForceComplete() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let keep = ProjectRunConfiguration(id: "keep", name: "正常服务", command: "npm run dev", workingDirectory: directory.path)
+        let spamA = ProjectRunConfiguration(id: "spam-a", name: "残留 A", command: "sleep 30", workingDirectory: directory.path)
+        let spamB = ProjectRunConfiguration(id: "spam-b", name: "残留 B", command: "sleep 30", workingDirectory: directory.path)
+        let model = try storedRunModel(store: store, configurations: [keep, spamA, spamB])
+        let factory = FakeProjectRunEngineFactory()
+        let scheduler = FakeProjectRunScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: FakeProjectRunShellProvider(path: "/bin/zsh"),
+            scheduler: scheduler,
+            deletionEscapeDelay: .milliseconds(30)
+        )
+
+        XCTAssertEqual(coordinator.run(keep), .started)
+        XCTAssertEqual(coordinator.run(spamA), .started)
+        XCTAssertEqual(coordinator.run(spamB), .started)
+        // 模拟两项残留进程卡住不退出
+        factory.engines[1].clearsOwnedProcessesOnKill = false
+        factory.engines[2].clearsOwnedProcessesOnKill = false
+
+        coordinator.requestDeletion(configurationIDs: [spamA.id, spamB.id])
+        let intent = try XCTUnwrap(coordinator.pendingDeletion)
+        XCTAssertEqual(intent.configurationIDs, [spamA.id, spamB.id])
+        XCTAssertTrue(intent.message.contains("所选的 2 个运行配置"), intent.message)
+
+        coordinator.confirmDeletion()
+        XCTAssertEqual(coordinator.activeDeletionProgress?.stopped, 0)
+        XCTAssertEqual(coordinator.activeDeletionProgress?.total, 2)
+        XCTAssertFalse(coordinator.canEscapeActiveDeletion)
+        XCTAssertEqual(factory.engines[1].signals, [SIGHUP])
+        XCTAssertEqual(factory.engines[2].signals, [SIGHUP])
+
+        for _ in 0 ..< 40 where !coordinator.canEscapeActiveDeletion {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(coordinator.canEscapeActiveDeletion, "超过超时阈值后应露出逃生按钮")
+
+        // 先验证「取消删除」保留全部记录
+        coordinator.cancelActiveDeletion()
+        XCTAssertNil(coordinator.activeDeletion)
+        XCTAssertFalse(coordinator.canEscapeActiveDeletion)
+        XCTAssertEqual(Set(coordinator.runConfigurations().map(\.id)), [keep.id, spamA.id, spamB.id])
+
+        // 再次发起多选删除，验证 1/2 进度推进与「强制删除记录（跳过残留进程）」逃生口
+        coordinator.requestDeletion(configurationIDs: [spamA.id, spamB.id])
+        coordinator.confirmDeletion()
+        factory.engines[1].ownedProcessIDs = []
+        factory.engines[1].finish(exitCode: 0)
+        XCTAssertEqual(coordinator.activeDeletionProgress?.stopped, 1)
+        XCTAssertEqual(coordinator.activeDeletionProgress?.total, 2)
+
+        for _ in 0 ..< 40 where !coordinator.canEscapeActiveDeletion {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(coordinator.canEscapeActiveDeletion)
+
+        coordinator.forceCompleteActiveDeletion()
+        XCTAssertNil(coordinator.activeDeletion)
+        XCTAssertNil(coordinator.deletionError)
+        XCTAssertEqual(coordinator.runConfigurations().map(\.id), [keep.id])
+        XCTAssertEqual(coordinator.session(for: keep.id)?.state, .running)
+        XCTAssertNil(coordinator.session(for: spamA.id))
+        XCTAssertNil(coordinator.session(for: spamB.id))
+        XCTAssertTrue(factory.engines[2].signals.contains(SIGKILL))
+    }
+
+    func testBatchStartOverThresholdRequiresConfirmationAndLaunchesInChunks() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let configs = (1 ... 7).map { index in
+            ProjectRunConfiguration(
+                id: "cfg-\(index)",
+                name: "服务 \(index)",
+                command: "echo \(index)",
+                workingDirectory: directory.path
+            )
+        }
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = try storedRunModel(store: store, configurations: configs)
+        let factory = FakeProjectRunEngineFactory()
+        let scheduler = FakeProjectRunScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: FakeProjectRunShellProvider(path: "/bin/zsh"),
+            scheduler: scheduler,
+            batchStartChunkSize: 3,
+            batchStartChunkDelay: .milliseconds(25)
+        )
+
+        // <= 5 个直接启动，无需确认
+        coordinator.startBatch(in: Array(configs.prefix(2)))
+        XCTAssertNil(coordinator.pendingBatchStart)
+        XCTAssertEqual(factory.engines.count, 2)
+
+        // 重置为全新 7 个未运行配置
+        let freshConfigs = (1 ... 7).map { index in
+            ProjectRunConfiguration(
+                id: "fresh-\(index)",
+                name: "开发服务 \(index)",
+                command: "echo \(index)",
+                workingDirectory: directory.path
+            )
+        }
+        let store2 = ProjectRecordStore(fileURL: directory.appendingPathComponent("records2.json"))
+        let model2 = try storedRunModel(store: store2, configurations: freshConfigs)
+        let factory2 = FakeProjectRunEngineFactory()
+        let coordinator2 = ProjectRunCoordinator(
+            projectsModel: model2,
+            makeEngine: factory2.makeEngine,
+            shellProvider: FakeProjectRunShellProvider(path: "/bin/zsh"),
+            scheduler: FakeProjectRunScheduler(),
+            batchStartChunkSize: 3,
+            batchStartChunkDelay: .milliseconds(25)
+        )
+
+        // > 5 个挂起到 pendingBatchStart，不立即启动
+        coordinator2.startBatch(in: freshConfigs)
+        let summary = try XCTUnwrap(coordinator2.pendingBatchStartSummary)
+        XCTAssertEqual(summary.totalCount, 7)
+        XCTAssertEqual(summary.previewNames.count, 6)
+        XCTAssertEqual(summary.remainingCount, 1)
+        XCTAssertTrue(summary.message.contains("即将一次性启动 7 个运行配置"))
+        XCTAssertTrue(factory2.engines.isEmpty)
+
+        // 取消后保持未启动
+        coordinator2.cancelBatchStart()
+        XCTAssertNil(coordinator2.pendingBatchStart)
+        XCTAssertTrue(factory2.engines.isEmpty)
+
+        // 状态栏菜单项在超过阈值时显示数量提示并走同一确认门禁
+        let delegate = DevEnvAppDelegate(projectsModel: model2, runCoordinator: coordinator2, statusBarRunPageHandoff: {})
+        delegate.rebuildStatusMenu()
+        let menuStart = try XCTUnwrap(delegate.statusMenu.item(withTitle: "启动未运行配置 (7)…"))
+        let globalStart = try XCTUnwrap(delegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区启动 (7)…"))
+        XCTAssertTrue(menuStart.isEnabled)
+        XCTAssertTrue(globalStart.isEnabled)
+        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(menuStart.action), to: menuStart.target, from: menuStart))
+        XCTAssertEqual(coordinator2.pendingBatchStart?.startRequests.count, 7)
+        XCTAssertTrue(factory2.engines.isEmpty)
+
+        // 确认后先同步启动首批 3 个，随后异步分批启动剩余 4 个
+        coordinator2.confirmBatchStart()
+        XCTAssertNil(coordinator2.pendingBatchStart)
+        XCTAssertEqual(factory2.engines.count, 3, "首批应仅同步拉起 chunkSize 个避免冻结主线程")
+
+        for _ in 0 ..< 40 where factory2.engines.count < 7 {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(factory2.engines.count, 7)
+        for cfg in freshConfigs {
+            XCTAssertEqual(coordinator2.session(for: cfg.id)?.state, .running)
+        }
+    }
+
+    func testBatchSetRunConfigurationsEnabledSkipsLiveSessions() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let fixture = try ProjectRunTestFixture(directory: directory, configurations: [], projectRoots: [])
+        let coordinator = fixture.coordinator
+        let live = try XCTUnwrap(coordinator.createRunConfiguration(name: "运行中", command: "npm run dev", workingDirectory: directory.path))
+        let idleA = try XCTUnwrap(coordinator.createRunConfiguration(name: "空闲 A", command: "npm run dev", workingDirectory: directory.path))
+        let idleB = try XCTUnwrap(coordinator.createRunConfiguration(name: "空闲 B", command: "npm run dev", workingDirectory: directory.path))
+        XCTAssertEqual(coordinator.run(live), .started)
+
+        let disableResult = try XCTUnwrap(coordinator.setRunConfigurationsEnabled([live, idleA, idleB], isEnabled: false))
+        XCTAssertEqual(disableResult.updated, 2)
+        XCTAssertEqual(disableResult.skippedLive, 1)
+        XCTAssertTrue(try XCTUnwrap(coordinator.runConfigurations().first(where: { $0.id == live.id })).isEnabled)
+        XCTAssertFalse(try XCTUnwrap(coordinator.runConfigurations().first(where: { $0.id == idleA.id })).isEnabled)
+        XCTAssertFalse(try XCTUnwrap(coordinator.runConfigurations().first(where: { $0.id == idleB.id })).isEnabled)
+        XCTAssertTrue(fixture.projectsModel.resultMessage?.contains("已跳过 1 个活动会话") == true)
+
+        let enableResult = try XCTUnwrap(coordinator.setRunConfigurationsEnabled([idleA, idleB], isEnabled: true))
+        XCTAssertEqual(enableResult.updated, 2)
+        XCTAssertEqual(enableResult.skippedLive, 0)
+        XCTAssertTrue(coordinator.runConfigurations().allSatisfy(\.isEnabled))
     }
 }
 

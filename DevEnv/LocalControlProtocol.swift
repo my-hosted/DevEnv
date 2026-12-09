@@ -256,6 +256,17 @@ struct LocalControlProjectMutationPayload: Codable, Equatable, Sendable {
 struct LocalControlConfigurationMutationPayload: Codable, Equatable, Sendable {
     let configuration: LocalControlConfigurationItem
     let created: Bool
+    let warnings: [String]?
+
+    init(
+        configuration: LocalControlConfigurationItem,
+        created: Bool,
+        warnings: [String]? = nil
+    ) {
+        self.configuration = configuration
+        self.created = created
+        self.warnings = warnings?.isEmpty == false ? warnings : nil
+    }
 }
 
 struct LocalControlRunActionPayload: Codable, Equatable, Sendable {
