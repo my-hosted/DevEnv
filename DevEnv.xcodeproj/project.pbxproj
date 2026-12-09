@@ -403,10 +403,12 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_COVERAGE_MAPPING = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_CODE_COVERAGE = NO;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;

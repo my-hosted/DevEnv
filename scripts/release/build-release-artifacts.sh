@@ -129,6 +129,8 @@ xcodebuild build \
     -onlyUsePackageVersionsFromResolvedFile \
     ARCHS="$EXPECTED_ARCHITECTURE" \
     ONLY_ACTIVE_ARCH=YES \
+    CLANG_COVERAGE_MAPPING=NO \
+    ENABLE_CODE_COVERAGE=NO \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO
 
