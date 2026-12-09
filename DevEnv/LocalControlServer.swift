@@ -304,14 +304,14 @@ enum DevEnvConfigCreationGuard {
             return true
         }
 
-        // 2. 10 位以上纯数字时间戳后缀（如 -1733708000 / -1733708000123）
-        let timestampPattern = #"[-_][0-9]{10,}$"#
+        // 2. 10 位以上纯数字时间戳后缀（如 -1733708000 / _1733708000123 / "check 1733708000"）
+        let timestampPattern = #"[-_\s][0-9]{10,}$"#
         if name.range(of: timestampPattern, options: .regularExpression) != nil {
             return true
         }
 
-        // 3. 末尾 6 位以上十六进制随机后缀（如 -fe253f2038 / -a1b2c3），要求同时含数字与 a-f 字母（或长度 >= 16），避免误伤 -facade/-3000/-20260401
-        let hexSuffixPattern = #"(?i)[-_]([0-9a-f]{6,})$"#
+        // 3. 末尾 6 位以上十六进制随机后缀（如 -fe253f2038 / "probe fe253f2038"），要求同时含数字与 a-f 字母（或长度 >= 16），避免误伤 -facade/-3000/-20260401
+        let hexSuffixPattern = #"(?i)[-_\s]([0-9a-f]{6,})$"#
         if let regex = try? NSRegularExpression(pattern: hexSuffixPattern) {
             let nsName = name as NSString
             if let match = regex.firstMatch(in: name, range: NSRange(location: 0, length: nsName.length)),
@@ -338,15 +338,14 @@ enum DevEnvConfigCreationGuard {
             options: .regularExpression
         ) != nil
         let hasOneShotCommand = command.range(
-            of: #"(?:^|[\s;&|])(?:curl|httpie|pytest|vitest\s+run|jest|go\s+test|cargo\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test)\b"#,
+            of: #"(?:^|[\s;&|])(?:/[^\s;&|]*/)?(?:curl|httpie|pytest|vitest\s+run|jest|go\s+test|cargo\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test)\b"#,
             options: .regularExpression
         ) != nil
-        let hasDiagnosticName = name.range(
-            of: #"(?:^|[-_\s])(?:probe|diagnostics?|healthcheck|health[-_]?check|health)(?:$|[-_\s])"#,
-            options: .regularExpression
-        ) != nil
+        let diagnosticPattern = #"(?:^|[-_\s/])(?:probe|diagnostics?|healthcheck|health[-_]?check|health)(?:$|[-_\s/.:=])"#
+        let hasDiagnosticIndicator = name.range(of: diagnosticPattern, options: .regularExpression) != nil
+            || command.range(of: diagnosticPattern, options: .regularExpression) != nil
 
-        if hasDockerRunRM || hasOneShotCommand || hasDiagnosticName {
+        if hasDockerRunRM || hasOneShotCommand || hasDiagnosticIndicator {
             return [ephemeralCommandWarning]
         }
         return []

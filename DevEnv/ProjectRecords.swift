@@ -1954,34 +1954,18 @@ final class ProjectsViewModel: ObservableObject {
     }
 
     @discardableResult
-    func setRunConfigurationsEnabled(ids: Set<String>, isEnabled: Bool, skippedLiveCount: Int = 0) -> Int? {
+    func setRunConfigurationsEnabled(ids: Set<String>, isEnabled: Bool) -> Int? {
         guard !mutationsArePaused else { return nil }
-        guard !ids.isEmpty else {
-            if skippedLiveCount > 0 {
-                resultMessage = "已跳过 \(skippedLiveCount) 个活动会话，未变更配置状态"
-            }
-            return 0
-        }
+        guard !ids.isEmpty else { return 0 }
         let targetIndices = document.runConfigurations.indices.filter {
             ids.contains(document.runConfigurations[$0].id) && document.runConfigurations[$0].isEnabled != isEnabled
         }
-        guard !targetIndices.isEmpty else {
-            if skippedLiveCount > 0 {
-                resultMessage = "已跳过 \(skippedLiveCount) 个活动会话，其余配置已是目标状态"
-            }
-            return 0
-        }
+        guard !targetIndices.isEmpty else { return 0 }
         guard applyDocumentChange({ document in
             for index in targetIndices {
                 document.runConfigurations[index].isEnabled = isEnabled
             }
         }) else { return nil }
-        let action = isEnabled ? "启用" : "禁用"
-        if skippedLiveCount > 0 {
-            resultMessage = "已\(action) \(targetIndices.count) 个运行配置（已跳过 \(skippedLiveCount) 个活动会话）"
-        } else {
-            resultMessage = "已\(action) \(targetIndices.count) 个运行配置"
-        }
         return targetIndices.count
     }
 

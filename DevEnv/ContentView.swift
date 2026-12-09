@@ -874,6 +874,7 @@ struct ContentView: View {
             isSelectingProjects = false
             selectedRunConfigurationIDs.removeAll()
             isSelectingRunConfigurations = false
+            runCoordinator.clearBatchActionNotice()
             if !projectsModel.workspaceRecords.contains(where: { $0.id == selectedProjectID }) {
                 selectedProjectID = nil
             }
@@ -2422,17 +2423,25 @@ struct ContentView: View {
 
     private var activeDeletionBanner: some View {
         let progress = runCoordinator.activeDeletionProgress
-        let label: String = if let progress, progress.total > 0 {
+        let failureMessage = runCoordinator.activeDeletionFailureMessage
+        let label: String = if let failureMessage {
+            failureMessage
+        } else if let progress, progress.total > 0 {
             "正在安全停止相关运行 (\(progress.stopped)/\(progress.total))，完成后删除保存内容…"
         } else {
             "正在删除保存内容…"
         }
         return HStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.small)
+            if failureMessage != nil {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
             Text(label)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(failureMessage != nil ? .primary : .secondary)
                 .monospacedDigit()
             if runCoordinator.canEscapeActiveDeletion {
                 Spacer(minLength: 8)
@@ -2485,6 +2494,9 @@ struct ContentView: View {
             runListFilters.padding(14)
             if isSelectingRunConfigurations {
                 runSelectionActionBar
+            }
+            if let notice = runCoordinator.batchActionNotice {
+                runBatchActionNoticeBanner(notice)
             }
             if visibleRunConfigurations.isEmpty {
                 ContentUnavailableView {
@@ -2628,6 +2640,32 @@ struct ContentView: View {
             .labelsHidden().frame(width: 96)
             .accessibilityLabel("按状态筛选运行配置")
         }
+    }
+
+    private func runBatchActionNoticeBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(AppTheme.accent)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 0)
+            Button {
+                runCoordinator.clearBatchActionNotice()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭批量操作提示")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(AppTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.accent.opacity(0.20)))
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
     }
 
     private var runSelectionActionBar: some View {

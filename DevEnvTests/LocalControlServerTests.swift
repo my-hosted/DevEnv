@@ -1527,18 +1527,21 @@ final class LocalControlServerTests: XCTestCase {
 
     @MainActor
     func testConfigCreationRejectsRandomEphemeralSuffixesAndAllowsValidSemanticNames() async throws {
-        // 纯规则单元测试：覆盖截图样本与边界词
+        // 纯规则单元测试：覆盖截图样本、空格分隔后缀与边界词
         XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("biot-realm-health-0e17fa2274"))
         XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("biot-platform-probe-43406fff0e"))
         XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("probe-a1b2c3"))
+        XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("probe fe253f2038"))
         XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("job-550e8400-e29b-41d4-a716-446655440000"))
         XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("check-1733708000"))
         XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("check_1733708000123"))
+        XCTAssertTrue(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("check 1733708000"))
 
         XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("Web Dev"))
         XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("api-v2"))
         XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("service-3000"))
         XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("auth-facade"))
+        XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("auth facade"))
         XCTAssertFalse(DevEnvConfigCreationGuard.hasRandomEphemeralSuffix("release-20260401"))
 
         let dir = try makeShortTempDir(prefix: "devenv-guard")
@@ -1641,6 +1644,31 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertTrue(dockerRM.ok, "docker run --rm 不应硬拦截，避免误伤合法本地开发容器")
         XCTAssertEqual(dockerRM.data?.configurationMutation?.created, true)
         XCTAssertEqual(dockerRM.data?.configurationMutation?.warnings?.isEmpty, false)
+
+        // REV-003: 绝对路径一次性命令与仅 command 含 health-probe 同样应触发非阻断提醒
+        let absoluteCurl = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Local Endpoint Check",
+            command: "/usr/bin/curl -sf http://127.0.0.1:8080/ping"
+        ))
+        XCTAssertTrue(absoluteCurl.ok)
+        XCTAssertEqual(absoluteCurl.data?.configurationMutation?.warnings?.isEmpty, false)
+
+        let absolutePytest = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Suite Runner",
+            command: "/opt/homebrew/bin/pytest tests/smoke_test.py"
+        ))
+        XCTAssertTrue(absolutePytest.ok)
+        XCTAssertEqual(absolutePytest.data?.configurationMutation?.warnings?.isEmpty, false)
+
+        let commandOnlyProbe = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            name: "Biot Worker",
+            command: "python3 scripts/health-probe.py --once"
+        ))
+        XCTAssertTrue(commandOnlyProbe.ok)
+        XCTAssertEqual(commandOnlyProbe.data?.configurationMutation?.warnings?.isEmpty, false)
 
         // 常规长驻开发服务不带 warnings，且 JSON 中应省略该字段保持向后兼容
         let normal = await handler.handle(LocalControlRequest(

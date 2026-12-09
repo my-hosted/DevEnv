@@ -434,6 +434,7 @@ protocol ProjectRunProcessEngine: AnyObject {
     func clearTerminal()
     func signalProcessGroups(_ signal: Int32) -> Bool
     func signalProcessGroups(_ signal: Int32, preloadedSnapshot: [ProjectRunProcessSnapshot]?) -> Bool
+    func tearDownForForcedRemoval()
     func recentOutputText() -> String
 }
 
@@ -441,6 +442,8 @@ extension ProjectRunProcessEngine {
     func signalProcessGroups(_ signal: Int32, preloadedSnapshot _: [ProjectRunProcessSnapshot]?) -> Bool {
         signalProcessGroups(signal)
     }
+
+    func tearDownForForcedRemoval() {}
 
     func recentOutputText() -> String { "" }
 }
@@ -511,6 +514,33 @@ func projectRunBrowserURL(_ address: String) -> URL? {
     return URL(string: candidate) ?? URL(string: candidate.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? candidate)
 }
 
+private final class ProjectRunDispatchSourceBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var source: (any DispatchSourceProtocol)?
+
+    var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return source != nil
+    }
+
+    func replace(with newSource: any DispatchSourceProtocol) {
+        lock.lock()
+        let previous = source
+        source = newSource
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    func cancel() {
+        lock.lock()
+        let current = source
+        source = nil
+        lock.unlock()
+        current?.cancel()
+    }
+}
+
 /// 共享单定时器进程快照调度中心：多会话共用同一后台轮询，避免 N 个会话并发枚举全系统进程压垮主线程。
 @MainActor
 final class ProjectRunProcessSnapshotMonitor {
@@ -524,8 +554,9 @@ final class ProjectRunProcessSnapshotMonitor {
         qos: .utility
     )
     private var subscribers: [UUID: ([ProjectRunProcessSnapshot]) -> Void] = [:]
-    private var timer: DispatchSourceTimer?
+    private let timerBox = ProjectRunDispatchSourceBox()
     private var isPolling = false
+    private var pollGeneration: UInt64 = 0
 
     init(
         interval: DispatchTimeInterval = .milliseconds(500),
@@ -539,8 +570,12 @@ final class ProjectRunProcessSnapshotMonitor {
         self.reader = reader
     }
 
+    deinit {
+        timerBox.cancel()
+    }
+
     var subscriberCount: Int { subscribers.count }
-    var isTimerActive: Bool { timer != nil }
+    var isTimerActive: Bool { timerBox.isActive }
 
     func subscribe(_ handler: @escaping ([ProjectRunProcessSnapshot]) -> Void) -> UUID {
         let id = UUID()
@@ -552,19 +587,18 @@ final class ProjectRunProcessSnapshotMonitor {
     func unsubscribe(_ id: UUID) {
         subscribers.removeValue(forKey: id)
         if subscribers.isEmpty {
-            timer?.cancel()
-            timer = nil
-            isPolling = false
+            pollGeneration &+= 1
+            timerBox.cancel()
         }
     }
 
     private func startTimerIfNeeded() {
-        guard timer == nil else { return }
+        guard !timerBox.isActive else { return }
         let source = DispatchSource.makeTimerSource(queue: pollQueue)
         source.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
         let reader = self.reader
         source.setEventHandler(handler: Self.makeTimerEventHandler(monitor: self, reader: reader))
-        timer = source
+        timerBox.replace(with: source)
         source.activate()
     }
 
@@ -581,12 +615,13 @@ final class ProjectRunProcessSnapshotMonitor {
 
     private nonisolated static func makePollWorkItem(
         monitor: ProjectRunProcessSnapshotMonitor,
+        generation: UInt64,
         reader: @escaping @Sendable () -> [ProjectRunProcessSnapshot]?
     ) -> @Sendable () -> Void {
         { [weak monitor] in
             let snapshot = reader()
             Task { @MainActor [weak monitor] in
-                monitor?.completePoll(with: snapshot)
+                monitor?.completePoll(generation: generation, with: snapshot)
             }
         }
     }
@@ -594,12 +629,13 @@ final class ProjectRunProcessSnapshotMonitor {
     private func triggerPollIfIdle(using reader: @escaping @Sendable () -> [ProjectRunProcessSnapshot]?) {
         guard !subscribers.isEmpty, !isPolling else { return }
         isPolling = true
-        pollQueue.async(execute: Self.makePollWorkItem(monitor: self, reader: reader))
+        let generation = pollGeneration
+        pollQueue.async(execute: Self.makePollWorkItem(monitor: self, generation: generation, reader: reader))
     }
 
-    private func completePoll(with snapshot: [ProjectRunProcessSnapshot]?) {
+    private func completePoll(generation: UInt64, with snapshot: [ProjectRunProcessSnapshot]?) {
         isPolling = false
-        guard let snapshot, !subscribers.isEmpty else { return }
+        guard generation == pollGeneration, let snapshot, !subscribers.isEmpty else { return }
         let handlers = Array(subscribers.values)
         for handler in handlers {
             handler(snapshot)
@@ -717,7 +753,7 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
         return fontFamilies.lazy.compactMap { NSFont(name: $0, size: NSFont.systemFontSize) }.first
     }()
 
-    private var processMonitor: DispatchSourceProcess?
+    private let processMonitorBox = ProjectRunDispatchSourceBox()
     private var ownershipSubscriptionID: UUID?
     private var ownershipMonitorGeneration = UUID()
     private var monitoredPID: pid_t?
@@ -924,14 +960,24 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
     func hostCurrentDirectoryUpdate(source _: TerminalView, directory _: String?) {}
 
     private func monitor(_ pid: pid_t) {
-        processMonitor?.cancel()
         monitoredPID = pid
         let monitor = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
         monitor.setEventHandler { [weak self] in
             self?.reapChild()
         }
-        processMonitor = monitor
+        processMonitorBox.replace(with: monitor)
         monitor.activate()
+    }
+
+    func tearDownForForcedRemoval() {
+        reapChild()
+        monitoredPID = nil
+        processMonitorBox.cancel()
+        ownershipMonitorGeneration = UUID()
+        if let subscriptionID = ownershipSubscriptionID {
+            ProjectRunProcessSnapshotMonitor.shared.unsubscribe(subscriptionID)
+            ownershipSubscriptionID = nil
+        }
     }
 
     private func monitorOwnership(_ ownershipToken: ProjectRunPTYOwnershipToken) {
@@ -953,6 +999,7 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
     }
 
     deinit {
+        processMonitorBox.cancel()
         let subscriptionID = ownershipSubscriptionID
         if let subscriptionID {
             Task { @MainActor in
@@ -1057,8 +1104,7 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
     private func finish(pid: pid_t, rawWaitStatus: Int32?) {
         guard monitoredPID == pid else { return }
         monitoredPID = nil
-        processMonitor?.cancel()
-        processMonitor = nil
+        processMonitorBox.cancel()
         ownershipMonitorGeneration = UUID()
         if let subscriptionID = ownershipSubscriptionID {
             ProjectRunProcessSnapshotMonitor.shared.unsubscribe(subscriptionID)
@@ -1201,8 +1247,10 @@ final class ProjectRunCoordinator: ObservableObject {
     @Published private(set) var pendingDeletion: ProjectRunDeletionIntent?
     @Published private(set) var activeDeletion: ProjectRunDeletionIntent?
     @Published private(set) var canEscapeActiveDeletion = false
+    @Published private(set) var activeDeletionFailureMessage: String?
     @Published var deletionError: String?
     @Published private(set) var pendingBatchStart: ProjectRunBatchIntent?
+    @Published var batchActionNotice: String?
 
     private let projectsModel: ProjectsViewModel
     private let makeEngine: () -> any ProjectRunProcessEngine
@@ -1382,13 +1430,26 @@ final class ProjectRunCoordinator: ObservableObject {
         }
         guard let updated = projectsModel.setRunConfigurationsEnabled(
             ids: targetIDs,
-            isEnabled: isEnabled,
-            skippedLiveCount: skippedLive
+            isEnabled: isEnabled
         ) else {
             return nil
         }
+        let action = isEnabled ? "启用" : "禁用"
+        if updated > 0, skippedLive > 0 {
+            batchActionNotice = "已\(action) \(updated) 个运行配置（已跳过 \(skippedLive) 个活动会话）"
+        } else if updated > 0 {
+            batchActionNotice = "已\(action) \(updated) 个运行配置"
+        } else if skippedLive > 0 {
+            batchActionNotice = "已跳过 \(skippedLive) 个活动会话，未变更配置状态"
+        } else {
+            batchActionNotice = "所选配置已是目标状态"
+        }
         objectWillChange.send()
         return (updated, skippedLive)
+    }
+
+    func clearBatchActionNotice() {
+        batchActionNotice = nil
     }
 
     @discardableResult
@@ -1481,22 +1542,7 @@ final class ProjectRunCoordinator: ObservableObject {
         for session in liveSessions {
             _ = session.engine.signalProcessGroups(SIGKILL, preloadedSnapshot: sharedSnapshot)
         }
-        clearActiveDeletionState()
-        guard deletionContentsMatch(intent) else {
-            deletionError = "保存内容已变化，已保留记录，请重新确认删除。"
-            objectWillChange.send()
-            return
-        }
-        let saved = projectsModel.deleteSavedContent(configurationIDs: intent.configurationIDs, workspaceID: intent.workspaceID)
-        guard saved else {
-            deletionError = projectsModel.operationError ?? "删除未完成，已保留记录，请重试。"
-            objectWillChange.send()
-            return
-        }
-        for id in intent.configurationIDs {
-            sessions.removeValue(forKey: id)
-            commandDrafts.removeValue(forKey: id)
-        }
+        commitDeletionContent(intent, tearDownSessions: true)
         objectWillChange.send()
     }
 
@@ -1509,9 +1555,11 @@ final class ProjectRunCoordinator: ObservableObject {
             deletionError = "保存内容或运行已变化，请重新确认删除。"
             return
         }
+        pendingBatchStart = nil
         cancelPendingBatchStartTasks()
         activeDeletion = intent
         canEscapeActiveDeletion = false
+        activeDeletionFailureMessage = nil
         let generation = UUID()
         activeDeletionGeneration = generation
         let targets = intent.executionIDs.keys.compactMap { sessions[$0] }
@@ -1522,7 +1570,7 @@ final class ProjectRunCoordinator: ObservableObject {
             beginClosing(session, preloadedSnapshot: sharedSnapshot, notifyChange: false)
         }
         finishDeletionIfReady()
-        if activeDeletion != nil {
+        if activeDeletion != nil, !canEscapeActiveDeletion {
             scheduleActiveDeletionEscape(for: generation)
         }
         objectWillChange.send()
@@ -1531,6 +1579,7 @@ final class ProjectRunCoordinator: ObservableObject {
     private func clearActiveDeletionState() {
         activeDeletion = nil
         canEscapeActiveDeletion = false
+        activeDeletionFailureMessage = nil
         activeDeletionGeneration = UUID()
         deletionEscapeTask?.cancel()
         deletionEscapeTask = nil
@@ -1565,14 +1614,23 @@ final class ProjectRunCoordinator: ObservableObject {
 
     private func finishDeletionIfReady() {
         guard let intent = activeDeletion else { return }
-        for id in intent.configurationIDs {
-            if case .stopFailed = sessions[id]?.state {
-                clearActiveDeletionState()
-                deletionError = "删除未完成：相关运行停止失败，已保留全部记录，可重试。"
-                return
-            }
+        if intent.configurationIDs.contains(where: {
+            if case .stopFailed = sessions[$0]?.state { return true }
+            return false
+        }) {
+            // 停止失败时默认仍保留全部保存记录（ADR-0014），但不退出删除态，
+            // 立即开放逃生按钮供用户选择「取消删除」或「强制删除记录（跳过残留进程）」。
+            deletionEscapeTask?.cancel()
+            deletionEscapeTask = nil
+            canEscapeActiveDeletion = true
+            activeDeletionFailureMessage = "部分相关运行停止失败，已保留全部记录；可取消删除或强制删除记录（跳过残留进程）。"
+            return
         }
         guard intent.configurationIDs.allSatisfy({ sessions[$0]?.state.isLive != true }) else { return }
+        commitDeletionContent(intent, tearDownSessions: false)
+    }
+
+    private func commitDeletionContent(_ intent: ProjectRunDeletionIntent, tearDownSessions: Bool) {
         defer { clearActiveDeletionState() }
         guard deletionContentsMatch(intent) else {
             deletionError = "保存内容已变化，已保留记录，请重新确认删除。"
@@ -1584,6 +1642,9 @@ final class ProjectRunCoordinator: ObservableObject {
             return
         }
         for id in intent.configurationIDs {
+            if tearDownSessions {
+                sessions[id]?.engine.tearDownForForcedRemoval()
+            }
             sessions.removeValue(forKey: id)
             commandDrafts.removeValue(forKey: id)
         }
@@ -1729,6 +1790,7 @@ final class ProjectRunCoordinator: ObservableObject {
     }
 
     func submitBatchStart(_ intent: ProjectRunBatchIntent) {
+        guard activeDeletion == nil else { return }
         let requests = intent.startRequests
         guard !requests.isEmpty else { return }
         let firstEnd = min(batchStartChunkSize, requests.count)
@@ -1772,11 +1834,12 @@ final class ProjectRunCoordinator: ObservableObject {
     }
 
     func startBatch(in scope: [ProjectRunConfiguration]) {
+        guard activeDeletion == nil else { return }
         requestBatchStart(makeBatchStartIntent(in: scope))
     }
 
     func requestBatchStart(_ intent: ProjectRunBatchIntent) {
-        guard !intent.startRequests.isEmpty else { return }
+        guard activeDeletion == nil, !intent.startRequests.isEmpty else { return }
         if intent.startRequests.count > Self.batchStartConfirmationThreshold {
             pendingBatchStart = intent
             return
@@ -1785,7 +1848,7 @@ final class ProjectRunCoordinator: ObservableObject {
     }
 
     func confirmBatchStart() {
-        guard let intent = pendingBatchStart else { return }
+        guard activeDeletion == nil, let intent = pendingBatchStart else { return }
         pendingBatchStart = nil
         submitBatchStart(intent)
     }
@@ -2074,6 +2137,8 @@ final class ProjectRunCoordinator: ObservableObject {
     }
 
     func terminateAllForApplicationExit() -> Bool {
+        pendingBatchStart = nil
+        cancelPendingBatchStartTasks()
         var succeeded = true
         for session in sessions.values where session.state.isLive {
             session.pendingRestart = nil
