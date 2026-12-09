@@ -4,6 +4,8 @@ import Foundation
 enum LocalControlConfiguration {
     static let enabledDefaultsKey = "DevEnv.localControlEnabled"
     static let defaultEnabled = true
+    static let allowAccountCredentialsDefaultsKey = "DevEnv.localControlAllowAccountCredentials"
+    static let defaultAllowAccountCredentials = true
     static let maxMessageBytes = 4 * 1024 * 1024
     static let defaultClientTimeoutSeconds: Double = 30.0
     static let defaultServerReadTimeoutSeconds: Double = 10.0
@@ -52,6 +54,7 @@ enum LocalControlAction: String, Codable, Sendable {
     case projectSetEnvInjection = "project.setEnvInjection"
     case configCreate = "config.create"
     case configUpdate = "config.update"
+    case workspaceAccounts = "workspace.accounts"
     case runStart = "run.start"
     case runStop = "run.stop"
     case runRestart = "run.restart"
@@ -84,6 +87,8 @@ struct LocalControlRequest: Codable, Sendable {
     let rangeStart: Int?
     let rangeEnd: Int?
     let excludePorts: [Int]?
+    let accountQuery: String?
+    let revealCredentials: Bool?
 
     init(
         id: String = UUID().uuidString,
@@ -108,7 +113,9 @@ struct LocalControlRequest: Codable, Sendable {
         preferredPort: Int? = nil,
         rangeStart: Int? = nil,
         rangeEnd: Int? = nil,
-        excludePorts: [Int]? = nil
+        excludePorts: [Int]? = nil,
+        accountQuery: String? = nil,
+        revealCredentials: Bool? = nil
     ) {
         self.id = id
         self.action = action
@@ -133,6 +140,8 @@ struct LocalControlRequest: Codable, Sendable {
         self.rangeStart = rangeStart
         self.rangeEnd = rangeEnd
         self.excludePorts = excludePorts
+        self.accountQuery = accountQuery
+        self.revealCredentials = revealCredentials
     }
 }
 
@@ -153,6 +162,7 @@ struct LocalControlWorkspaceItem: Codable, Equatable, Sendable {
     let id: String
     let name: String
     let isSelected: Bool
+    let accounts: [LocalControlAccountSummaryItem]
 }
 
 struct LocalControlProjectItem: Codable, Equatable, Sendable {
@@ -169,6 +179,35 @@ struct LocalControlListenerItem: Codable, Equatable, Sendable {
     let port: UInt16
     let family: String
     let isLoopback: Bool
+}
+
+struct LocalControlAccountSummaryItem: Codable, Equatable, Sendable {
+    let id: String
+    let label: String?
+    let username: String
+    let loginURL: String?
+    let note: String?
+    let isDefault: Bool
+    let hasPassword: Bool
+}
+
+struct LocalControlAccountCredentialItem: Codable, Equatable, Sendable {
+    let id: String
+    let label: String?
+    let username: String
+    let password: String?
+    let loginURL: String?
+    let note: String?
+    let isDefault: Bool
+    let hasPassword: Bool
+}
+
+struct LocalControlAccountsPayload: Codable, Equatable, Sendable {
+    let workspaceID: String
+    let workspaceName: String
+    let revealed: Bool
+    let defaultAccountID: String?
+    let accounts: [LocalControlAccountCredentialItem]
 }
 
 struct LocalControlConfigurationItem: Codable, Equatable, Sendable {
@@ -291,6 +330,7 @@ struct LocalControlResponsePayload: Codable, Equatable, Sendable {
     let logs: LocalControlLogsPayload?
     let ports: LocalControlPortsPayload?
     let portRecommendation: LocalControlPortRecommendationPayload?
+    let accounts: LocalControlAccountsPayload?
 
     init(
         ping: LocalControlPingPayload? = nil,
@@ -301,7 +341,8 @@ struct LocalControlResponsePayload: Codable, Equatable, Sendable {
         runAction: LocalControlRunActionPayload? = nil,
         logs: LocalControlLogsPayload? = nil,
         ports: LocalControlPortsPayload? = nil,
-        portRecommendation: LocalControlPortRecommendationPayload? = nil
+        portRecommendation: LocalControlPortRecommendationPayload? = nil,
+        accounts: LocalControlAccountsPayload? = nil
     ) {
         self.ping = ping
         self.status = status
@@ -312,6 +353,7 @@ struct LocalControlResponsePayload: Codable, Equatable, Sendable {
         self.logs = logs
         self.ports = ports
         self.portRecommendation = portRecommendation
+        self.accounts = accounts
     }
 }
 

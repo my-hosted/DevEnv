@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import Foundation
 
 enum ProjectAvailability: Equatable, Sendable {
@@ -59,6 +60,39 @@ struct Workspace: Codable, Identifiable, Equatable, Sendable {
     static let defaultWorkspace = Workspace(id: "default", name: "默认工作区")
     let id: String
     var name: String
+    var accounts: [WorkspaceAccount]
+
+    var preferredAccount: WorkspaceAccount? {
+        accounts.first(where: \.isDefault) ?? accounts.first
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, accounts
+    }
+
+    init(id: String, name: String, accounts: [WorkspaceAccount] = []) {
+        self.id = id
+        self.name = name
+        self.accounts = WorkspaceAccount.enforceSingleDefault(accounts)
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        let decodedAccounts = try values.decodeIfPresent([WorkspaceAccount].self, forKey: .accounts) ?? []
+        guard Set(decodedAccounts.map(\.id)).count == decodedAccounts.count else {
+            throw ProjectRecordStoreError.corrupt
+        }
+        accounts = WorkspaceAccount.enforceSingleDefault(decodedAccounts)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(name, forKey: .name)
+        try values.encode(accounts, forKey: .accounts)
+    }
 }
 
 enum WorkspaceMoveTarget: Identifiable {
@@ -191,6 +225,160 @@ struct ProjectRemovalSummary: Equatable, Sendable {
     let ignoredProjectCount: Int
 
     var totalCount: Int { projectCount + ignoredProjectCount }
+}
+
+struct WorkspaceAccount: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    var label: String?
+    var username: String
+    var password: String?
+    var loginURL: String?
+    var note: String?
+    var isDefault: Bool
+
+    var displayTitle: String {
+        if let label, !label.isEmpty { return label }
+        return username
+    }
+
+    var hasPassword: Bool {
+        password?.isEmpty == false
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        label: String? = nil,
+        username: String,
+        password: String? = nil,
+        loginURL: String? = nil,
+        note: String? = nil,
+        isDefault: Bool = false
+    ) {
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = trimmedID.isEmpty ? UUID().uuidString : trimmedID
+        let normalizedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.label = normalizedLabel?.isEmpty == false ? normalizedLabel : nil
+        self.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.password = password?.isEmpty == false ? password : nil
+        let normalizedLoginURL = loginURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.loginURL = normalizedLoginURL?.isEmpty == false ? normalizedLoginURL : nil
+        let normalizedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.note = normalizedNote?.isEmpty == false ? normalizedNote : nil
+        self.isDefault = isDefault
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, username, password, loginURL, note, isDefault
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let rawID = try values.decode(String.self, forKey: .id).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawID.isEmpty, !rawID.contains("\0") else {
+            throw ProjectRecordStoreError.corrupt
+        }
+        id = rawID
+        let rawLabel = try values.decodeIfPresent(String.self, forKey: .label)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawLabel, rawLabel.contains("\0") { throw ProjectRecordStoreError.corrupt }
+        label = rawLabel?.isEmpty == false ? rawLabel : nil
+
+        let rawUsername = try values.decode(String.self, forKey: .username)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawUsername.isEmpty, !rawUsername.contains("\0") else {
+            throw ProjectRecordStoreError.corrupt
+        }
+        username = rawUsername
+
+        let rawPassword = try values.decodeIfPresent(String.self, forKey: .password)
+        if let rawPassword, rawPassword.contains("\0") { throw ProjectRecordStoreError.corrupt }
+        password = rawPassword?.isEmpty == false ? rawPassword : nil
+
+        let rawLoginURL = try values.decodeIfPresent(String.self, forKey: .loginURL)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawLoginURL, rawLoginURL.contains("\0") { throw ProjectRecordStoreError.corrupt }
+        loginURL = rawLoginURL?.isEmpty == false ? rawLoginURL : nil
+
+        let rawNote = try values.decodeIfPresent(String.self, forKey: .note)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawNote, rawNote.contains("\0") { throw ProjectRecordStoreError.corrupt }
+        note = rawNote?.isEmpty == false ? rawNote : nil
+
+        isDefault = try values.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+    }
+
+    static func normalizeList(_ accounts: [WorkspaceAccount]) throws -> [WorkspaceAccount] {
+        var result: [WorkspaceAccount] = []
+        var usedIDs: Set<String> = []
+        var hasDefault = false
+
+        for account in accounts {
+            let trimmedUsername = account.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedUsername.isEmpty else {
+                throw WorkspaceAccountError.usernameRequired
+            }
+            guard !trimmedUsername.contains("\0"),
+                  !(account.label?.contains("\0") ?? false),
+                  !(account.password?.contains("\0") ?? false),
+                  !(account.loginURL?.contains("\0") ?? false),
+                  !(account.note?.contains("\0") ?? false) else {
+                throw WorkspaceAccountError.invalidField
+            }
+            let rawID = account.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedID = (!rawID.isEmpty && !rawID.contains("\0") && usedIDs.insert(rawID).inserted)
+                ? rawID
+                : UUID().uuidString
+            usedIDs.insert(normalizedID)
+
+            let effectiveDefault: Bool
+            if account.isDefault && !hasDefault {
+                effectiveDefault = true
+                hasDefault = true
+            } else {
+                effectiveDefault = false
+            }
+
+            result.append(WorkspaceAccount(
+                id: normalizedID,
+                label: account.label,
+                username: trimmedUsername,
+                password: account.password,
+                loginURL: account.loginURL,
+                note: account.note,
+                isDefault: effectiveDefault
+            ))
+        }
+        return result
+    }
+
+    static func enforceSingleDefault(_ accounts: [WorkspaceAccount]) -> [WorkspaceAccount] {
+        var hasDefault = false
+        return accounts.map { account in
+            var copy = account
+            if copy.isDefault {
+                if hasDefault {
+                    copy.isDefault = false
+                } else {
+                    hasDefault = true
+                }
+            }
+            return copy
+        }
+    }
+}
+
+enum WorkspaceAccountError: LocalizedError {
+    case workspaceNotFound
+    case usernameRequired
+    case invalidField
+
+    var errorDescription: String? {
+        switch self {
+        case .workspaceNotFound: "所属工作区不存在"
+        case .usernameRequired: "关联账号的用户名不能为空"
+        case .invalidField: "关联账号包含无效字符"
+        }
+    }
 }
 
 struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
@@ -708,7 +896,7 @@ struct ProjectRunSuggestionScanner: Sendable {
 }
 
 struct ProjectRecordDocument: Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 9
+    static let currentSchemaVersion = 10
 
     let schemaVersion: Int
     var records: [ProjectRecord]
@@ -820,6 +1008,64 @@ struct ProjectRecordDocument: Codable, Equatable, Sendable {
             }), Set(runConfigurations.map(\.id)).count == runConfigurations.count,
                 Set(ignoredProjects.map(\.id)).count == ignoredProjects.count else {
                 throw ProjectRecordStoreError.corrupt
+            }
+        }
+        if storedSchemaVersion == 10 {
+            // Smoothly lift legacy configuration-scoped accounts (early v10 drafts) up to their owning workspace.
+            struct LegacyConfigurationAccounts: Decodable {
+                let workspaceID: String?
+                let accounts: [WorkspaceAccount]?
+            }
+            let legacyEntries = try values.decode([LegacyConfigurationAccounts].self, forKey: .runConfigurations)
+            var liftedByWorkspace: [String: [WorkspaceAccount]] = [:]
+            for entry in legacyEntries {
+                guard let legacyAccounts = entry.accounts, !legacyAccounts.isEmpty else { continue }
+                guard Set(legacyAccounts.map(\.id)).count == legacyAccounts.count else {
+                    throw ProjectRecordStoreError.corrupt
+                }
+                let targetWorkspaceID = entry.workspaceID ?? Workspace.defaultWorkspace.id
+                liftedByWorkspace[targetWorkspaceID, default: []].append(contentsOf: legacyAccounts)
+            }
+            if !liftedByWorkspace.isEmpty {
+                for index in workspaces.indices {
+                    let workspaceID = workspaces[index].id
+                    guard let lifted = liftedByWorkspace[workspaceID], !lifted.isEmpty else { continue }
+                    var merged = workspaces[index].accounts
+                    var usedIDs = Set(merged.map(\.id))
+                    for account in lifted {
+                        if let existingIndex = merged.firstIndex(where: { $0.id == account.id }) {
+                            let existing = merged[existingIndex]
+                            let hasSameContent = existing.label == account.label
+                                && existing.username == account.username
+                                && existing.password == account.password
+                                && existing.loginURL == account.loginURL
+                                && existing.note == account.note
+                            if hasSameContent {
+                                if account.isDefault && !existing.isDefault {
+                                    merged[existingIndex].isDefault = true
+                                }
+                                continue
+                            }
+                            var fresh = UUID().uuidString
+                            while !usedIDs.insert(fresh).inserted {
+                                fresh = UUID().uuidString
+                            }
+                            merged.append(WorkspaceAccount(
+                                id: fresh,
+                                label: account.label,
+                                username: account.username,
+                                password: account.password,
+                                loginURL: account.loginURL,
+                                note: account.note,
+                                isDefault: account.isDefault
+                            ))
+                        } else {
+                            usedIDs.insert(account.id)
+                            merged.append(account)
+                        }
+                    }
+                    workspaces[index].accounts = WorkspaceAccount.enforceSingleDefault(merged)
+                }
             }
         }
     }
@@ -971,6 +1217,18 @@ enum ProjectRunConfigurationError: LocalizedError {
 
 struct ProjectRecordStore: Sendable {
     private struct Header: Decodable { let schemaVersion: Int }
+    private struct LegacyConfigurationAccountsPresence: Decodable {
+        let runConfigurations: [Entry]?
+
+        struct Entry: Decodable {
+            let hasAccountsKey: Bool
+            private enum CodingKeys: String, CodingKey { case accounts }
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                hasAccountsKey = container.contains(.accounts)
+            }
+        }
+    }
 
     private let fileURL: URL
 
@@ -1001,33 +1259,128 @@ struct ProjectRecordStore: Sendable {
         } catch {
             throw ProjectRecordStoreError.corrupt
         }
-        // Publish migrated identities only after the atomic write succeeds.
-        if header.schemaVersion < ProjectRecordDocument.currentSchemaVersion {
+        let hasLegacyConfigurationAccounts: Bool
+        if header.schemaVersion == ProjectRecordDocument.currentSchemaVersion,
+           let presence = try? decoder.decode(LegacyConfigurationAccountsPresence.self, from: data) {
+            hasLegacyConfigurationAccounts = presence.runConfigurations?.contains(where: \.hasAccountsKey) == true
+        } else {
+            hasLegacyConfigurationAccounts = false
+        }
+        // Publish migrated identities and lifted workspace accounts only after the atomic write succeeds.
+        if header.schemaVersion < ProjectRecordDocument.currentSchemaVersion || hasLegacyConfigurationAccounts {
             try save(document)
+        } else {
+            tightenPermissionsBestEffort(directory: fileURL.deletingLastPathComponent(), fileURL: fileURL)
         }
         return document
     }
 
     func save(_ document: ProjectRecordDocument) throws {
         let directory = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ensurePrivateDirectory(directory)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(document).write(to: fileURL, options: .atomic)
+        let data = try encoder.encode(document)
+        try writePrivateFileAtomically(data, to: fileURL, in: directory)
     }
 
     func recreatePreservingBackup() throws -> URL? {
         let directory = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try ensurePrivateDirectory(directory)
         var backupURL: URL?
         if FileManager.default.fileExists(atPath: fileURL.path) {
             let backup = directory.appendingPathComponent("project-records.backup-\(UUID().uuidString).json")
             try FileManager.default.moveItem(at: fileURL, to: backup)
+            tightenPermissionsBestEffort(directory: directory, fileURL: backup)
             backupURL = backup
         }
         try save(ProjectRecordDocument())
         return backupURL
+    }
+
+    private func ensurePrivateDirectory(_ directory: URL) throws {
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+        tightenDirectoryPermissionBestEffort(directory)
+    }
+
+    private func tightenPermissionsBestEffort(directory: URL, fileURL: URL) {
+        tightenDirectoryPermissionBestEffort(directory)
+        var fileStat = stat()
+        if lstat(fileURL.path, &fileStat) == 0,
+           (fileStat.st_mode & S_IFMT) == S_IFREG,
+           fileStat.st_uid == getuid() {
+            let currentMode = fileStat.st_mode & 0o777
+            let tightenedMode = currentMode & 0o600
+            if tightenedMode != currentMode {
+                _ = Darwin.chmod(fileURL.path, tightenedMode)
+            }
+        }
+    }
+
+    private func tightenDirectoryPermissionBestEffort(_ directory: URL) {
+        var dirStat = stat()
+        if lstat(directory.path, &dirStat) == 0,
+           (dirStat.st_mode & S_IFMT) == S_IFDIR,
+           dirStat.st_uid == getuid() {
+            let currentMode = dirStat.st_mode & 0o777
+            let tightenedMode = currentMode & 0o700
+            if tightenedMode != currentMode {
+                _ = Darwin.chmod(directory.path, tightenedMode)
+            }
+        }
+    }
+
+    private func writePrivateFileAtomically(_ data: Data, to destination: URL, in directory: URL) throws {
+        let tempURL = directory.appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
+        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        var closed = false
+        func cleanupOnFailure() {
+            if !closed {
+                Darwin.close(fd)
+                closed = true
+            }
+            _ = Darwin.unlink(tempURL.path)
+        }
+
+        do {
+            try data.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return }
+                var written = 0
+                while written < data.count {
+                    let count = Darwin.write(fd, base.advanced(by: written), data.count - written)
+                    if count < 0 {
+                        if errno == EINTR { continue }
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                    written += count
+                }
+            }
+            guard Darwin.fchmod(fd, 0o600) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            _ = Darwin.fsync(fd)
+            guard Darwin.close(fd) == 0 else {
+                closed = true
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            closed = true
+            guard Darwin.rename(tempURL.path, destination.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        } catch {
+            cleanupOnFailure()
+            throw error
+        }
     }
 }
 
@@ -1311,6 +1664,75 @@ final class ProjectsViewModel: ObservableObject {
         guard !mutationsArePaused, document.workspaces.contains(where: { $0.id == id }) else { return false }
         guard id != document.selectedWorkspaceID else { return true }
         return applyDocumentChange { $0.selectedWorkspaceID = id }
+    }
+
+    var currentWorkspaceAccounts: [WorkspaceAccount] {
+        currentWorkspace.accounts
+    }
+
+    func workspaceAccounts(workspaceID: String) -> [WorkspaceAccount] {
+        document.workspaces.first(where: { $0.id == workspaceID })?.accounts ?? []
+    }
+
+    @discardableResult
+    func updateWorkspaceAccounts(_ workspaceID: String, accounts: [WorkspaceAccount]) -> Bool {
+        guard !mutationsArePaused else { return false }
+        do {
+            guard let index = document.workspaces.firstIndex(where: { $0.id == workspaceID }) else {
+                throw WorkspaceAccountError.workspaceNotFound
+            }
+            let normalized = try WorkspaceAccount.normalizeList(accounts)
+            guard applyDocumentChange({ $0.workspaces[index].accounts = normalized }) else { return false }
+            return true
+        } catch {
+            operationError = "关联账号保存失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    @discardableResult
+    func upsertWorkspaceAccount(_ account: WorkspaceAccount, in workspaceID: String) -> WorkspaceAccount? {
+        guard !mutationsArePaused else { return nil }
+        guard let workspace = document.workspaces.first(where: { $0.id == workspaceID }) else {
+            operationError = "关联账号保存失败：\(WorkspaceAccountError.workspaceNotFound.localizedDescription)"
+            return nil
+        }
+        var updated = workspace.accounts
+        if account.isDefault {
+            for index in updated.indices {
+                updated[index].isDefault = false
+            }
+        }
+        if let existingIndex = updated.firstIndex(where: { $0.id == account.id }) {
+            updated[existingIndex] = account
+        } else {
+            updated.append(account)
+        }
+        guard updateWorkspaceAccounts(workspaceID, accounts: updated) else { return nil }
+        return document.workspaces.first(where: { $0.id == workspaceID })?.accounts.first(where: { $0.id == account.id })
+            ?? document.workspaces.first(where: { $0.id == workspaceID })?.accounts.last
+    }
+
+    @discardableResult
+    func setDefaultWorkspaceAccount(id accountID: String, in workspaceID: String) -> Bool {
+        guard !mutationsArePaused,
+              let workspace = document.workspaces.first(where: { $0.id == workspaceID }),
+              workspace.accounts.contains(where: { $0.id == accountID }) else { return false }
+        let updated = workspace.accounts.map { account in
+            var copy = account
+            copy.isDefault = (copy.id == accountID)
+            return copy
+        }
+        return updateWorkspaceAccounts(workspaceID, accounts: updated)
+    }
+
+    @discardableResult
+    func deleteWorkspaceAccount(id accountID: String, in workspaceID: String) -> Bool {
+        guard !mutationsArePaused,
+              let workspace = document.workspaces.first(where: { $0.id == workspaceID }),
+              workspace.accounts.contains(where: { $0.id == accountID }) else { return false }
+        let updated = workspace.accounts.filter { $0.id != accountID }
+        return updateWorkspaceAccounts(workspaceID, accounts: updated)
     }
 
     private let store: ProjectRecordStore
@@ -1941,7 +2363,14 @@ final class ProjectsViewModel: ObservableObject {
             throw ProjectRunConfigurationError.relativeDirectoryNeedsProject
         }
         let webURL = webURL?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (name, command, path, webURL?.isEmpty == false ? webURL : nil, autoOpenWeb, min(max(autoOpenWebDelaySeconds, 0), 60))
+        return (
+            name,
+            command,
+            path,
+            webURL?.isEmpty == false ? webURL : nil,
+            autoOpenWeb,
+            min(max(autoOpenWebDelaySeconds, 0), 60)
+        )
     }
 
     private func applyDocumentChange(

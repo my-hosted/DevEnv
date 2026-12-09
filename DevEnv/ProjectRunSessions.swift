@@ -1026,11 +1026,12 @@ struct ProjectRunDeletionIntent {
     let executionIDs: [String: ProjectRunExecution.ID]
     let title: String
     let projectIDs: Set<String>
+    let accounts: [WorkspaceAccount]
 
     var configurationIDs: Set<String> { Set(configurations.map(\.id)) }
     var message: String {
         "将删除“\(title)”的 \(configurations.count) 个运行配置"
-            + (workspaceID == nil ? "" : "、\(projectIDs.count) 个项目记录及工作区管理数据")
+            + (workspaceID == nil ? "" : "、\(projectIDs.count) 个项目记录、\(accounts.count) 个关联账号及工作区管理数据")
             + "，并先停止 \(executionIDs.count) 个相关活动运行。停止或保存失败将保留记录。不会修改磁盘项目目录及文件。"
     }
 }
@@ -1210,7 +1211,8 @@ final class ProjectRunCoordinator: ObservableObject {
                 sessions[configuration.id].flatMap { $0.state.isLive ? (configuration.id, $0.activityID) : nil }
             }),
             title: workspace?.name ?? configurations[0].name,
-            projectIDs: Set(projectsModel.records.filter { $0.workspaceID == workspaceID }.map(\.id))
+            projectIDs: Set(projectsModel.records.filter { $0.workspaceID == workspaceID }.map(\.id)),
+            accounts: workspace?.accounts ?? []
         )
     }
 
@@ -1236,10 +1238,13 @@ final class ProjectRunCoordinator: ObservableObject {
         let configurations = projectsModel.runConfigurations().filter {
             intent.workspaceID == nil ? intent.configurationIDs.contains($0.id) : $0.workspaceID == intent.workspaceID
         }
-        return configurations == intent.configurations && (intent.workspaceID == nil || (
-            projectsModel.document.workspaces.contains { $0.id == intent.workspaceID }
-                && Set(projectsModel.records.filter { $0.workspaceID == intent.workspaceID }.map(\.id)) == intent.projectIDs
-        ))
+        guard configurations == intent.configurations else { return false }
+        guard let workspaceID = intent.workspaceID else { return true }
+        guard let workspace = projectsModel.document.workspaces.first(where: { $0.id == workspaceID }) else {
+            return false
+        }
+        return Set(projectsModel.records.filter { $0.workspaceID == workspaceID }.map(\.id)) == intent.projectIDs
+            && workspace.accounts == intent.accounts
     }
 
     private func finishDeletionIfReady() {

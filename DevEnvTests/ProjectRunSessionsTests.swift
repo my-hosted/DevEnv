@@ -3935,6 +3935,57 @@ final class ProjectRunSessionsTests: XCTestCase {
         empty.frame = NSRect(x: 0, y: 0, width: 200, height: 200)
         XCTAssertNil(empty.hitTest(NSPoint(x: 10, y: 10)), "未挂载终端的容器不得拦截点击")
     }
+
+    @MainActor
+    func testWorkspaceDeletionReportsAccountCountAndRejectsConcurrentAccountChange() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let configuration = ProjectRunConfiguration(
+            id: "cfg-ws-delete",
+            name: "Web Portal",
+            command: "npm run dev",
+            workingDirectory: directory.path,
+            webURL: "http://localhost:3000"
+        )
+        let fixture = try ProjectRunTestFixture(
+            directory: directory,
+            configurations: [configuration],
+            projectRoots: []
+        )
+
+        let initialAccounts = [
+            WorkspaceAccount(id: "acc-admin", label: "管理员", username: "admin@demo.local", password: "p1", isDefault: true),
+            WorkspaceAccount(id: "acc-user", label: "普通用户", username: "user@demo.local", password: nil, isDefault: false),
+        ]
+        XCTAssertTrue(fixture.projectsModel.updateWorkspaceAccounts(Workspace.defaultWorkspace.id, accounts: initialAccounts))
+
+        // Request workspace deletion -> intent exposes exact account count in confirmation message.
+        fixture.coordinator.requestDeletion(workspaceID: Workspace.defaultWorkspace.id)
+        let intent = try XCTUnwrap(fixture.coordinator.pendingDeletion)
+        XCTAssertEqual(intent.accounts, initialAccounts)
+        XCTAssertTrue(intent.message.contains("2 个关联账号"), intent.message)
+
+        // Mutating accounts concurrently before confirming MUST abort deletion and keep all records intact.
+        XCTAssertNotNil(fixture.projectsModel.upsertWorkspaceAccount(
+            WorkspaceAccount(id: "acc-new", label: "审计员", username: "audit@demo.local"),
+            in: Workspace.defaultWorkspace.id
+        ))
+        fixture.coordinator.confirmDeletion()
+        XCTAssertNotNil(fixture.coordinator.deletionError)
+        XCTAssertEqual(fixture.projectsModel.document.workspaces.count, 1)
+        XCTAssertEqual(fixture.projectsModel.workspaceAccounts(workspaceID: Workspace.defaultWorkspace.id).count, 3)
+
+        // Re-requesting deletion with up-to-date snapshot deletes the workspace together with its accounts.
+        fixture.coordinator.requestDeletion(workspaceID: Workspace.defaultWorkspace.id)
+        let refreshedIntent = try XCTUnwrap(fixture.coordinator.pendingDeletion)
+        XCTAssertTrue(refreshedIntent.message.contains("3 个关联账号"), refreshedIntent.message)
+        fixture.coordinator.confirmDeletion()
+        XCTAssertNil(fixture.coordinator.deletionError)
+        XCTAssertTrue(fixture.projectsModel.document.workspaces.isEmpty)
+        XCTAssertTrue(try fixture.store.load().workspaces.isEmpty)
+    }
 }
 
 @MainActor

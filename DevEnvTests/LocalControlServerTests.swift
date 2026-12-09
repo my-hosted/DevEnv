@@ -72,7 +72,7 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertTrue(response.ok)
         XCTAssertEqual(response.data?.ping?.appVersion, "0.2.10")
         XCTAssertEqual(response.data?.ping?.appBuild, "16")
-        XCTAssertEqual(response.data?.ping?.schemaVersion, 9)
+        XCTAssertEqual(response.data?.ping?.schemaVersion, 10)
 
         server.stop()
         XCTAssertFalse(FileManager.default.fileExists(atPath: socketURL.path))
@@ -281,7 +281,19 @@ final class LocalControlServerTests: XCTestCase {
             scanLocalServices: { [] }
         )
 
-        for action in ["workspace.delete", "project.delete", "config.delete", "store.reset", "process.kill"] {
+        for action in [
+            "workspace.delete",
+            "project.delete",
+            "config.delete",
+            "store.reset",
+            "process.kill",
+            "config.accounts",
+            "config.accounts.create",
+            "workspace.accounts.create",
+            "workspace.accounts.update",
+            "workspace.accounts.delete",
+            "account.add",
+        ] {
             let response = await handler.handle(LocalControlRequest(action: action))
             XCTAssertFalse(response.ok)
             XCTAssertEqual(response.error?.code, "unsupported_action")
@@ -526,7 +538,15 @@ final class LocalControlServerTests: XCTestCase {
         let item = try XCTUnwrap(statusResp.data?.status?.configurations.first)
         XCTAssertEqual(item.sessionState, "running")
         XCTAssertTrue(item.isRunning)
+        XCTAssertEqual(item.webURL, "http://localhost:8081")
         XCTAssertEqual(item.listeners.map(\.port), [8081])
+
+        let listResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.list.rawValue,
+            projectPath: projectDir.path
+        ))
+        XCTAssertTrue(listResp.ok)
+        XCTAssertEqual(listResp.data?.status?.configurations.first(where: { $0.id == cfgID })?.webURL, "http://localhost:8081")
 
         let logsResp = await handler.handle(LocalControlRequest(
             action: LocalControlAction.runLogs.rawValue,
@@ -616,7 +636,352 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertTrue(content.contains("preferredPortConflict.hasExternalProcess"))
         XCTAssertTrue(content.contains("liveListeners[].ownedByConfigurationID"))
         XCTAssertTrue(content.contains("recommendedPort"))
+        XCTAssertTrue(content.contains("data.status.configurations[].webURL"))
+        XCTAssertTrue(content.contains("data.status.workspaces[].accounts"))
+        XCTAssertFalse(content.contains("data.status.configurations[].accounts"))
+        XCTAssertTrue(content.contains("devenv accounts --workspace"))
+        XCTAssertTrue(content.contains("devenv accounts --project"))
+        XCTAssertTrue(content.contains("devenv accounts --config"))
+        XCTAssertTrue(content.contains("--reveal"))
+        XCTAssertTrue(content.contains("credentials_disabled"))
         XCTAssertTrue(content.contains("/Applications/DevEnv.app/Contents/Helpers/devenv"))
+    }
+
+    // MARK: - Workspace Accounts Redaction, Explicit Locators, Reveal & Policy Toggle
+
+    @MainActor
+    func testControlHandlerRedactsWorkspaceAccountsEnforcesExplicitLocatorsAndToggle() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-acc")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let sharedProjectDir = tempDir.appendingPathComponent("shared-repo", isDirectory: true)
+        let uniqueProjectDir = tempDir.appendingPathComponent("juhang-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: sharedProjectDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: uniqueProjectDir, withIntermediateDirectories: true)
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let juhangWS = try XCTUnwrap(projectsModel.createWorkspace(name: "巨航", select: false))
+        let otherWS = try XCTUnwrap(projectsModel.createWorkspace(name: "其他项目", select: true))
+
+        let uniqueProject = try XCTUnwrap(projectsModel.addProject(path: uniqueProjectDir.path, workspaceID: juhangWS.id))
+        _ = try XCTUnwrap(projectsModel.addProject(path: sharedProjectDir.path, workspaceID: juhangWS.id))
+        _ = try XCTUnwrap(projectsModel.addProject(path: sharedProjectDir.path, workspaceID: otherWS.id))
+
+        let secretAdminPassword = "SuperSecretAdmin#2026"
+        XCTAssertTrue(projectsModel.updateWorkspaceAccounts(juhangWS.id, accounts: [
+            WorkspaceAccount(
+                id: "acc-user",
+                label: "普通用户",
+                username: "user@demo.test",
+                password: nil,
+                note: "免密验证码 000000",
+                isDefault: false
+            ),
+            WorkspaceAccount(
+                id: "acc-admin",
+                label: "管理员",
+                username: "admin@demo.test",
+                password: secretAdminPassword,
+                loginURL: "http://localhost:5178/admin/login",
+                note: "租户码 dev",
+                isDefault: true
+            ),
+        ]))
+
+        let config = try XCTUnwrap(projectsModel.createRunConfiguration(
+            projectID: uniqueProject.id,
+            workspaceID: juhangWS.id,
+            name: "SaaS Web",
+            command: "npm run dev -- --port 5178",
+            workingDirectory: uniqueProjectDir.path,
+            webURL: "http://localhost:5178"
+        ))
+        let otherConfig = try XCTUnwrap(projectsModel.createRunConfiguration(
+            workspaceID: otherWS.id,
+            name: "Other Web",
+            command: "npm run dev -- --port 5179",
+            workingDirectory: ""
+        ))
+
+        var allowCredentials = true
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            allowAccountCredentialsProvider: { allowCredentials }
+        )
+
+        // 1. status returns sanitized summaries on workspaces[] (NOT configurations[]) and MUST NEVER contain plaintext password.
+        let statusResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.status.rawValue,
+            workspaceID: juhangWS.id
+        ))
+        XCTAssertTrue(statusResp.ok)
+        let statusData = try LocalControlSocketIO.makeEncoder().encode(statusResp)
+        let statusJSON = String(data: statusData, encoding: .utf8) ?? ""
+        XCTAssertFalse(statusJSON.contains(secretAdminPassword), "status 响应绝不可包含明文密码")
+        let statusObj = try XCTUnwrap(JSONSerialization.jsonObject(with: statusData) as? [String: Any])
+        let statusConfigsJSON = try XCTUnwrap(((statusObj["data"] as? [String: Any])?["status"] as? [String: Any])?["configurations"] as? [[String: Any]])
+        XCTAssertTrue(statusConfigsJSON.allSatisfy { $0["accounts"] == nil }, "configurations[] 不得再包含 accounts 字段")
+
+        let statusAccounts = try XCTUnwrap(statusResp.data?.status?.workspaces.first?.accounts)
+        XCTAssertEqual(statusAccounts.count, 2)
+        XCTAssertEqual(statusAccounts[0].hasPassword, false)
+        XCTAssertEqual(statusAccounts[1].hasPassword, true)
+        XCTAssertEqual(statusAccounts[1].isDefault, true)
+
+        // 2. Missing explicit locator MUST fail closed (never implicitly read selected workspace).
+        let missingLocator = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            revealCredentials: true
+        ))
+        XCTAssertFalse(missingLocator.ok)
+        XCTAssertEqual(missingLocator.error?.code, "invalid_argument")
+
+        // 2b. Blank/whitespace locators MUST fail closed.
+        for blankRequest in [
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceID: "   "),
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceName: ""),
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, projectPath: " \t "),
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, configurationID: "  "),
+        ] {
+            let resp = await handler.handle(blankRequest)
+            XCTAssertFalse(resp.ok)
+            XCTAssertEqual(resp.error?.code, "invalid_argument")
+        }
+
+        // 2c. Conflicting locators (workspaceID vs configurationID in another workspace) MUST fail closed.
+        let conflictResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            workspaceID: juhangWS.id,
+            configurationID: otherConfig.id,
+            revealCredentials: true
+        ))
+        XCTAssertFalse(conflictResp.ok)
+        XCTAssertEqual(conflictResp.error?.code, "invalid_argument")
+
+        // 2d. Project path shared across multiple workspaces MUST fail closed with ambiguous_workspace, unless disambiguated.
+        let ambiguousResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            projectPath: sharedProjectDir.path,
+            revealCredentials: true
+        ))
+        XCTAssertFalse(ambiguousResp.ok)
+        XCTAssertEqual(ambiguousResp.error?.code, "ambiguous_workspace")
+        let ambiguousJSON = String(data: try LocalControlSocketIO.makeEncoder().encode(ambiguousResp), encoding: .utf8) ?? ""
+        XCTAssertFalse(ambiguousJSON.contains(secretAdminPassword))
+
+        let disambiguatedResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            workspaceID: juhangWS.id,
+            projectPath: sharedProjectDir.path
+        ))
+        XCTAssertTrue(disambiguatedResp.ok)
+        XCTAssertEqual(disambiguatedResp.data?.accounts?.workspaceID, juhangWS.id)
+
+        // 3. workspace.accounts via --config and --project without revealCredentials returns masked items.
+        for req in [
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, configurationID: config.id),
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, projectPath: uniqueProjectDir.path),
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceName: "巨航"),
+        ] {
+            let maskedResp = await handler.handle(req)
+            XCTAssertTrue(maskedResp.ok)
+            let maskedPayload = try XCTUnwrap(maskedResp.data?.accounts)
+            XCTAssertEqual(maskedPayload.workspaceID, juhangWS.id)
+            XCTAssertEqual(maskedPayload.workspaceName, "巨航")
+            XCTAssertFalse(maskedPayload.revealed)
+            XCTAssertEqual(maskedPayload.defaultAccountID, "acc-admin")
+            XCTAssertNil(maskedPayload.accounts.first(where: { $0.id == "acc-admin" })?.password)
+            XCTAssertEqual(maskedPayload.accounts.first(where: { $0.id == "acc-admin" })?.hasPassword, true)
+        }
+
+        // 4. workspace.accounts with revealCredentials == true returns plaintext password & supports filtering.
+        let revealedResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            configurationID: config.id,
+            accountQuery: "管理员",
+            revealCredentials: true
+        ))
+        XCTAssertTrue(revealedResp.ok)
+        let revealedPayload = try XCTUnwrap(revealedResp.data?.accounts)
+        XCTAssertTrue(revealedPayload.revealed)
+        XCTAssertEqual(revealedPayload.accounts.count, 1)
+        XCTAssertEqual(revealedPayload.accounts.first?.id, "acc-admin")
+        XCTAssertEqual(revealedPayload.accounts.first?.password, secretAdminPassword)
+
+        // Empty or whitespace-only accountQuery MUST fail closed with invalid_argument (never leak all accounts).
+        for emptyQuery in ["", "   ", "\t\n"] {
+            let blankResp = await handler.handle(LocalControlRequest(
+                action: LocalControlAction.workspaceAccounts.rawValue,
+                workspaceID: juhangWS.id,
+                accountQuery: emptyQuery,
+                revealCredentials: true
+            ))
+            XCTAssertFalse(blankResp.ok)
+            XCTAssertEqual(blankResp.error?.code, "invalid_argument")
+            XCTAssertNil(blankResp.data)
+            let blankJSON = String(data: try LocalControlSocketIO.makeEncoder().encode(blankResp), encoding: .utf8) ?? ""
+            XCTAssertFalse(blankJSON.contains(secretAdminPassword), "空白 accountQuery 绝不可泄露任何明文密码")
+        }
+
+        // Unknown accountQuery returns account_not_found.
+        let missingResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            workspaceID: juhangWS.id,
+            accountQuery: "nonexistent"
+        ))
+        XCTAssertFalse(missingResp.ok)
+        XCTAssertEqual(missingResp.error?.code, "account_not_found")
+
+        // 5. Turning off allowAccountCredentials blocks revealCredentials == true while allowing masked queries.
+        allowCredentials = false
+        let deniedResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            workspaceID: juhangWS.id,
+            revealCredentials: true
+        ))
+        XCTAssertFalse(deniedResp.ok)
+        XCTAssertEqual(deniedResp.error?.code, "credentials_disabled")
+        let deniedJSON = String(data: try LocalControlSocketIO.makeEncoder().encode(deniedResp), encoding: .utf8) ?? ""
+        XCTAssertFalse(deniedJSON.contains(secretAdminPassword))
+
+        let maskedWhileDisabled = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            workspaceID: juhangWS.id,
+            revealCredentials: false
+        ))
+        XCTAssertTrue(maskedWhileDisabled.ok)
+        XCTAssertEqual(maskedWhileDisabled.data?.accounts?.accounts.count, 2)
+        XCTAssertNil(maskedWhileDisabled.data?.accounts?.accounts[1].password)
+    }
+
+    @MainActor
+    func testWorkspaceAccountsFailsClosedOnDuplicateWorkspaceNamesAndDisambiguatesWithConfig() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-dupws")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+
+        let ws1 = try XCTUnwrap(projectsModel.createWorkspace(name: "同名工作区", select: true))
+        let ws2 = try XCTUnwrap(projectsModel.createWorkspace(name: "同名工作区", select: false))
+        let secret1 = "DupWorkspaceSecret#1"
+        let secret2 = "DupWorkspaceSecret#2"
+        XCTAssertTrue(projectsModel.updateWorkspaceAccounts(ws1.id, accounts: [
+            WorkspaceAccount(id: "acc-ws1", label: "一区管理", username: "ws1@test.local", password: secret1, isDefault: true),
+        ]))
+        XCTAssertTrue(projectsModel.updateWorkspaceAccounts(ws2.id, accounts: [
+            WorkspaceAccount(id: "acc-ws2", label: "二区管理", username: "ws2@test.local", password: secret2, isDefault: true),
+        ]))
+        let cfg2 = try XCTUnwrap(projectsModel.createRunConfiguration(
+            workspaceID: ws2.id,
+            name: "WS2 Backend",
+            command: "npm run dev",
+            workingDirectory: tempDir.path
+        ))
+
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            allowAccountCredentialsProvider: { true }
+        )
+
+        // Passing duplicate workspace name via --workspace or --workspace-name MUST fail closed without leaking passwords.
+        for ambiguousReq in [
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceID: "同名工作区", revealCredentials: true),
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceName: "同名工作区", revealCredentials: true),
+        ] {
+            let resp = await handler.handle(ambiguousReq)
+            XCTAssertFalse(resp.ok)
+            XCTAssertEqual(resp.error?.code, "ambiguous_workspace")
+            let raw = String(data: try LocalControlSocketIO.makeEncoder().encode(resp), encoding: .utf8) ?? ""
+            XCTAssertFalse(raw.contains(secret1))
+            XCTAssertFalse(raw.contains(secret2))
+        }
+
+        // Combining duplicate workspace name with --config belonging to ws2 MUST disambiguate cleanly.
+        for disambiguatedReq in [
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceID: "同名工作区", configurationID: cfg2.id, revealCredentials: true),
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceName: "同名工作区", configurationID: cfg2.id, revealCredentials: true),
+        ] {
+            let resp = await handler.handle(disambiguatedReq)
+            XCTAssertTrue(resp.ok)
+            let payload = try XCTUnwrap(resp.data?.accounts)
+            XCTAssertEqual(payload.workspaceID, ws2.id)
+            XCTAssertEqual(payload.accounts.count, 1)
+            XCTAssertEqual(payload.accounts.first?.password, secret2)
+            let raw = String(data: try LocalControlSocketIO.makeEncoder().encode(resp), encoding: .utf8) ?? ""
+            XCTAssertFalse(raw.contains(secret1))
+        }
+    }
+
+    @MainActor
+    func testWorkspaceAccountsProjectPathCanonicalizesSymlinksAndDetectsCrossWorkspaceConfigAmbiguity() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-sym")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let realDir = tempDir.appendingPathComponent("real-app", isDirectory: true)
+        let symlinkDir = tempDir.appendingPathComponent("link-app", isDirectory: false)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: realDir)
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let wsConfigOnly = try XCTUnwrap(projectsModel.createWorkspace(name: "独立配置工作区", select: false))
+        let secretA = "SymlinkConfigSecret#A"
+        XCTAssertTrue(projectsModel.updateWorkspaceAccounts(wsConfigOnly.id, accounts: [
+            WorkspaceAccount(id: "acc-a", label: "A", username: "a@local.test", password: secretA, isDefault: true),
+        ]))
+        _ = try XCTUnwrap(projectsModel.createRunConfiguration(
+            workspaceID: wsConfigOnly.id,
+            name: "Standalone via Symlink",
+            command: "npm run dev",
+            workingDirectory: symlinkDir.path
+        ))
+
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            allowAccountCredentialsProvider: { true }
+        )
+
+        // 1. Standalone config whose workingDirectory is a symlink MUST match --project using the real path.
+        let matchedViaReal = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            projectPath: realDir.path,
+            revealCredentials: true
+        ))
+        XCTAssertTrue(matchedViaReal.ok)
+        XCTAssertEqual(matchedViaReal.data?.accounts?.workspaceID, wsConfigOnly.id)
+        XCTAssertEqual(matchedViaReal.data?.accounts?.accounts.first?.password, secretA)
+
+        // 2. Adding a ProjectRecord for the same path in workspace B MUST make --project ambiguous (fail-closed).
+        let wsProject = try XCTUnwrap(projectsModel.createWorkspace(name: "项目记录工作区", select: false))
+        let secretB = "ProjectRecordSecret#B"
+        XCTAssertTrue(projectsModel.updateWorkspaceAccounts(wsProject.id, accounts: [
+            WorkspaceAccount(id: "acc-b", label: "B", username: "b@local.test", password: secretB, isDefault: true),
+        ]))
+        _ = try XCTUnwrap(projectsModel.addProject(path: realDir.path, workspaceID: wsProject.id))
+
+        let ambiguousResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            projectPath: realDir.path,
+            revealCredentials: true
+        ))
+        XCTAssertFalse(ambiguousResp.ok)
+        XCTAssertEqual(ambiguousResp.error?.code, "ambiguous_workspace")
+        let ambiguousRaw = String(data: try LocalControlSocketIO.makeEncoder().encode(ambiguousResp), encoding: .utf8) ?? ""
+        XCTAssertFalse(ambiguousRaw.contains(secretA))
+        XCTAssertFalse(ambiguousRaw.contains(secretB))
+
+        // Disambiguating with explicit workspaceID succeeds for workspace B.
+        let disambiguated = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            workspaceID: wsProject.id,
+            projectPath: realDir.path,
+            revealCredentials: true
+        ))
+        XCTAssertTrue(disambiguated.ok)
+        XCTAssertEqual(disambiguated.data?.accounts?.workspaceID, wsProject.id)
+        XCTAssertEqual(disambiguated.data?.accounts?.accounts.first?.password, secretB)
     }
 
     // MARK: - Dual-Source Port Extraction & Safe Recommendation
@@ -714,9 +1079,17 @@ final class LocalControlServerTests: XCTestCase {
             scanLocalServices: { [] }
         )
         XCTAssertTrue(controller.isEnabled)
+        XCTAssertTrue(controller.allowAccountCredentials, "允许 AI 读取账号凭证开关应默认开启")
         controller.startIfEnabled()
         XCTAssertTrue(controller.isListening)
         XCTAssertTrue(FileManager.default.fileExists(atPath: socketURL.path))
+
+        controller.setAllowAccountCredentials(false)
+        XCTAssertFalse(controller.allowAccountCredentials)
+        XCTAssertEqual(
+            defaults.object(forKey: LocalControlConfiguration.allowAccountCredentialsDefaultsKey) as? Bool,
+            false
+        )
 
         controller.setEnabled(false)
         XCTAssertFalse(controller.isEnabled)
@@ -789,7 +1162,7 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertEqual(ping.status, 0, ping.stderr)
         let pingResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(ping.stdout.utf8))
         XCTAssertTrue(pingResp.ok)
-        XCTAssertEqual(pingResp.data?.ping?.schemaVersion, 9)
+        XCTAssertEqual(pingResp.data?.ping?.schemaVersion, 10)
 
         // 2. workspace create + config create + port find
         let ws = try await runCLI(["workspace", "create", "--name", "E2E Workspace", "--json"])
@@ -807,6 +1180,108 @@ final class LocalControlServerTests: XCTestCase {
             "--json",
         ])
         XCTAssertEqual(cfg.status, 0, cfg.stderr)
+        let cfgResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(cfg.stdout.utf8))
+        let webCfgID = try XCTUnwrap(cfgResp.data?.configurationMutation?.configuration.id)
+        XCTAssertEqual(cfgResp.data?.configurationMutation?.configuration.webURL, "http://localhost:14321")
+
+        let workerCfg = try await runCLI([
+            "config", "create",
+            "--workspace", wsID,
+            "--name", "Background Worker",
+            "--command", "node worker.js",
+            "--cwd", tempDir.path,
+            "--json",
+        ])
+        XCTAssertEqual(workerCfg.status, 0, workerCfg.stderr)
+        let workerCfgResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(workerCfg.stdout.utf8))
+        let workerCfgID = try XCTUnwrap(workerCfgResp.data?.configurationMutation?.configuration.id)
+        XCTAssertNil(workerCfgResp.data?.configurationMutation?.configuration.webURL)
+
+        // 2b. Verify status/list JSON returns webURL (and omits it when absent, without adding resolvedWebURL)
+        let statusJSON = try await runCLI(["status", "--workspace", wsID, "--json"])
+        XCTAssertEqual(statusJSON.status, 0, statusJSON.stderr)
+        let statusResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(statusJSON.stdout.utf8))
+        let statusConfigs = try XCTUnwrap(statusResp.data?.status?.configurations)
+        XCTAssertEqual(statusConfigs.first(where: { $0.id == webCfgID })?.webURL, "http://localhost:14321")
+        XCTAssertNil(statusConfigs.first(where: { $0.id == workerCfgID })?.webURL)
+        let statusRootObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(statusJSON.stdout.utf8)) as? [String: Any])
+        let statusDataObj = try XCTUnwrap(statusRootObj["data"] as? [String: Any])
+        let statusPayloadObj = try XCTUnwrap(statusDataObj["status"] as? [String: Any])
+        let rawConfigs = try XCTUnwrap(statusPayloadObj["configurations"] as? [[String: Any]])
+        let rawWebCfg = try XCTUnwrap(rawConfigs.first(where: { ($0["id"] as? String) == webCfgID }))
+        let rawWorkerCfg = try XCTUnwrap(rawConfigs.first(where: { ($0["id"] as? String) == workerCfgID }))
+        XCTAssertEqual(rawWebCfg["webURL"] as? String, "http://localhost:14321")
+        XCTAssertNil(rawWebCfg["resolvedWebURL"])
+        XCTAssertFalse(rawWorkerCfg.keys.contains("webURL"), "未配置关联网页时 JSON 应省略 webURL 键")
+
+        let listJSON = try await runCLI(["list", "--workspace", wsID, "--json"])
+        XCTAssertEqual(listJSON.status, 0, listJSON.stderr)
+        let listResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(listJSON.stdout.utf8))
+        let listConfigs = try XCTUnwrap(listResp.data?.status?.configurations)
+        XCTAssertEqual(listConfigs.first(where: { $0.id == webCfgID })?.webURL, "http://localhost:14321")
+        XCTAssertNil(listConfigs.first(where: { $0.id == workerCfgID })?.webURL)
+
+        // 2c. Verify plain-text status/list/start/restart/stop/config output shows webURL only when present
+        let createWebReuseText = try await runCLI([
+            "config", "create",
+            "--workspace", wsID,
+            "--name", "Web Dev",
+            "--command", "npm run dev -- --port 14321",
+            "--cwd", tempDir.path,
+            "--web-url", "http://localhost:14321",
+        ])
+        XCTAssertEqual(createWebReuseText.status, 0, createWebReuseText.stderr)
+        XCTAssertTrue(createWebReuseText.stdout.contains("| 网页: http://localhost:14321"), "config create 纯文本应展示关联网页：\(createWebReuseText.stdout)")
+
+        let createWorkerReuseText = try await runCLI([
+            "config", "create",
+            "--workspace", wsID,
+            "--name", "Background Worker",
+            "--command", "node worker.js",
+            "--cwd", tempDir.path,
+        ])
+        XCTAssertEqual(createWorkerReuseText.status, 0, createWorkerReuseText.stderr)
+        XCTAssertFalse(createWorkerReuseText.stdout.contains("网页:"), "未配置 webURL 时 config create 纯文本不得输出冗余字段：\(createWorkerReuseText.stdout)")
+        let statusText = try await runCLI(["status", "--workspace", wsID])
+        XCTAssertEqual(statusText.status, 0, statusText.stderr)
+        let statusLines = statusText.stdout.components(separatedBy: "\n")
+        let webStatusLine = try XCTUnwrap(statusLines.first(where: { $0.contains(webCfgID) }))
+        let workerStatusLine = try XCTUnwrap(statusLines.first(where: { $0.contains(workerCfgID) }))
+        XCTAssertTrue(webStatusLine.contains("| 网页: http://localhost:14321"), "status 纯文本应展示关联网页：\(webStatusLine)")
+        XCTAssertFalse(workerStatusLine.contains("网页:"), "未配置 webURL 时 status 纯文本不得输出冗余字段：\(workerStatusLine)")
+
+        let listText = try await runCLI(["list", "--workspace", wsID])
+        XCTAssertEqual(listText.status, 0, listText.stderr)
+        let listLines = listText.stdout.components(separatedBy: "\n")
+        let webListLine = try XCTUnwrap(listLines.first(where: { $0.contains(webCfgID) }))
+        let workerListLine = try XCTUnwrap(listLines.first(where: { $0.contains(workerCfgID) }))
+        XCTAssertTrue(webListLine.contains("| 网页: http://localhost:14321"), "list 纯文本应展示关联网页：\(webListLine)")
+        XCTAssertFalse(workerListLine.contains("网页:"), "未配置 webURL 时 list 纯文本不得输出冗余字段：\(workerListLine)")
+
+        let startWebText = try await runCLI(["start", webCfgID, "--wait", "0.2"])
+        XCTAssertEqual(startWebText.status, 0, startWebText.stderr)
+        XCTAssertTrue(startWebText.stdout.contains("| 网页: http://localhost:14321"), "start 纯文本应展示关联网页：\(startWebText.stdout)")
+
+        let restartWebText = try await runCLI(["restart", webCfgID, "--wait", "0.2"])
+        XCTAssertEqual(restartWebText.status, 0, restartWebText.stderr)
+        XCTAssertTrue(restartWebText.stdout.contains("| 网页: http://localhost:14321"), "restart 纯文本应展示关联网页：\(restartWebText.stdout)")
+
+        let stopWebText = try await runCLI(["stop", webCfgID])
+        XCTAssertEqual(stopWebText.status, 0, stopWebText.stderr)
+        XCTAssertTrue(stopWebText.stdout.contains("| 网页: http://localhost:14321"), "stop 纯文本应展示关联网页：\(stopWebText.stdout)")
+
+        let startWorkerText = try await runCLI(["start", workerCfgID, "--wait", "0.2"])
+        XCTAssertEqual(startWorkerText.status, 0, startWorkerText.stderr)
+        XCTAssertFalse(startWorkerText.stdout.contains("网页:"), "未配置 webURL 时 start 纯文本不得输出冗余字段：\(startWorkerText.stdout)")
+        _ = try await runCLI(["stop", workerCfgID])
+
+        let updateWebText = try await runCLI(["config", "update", "--id", webCfgID, "--web-url", "http://localhost:14321"])
+        XCTAssertEqual(updateWebText.status, 0, updateWebText.stderr)
+        XCTAssertTrue(updateWebText.stdout.contains("| 网页: http://localhost:14321"), "config update 纯文本应展示关联网页：\(updateWebText.stdout)")
+
+        let updateWorkerText = try await runCLI(["config", "update", "--id", workerCfgID, "--name", "Background Worker"])
+        XCTAssertEqual(updateWorkerText.status, 0, updateWorkerText.stderr)
+        XCTAssertFalse(updateWorkerText.stdout.contains("网页:"), "未配置 webURL 时 config update 纯文本不得输出冗余字段：\(updateWorkerText.stdout)")
 
         let portFind = try await runCLI(["port", "find", "--prefer", "14321", "--start", "14320", "--end", "14330", "--json"])
         XCTAssertEqual(portFind.status, 0, portFind.stderr)
@@ -871,6 +1346,181 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertEqual(bareInstall.status, 0, bareInstall.stderr)
         let bareInstallReport = try LocalControlSocketIO.makeDecoder().decode(SkillInstallationReport.self, from: Data(bareInstall.stdout.utf8))
         XCTAssertEqual(bareInstallReport.primaryState, .upToDate)
+    }
+
+    @MainActor
+    func testBundledCLIAccountsSubcommandRespectsRedactionRevealAndControllerToggle() async throws {
+        let testBundleURL = Bundle(for: Self.self).bundleURL
+        let appBundleURL = testBundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cliBinaryURL = appBundleURL.appendingPathComponent("Contents/Helpers/devenv")
+        guard FileManager.default.isExecutableFile(atPath: cliBinaryURL.path) else {
+            return XCTFail("未找到打包进 DevEnv.app 的 CLI 可执行文件：\(cliBinaryURL.path)")
+        }
+
+        let tempDir = try makeShortTempDir(prefix: "devenv-cli-acc")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "DevEnvTests.CLIAccounts.\(UUID().uuidString)"))
+        let socketURL = tempDir.appendingPathComponent("acc.sock")
+
+        let secretPassword = "CliSecretPassword!998"
+        let projectDir = tempDir.appendingPathComponent("console-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        let ws = try XCTUnwrap(projectsModel.createWorkspace(name: "巨航测试", select: true))
+        let otherWS = try XCTUnwrap(projectsModel.createWorkspace(name: "隔离工作区", select: false))
+        let project = try XCTUnwrap(projectsModel.addProject(path: projectDir.path, workspaceID: ws.id))
+        XCTAssertTrue(projectsModel.updateWorkspaceAccounts(ws.id, accounts: [
+            WorkspaceAccount(
+                id: "acc-1",
+                label: "超级管理员",
+                username: "root@local.test",
+                password: secretPassword,
+                loginURL: "http://localhost:14555/login",
+                note: "短信验证码 666666",
+                isDefault: true
+            ),
+            WorkspaceAccount(
+                id: "acc-2",
+                label: "只读成员",
+                username: "viewer@local.test",
+                password: nil,
+                isDefault: false
+            ),
+        ]))
+        let config = try XCTUnwrap(projectsModel.createRunConfiguration(
+            projectID: project.id,
+            workspaceID: ws.id,
+            name: "Admin Console",
+            command: "npm run dev -- --port 14555",
+            workingDirectory: projectDir.path,
+            webURL: "http://localhost:14555"
+        ))
+        let otherConfig = try XCTUnwrap(projectsModel.createRunConfiguration(
+            workspaceID: otherWS.id,
+            name: "Other Console",
+            command: "npm run dev -- --port 14556",
+            workingDirectory: tempDir.path
+        ))
+
+        let controller = LocalControlController(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            socketURL: socketURL,
+            defaults: defaults,
+            scanLocalServices: { [] }
+        )
+        controller.startIfEnabled()
+        defer { controller.stop() }
+
+        let socketPath = socketURL.path
+        func runCLI(_ arguments: [String]) async throws -> (status: Int32, stdout: String, stderr: String) {
+            try await Task.detached {
+                let process = Process()
+                process.executableURL = cliBinaryURL
+                process.arguments = arguments
+                var env = ProcessInfo.processInfo.environment
+                env["DEVENV_SOCKET"] = socketPath
+                env["DEVENV_NO_LAUNCH"] = "1"
+                process.environment = env
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                process.standardOutput = outPipe
+                process.standardError = errPipe
+                try process.run()
+                process.waitUntilExit()
+                let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                return (process.terminationStatus, stdout, stderr)
+            }.value
+        }
+
+        // 1. status (plain text & JSON) shows sanitized summary on workspace line (not config line) and NEVER prints plaintext password.
+        let statusText = try await runCLI(["status", "--workspace", ws.id])
+        XCTAssertEqual(statusText.status, 0, statusText.stderr)
+        XCTAssertTrue(statusText.stdout.contains("巨航测试 [\(ws.id)] | 账号: 2 个（优先: 超级管理员*）"), statusText.stdout)
+        XCTAssertTrue(statusText.stdout.contains("| 网页: http://localhost:14555"), statusText.stdout)
+        XCTAssertFalse(statusText.stdout.contains(secretPassword))
+
+        let statusJSON = try await runCLI(["status", "--workspace", ws.id, "--json"])
+        XCTAssertEqual(statusJSON.status, 0, statusJSON.stderr)
+        XCTAssertFalse(statusJSON.stdout.contains(secretPassword))
+
+        // 1b. accounts without any explicit locator MUST fail closed.
+        let missingLocatorCLI = try await runCLI(["accounts", "--reveal", "--json"])
+        XCTAssertNotEqual(missingLocatorCLI.status, 0)
+        XCTAssertFalse(missingLocatorCLI.stdout.contains(secretPassword))
+        XCTAssertFalse(missingLocatorCLI.stderr.contains(secretPassword))
+
+        // 1c. Conflicting locators MUST fail closed.
+        let conflictCLI = try await runCLI(["accounts", "--workspace", ws.id, "--config", otherConfig.id, "--reveal", "--json"])
+        XCTAssertNotEqual(conflictCLI.status, 0)
+        XCTAssertFalse(conflictCLI.stdout.contains(secretPassword))
+
+        // 2. accounts without --reveal (via --workspace, --project, --config, positional name) masks password.
+        let accountsMaskedText = try await runCLI(["accounts", "--workspace", ws.id])
+        XCTAssertEqual(accountsMaskedText.status, 0, accountsMaskedText.stderr)
+        XCTAssertTrue(accountsMaskedText.stdout.contains("[工作区: 巨航测试] 关联账号（2）"), accountsMaskedText.stdout)
+        XCTAssertTrue(accountsMaskedText.stdout.contains("[默认] 超级管理员 (root@local.test)"), accountsMaskedText.stdout)
+        XCTAssertTrue(accountsMaskedText.stdout.contains("已配置（使用 --reveal 查看）"), accountsMaskedText.stdout)
+        XCTAssertFalse(accountsMaskedText.stdout.contains(secretPassword))
+
+        for maskedArgs in [
+            ["accounts", "--workspace", ws.id, "--json"],
+            ["accounts", "巨航测试", "--json"],
+            ["accounts", "--project", projectDir.path, "--json"],
+            ["accounts", "--config", config.id, "--json"],
+        ] {
+            let accountsMaskedJSON = try await runCLI(maskedArgs)
+            XCTAssertEqual(accountsMaskedJSON.status, 0, accountsMaskedJSON.stderr)
+            XCTAssertFalse(accountsMaskedJSON.stdout.contains(secretPassword))
+            let maskedDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(accountsMaskedJSON.stdout.utf8))
+            XCTAssertEqual(maskedDecoded.data?.accounts?.workspaceID, ws.id)
+            XCTAssertEqual(maskedDecoded.data?.accounts?.revealed, false)
+            XCTAssertEqual(maskedDecoded.data?.accounts?.defaultAccountID, "acc-1")
+            XCTAssertNil(maskedDecoded.data?.accounts?.accounts.first?.password)
+        }
+
+        // 3. accounts with --reveal and --account returns plaintext password when setting is ON.
+        let accountsRevealedJSON = try await runCLI(["accounts", "--config", config.id, "--account", "超级管理员", "--reveal", "--json"])
+        XCTAssertEqual(accountsRevealedJSON.status, 0, accountsRevealedJSON.stderr)
+        let revealedDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(accountsRevealedJSON.stdout.utf8))
+        XCTAssertEqual(revealedDecoded.data?.accounts?.revealed, true)
+        XCTAssertEqual(revealedDecoded.data?.accounts?.accounts.count, 1)
+        XCTAssertEqual(revealedDecoded.data?.accounts?.accounts.first?.password, secretPassword)
+
+        let accountsRevealedText = try await runCLI(["accounts", "--workspace", ws.id, "--account", "acc-1", "--reveal"])
+        XCTAssertEqual(accountsRevealedText.status, 0, accountsRevealedText.stderr)
+        XCTAssertTrue(accountsRevealedText.stdout.contains("密码: \(secretPassword)"), accountsRevealedText.stdout)
+
+        // 3b. Empty or whitespace-only --account or locator MUST fail closed and never leak passwords.
+        for badArgs in [
+            ["accounts", "--workspace", ws.id, "--account", "", "--reveal", "--json"],
+            ["accounts", "--workspace", ws.id, "--account", "   ", "--reveal", "--json"],
+            ["accounts", "--workspace", "   ", "--reveal", "--json"],
+            ["accounts", "   ", "--reveal", "--json"],
+        ] {
+            let blankCLI = try await runCLI(badArgs)
+            XCTAssertNotEqual(blankCLI.status, 0)
+            XCTAssertFalse(blankCLI.stdout.contains(secretPassword))
+            XCTAssertFalse(blankCLI.stderr.contains(secretPassword))
+            let blankDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(blankCLI.stdout.utf8))
+            XCTAssertFalse(blankDecoded.ok)
+            XCTAssertNil(blankDecoded.data)
+        }
+
+        // 4. Turning off the settings toggle rejects --reveal while keeping non-reveal working.
+        controller.setAllowAccountCredentials(false)
+
+        let deniedJSON = try await runCLI(["accounts", "--workspace", ws.id, "--reveal", "--json"])
+        XCTAssertNotEqual(deniedJSON.status, 0)
+        XCTAssertFalse(deniedJSON.stdout.contains(secretPassword))
+        let deniedDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(deniedJSON.stdout.utf8))
+        XCTAssertFalse(deniedDecoded.ok)
+        XCTAssertEqual(deniedDecoded.error?.code, "credentials_disabled")
+
+        let stillMaskedJSON = try await runCLI(["accounts", "--workspace", ws.id, "--json"])
+        XCTAssertEqual(stillMaskedJSON.status, 0, stillMaskedJSON.stderr)
+        XCTAssertFalse(stillMaskedJSON.stdout.contains(secretPassword))
     }
 }
 

@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import DevEnv
 
@@ -1470,5 +1471,452 @@ final class ProjectRecordsTests: XCTestCase {
         let document = try ProjectRecordStore(fileURL: fileURL).load()
         XCTAssertEqual(document.schemaVersion, ProjectRecordDocument.currentSchemaVersion)
         XCTAssertNil(document.records.first?.environmentInjectionCommand)
+    }
+
+    func testVersionNineDocumentMigratesToTenWithEmptyAccountsAndRejectsFutureSchema() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("records.json")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(#"""
+        {
+          "schemaVersion": 9,
+          "records": [],
+          "ignoredProjects": [],
+          "runConfigurations": [{
+            "id": "cfg-v9",
+            "workspaceID": "default",
+            "name": "Web Dev",
+            "command": "npm run dev",
+            "workingDirectory": "/tmp",
+            "webURL": "http://localhost:3000",
+            "autoOpenWeb": false,
+            "autoOpenWebDelaySeconds": 2,
+            "isEnabled": true
+          }],
+          "workspaces": [{"id": "default", "name": "默认工作区"}],
+          "selectedWorkspaceID": "default"
+        }
+        """#.utf8).write(to: fileURL)
+
+        let store = ProjectRecordStore(fileURL: fileURL)
+        let migrated = try store.load()
+        XCTAssertEqual(migrated.schemaVersion, 10)
+        XCTAssertEqual(migrated.runConfigurations.first?.id, "cfg-v9")
+        XCTAssertEqual(migrated.workspaces.first?.accounts, [])
+
+        // Persisted file should be upgraded to schemaVersion 10 with tightened permissions.
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.schemaVersion, 10)
+        XCTAssertEqual(reloaded.workspaces.first?.accounts, [])
+
+        // Future schema (v11) must be rejected with incompatibleSchema.
+        let futureURL = directory.appendingPathComponent("future.json")
+        try Data(#"{"schemaVersion":11,"records":[],"ignoredProjects":[],"runConfigurations":[],"workspaces":[],"selectedWorkspaceID":""}"#.utf8).write(to: futureURL)
+        XCTAssertThrowsError(try ProjectRecordStore(fileURL: futureURL).load()) { error in
+            guard case ProjectRecordStoreError.incompatibleSchema(11) = error else {
+                return XCTFail("期望 incompatibleSchema(11)，实际为 \(error)")
+            }
+        }
+    }
+
+    func testLegacyVersionTenConfigurationAccountsLiftToWorkspaceAndRewriteCleanly() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devenv-legacy-v10-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fileURL = directory.appendingPathComponent("project-records.json")
+
+        let legacyJSON = #"""
+        {
+          "schemaVersion": 10,
+          "records": [],
+          "ignoredProjects": [],
+          "workspaces": [
+            {"id": "ws-juhang", "name": "巨航"},
+            {"id": "default", "name": "默认工作区"}
+          ],
+          "selectedWorkspaceID": "ws-juhang",
+          "runConfigurations": [
+            {
+              "id": "cfg-backend",
+              "workspaceID": "ws-juhang",
+              "name": "巨航 web 后端",
+              "command": "npm run dev",
+              "workingDirectory": "/tmp",
+              "webURL": "http://localhost:8080",
+              "autoOpenWeb": false,
+              "autoOpenWebDelaySeconds": 2,
+              "isEnabled": true,
+              "accounts": [
+                {
+                  "id": "acc-shared-id",
+                  "label": "管理员",
+                  "username": "juhang_admin",
+                  "password": "  pass-123  ",
+                  "note": "验证码 8888",
+                  "isDefault": true
+                }
+              ]
+            },
+            {
+              "id": "cfg-frontend",
+              "workspaceID": "ws-juhang",
+              "name": "巨航 web 前端",
+              "command": "vite",
+              "workingDirectory": "/tmp",
+              "webURL": "http://localhost:5173",
+              "autoOpenWeb": false,
+              "autoOpenWebDelaySeconds": 2,
+              "isEnabled": true,
+              "accounts": [
+                {
+                  "id": "acc-shared-id",
+                  "label": "普通用户",
+                  "username": "juhang_user",
+                  "password": "user-pass",
+                  "loginURL": "http://localhost:5173/login",
+                  "isDefault": true
+                }
+              ]
+            },
+            {
+              "id": "cfg-default",
+              "workspaceID": "default",
+              "name": "Other",
+              "command": "echo ok",
+              "workingDirectory": "/tmp",
+              "autoOpenWeb": false,
+              "autoOpenWebDelaySeconds": 2,
+              "isEnabled": true,
+              "accounts": []
+            }
+          ]
+        }
+        """#
+        try Data(legacyJSON.utf8).write(to: fileURL)
+
+        let store = ProjectRecordStore(fileURL: fileURL)
+        let migrated = try store.load()
+        XCTAssertEqual(migrated.schemaVersion, 10)
+
+        let juhang = try XCTUnwrap(migrated.workspaces.first(where: { $0.id == "ws-juhang" }))
+        XCTAssertEqual(juhang.accounts.count, 2)
+        XCTAssertEqual(juhang.accounts[0].id, "acc-shared-id")
+        XCTAssertEqual(juhang.accounts[0].username, "juhang_admin")
+        XCTAssertEqual(juhang.accounts[0].password, "  pass-123  ")
+        XCTAssertNil(juhang.accounts[0].loginURL, "迁移不得强行把配置 webURL 回填到 account.loginURL")
+        XCTAssertEqual(juhang.accounts[0].note, "验证码 8888")
+        XCTAssertTrue(juhang.accounts[0].isDefault)
+
+        XCTAssertNotEqual(juhang.accounts[1].id, "acc-shared-id", "跨配置合并时冲突 ID 必须重新生成")
+        XCTAssertEqual(juhang.accounts[1].username, "juhang_user")
+        XCTAssertEqual(juhang.accounts[1].loginURL, "http://localhost:5173/login")
+        XCTAssertFalse(juhang.accounts[1].isDefault, "工作区内合并后最多保留 1 个默认账号")
+
+        let defaultWS = try XCTUnwrap(migrated.workspaces.first(where: { $0.id == "default" }))
+        XCTAssertTrue(defaultWS.accounts.isEmpty)
+
+        // Verify disk file was atomically rewritten cleanly with workspace.accounts and without runConfigurations[].accounts.
+        let persistedData = try Data(contentsOf: fileURL)
+        let jsonObject = try XCTUnwrap(JSONSerialization.jsonObject(with: persistedData) as? [String: Any])
+        let persistedConfigs = try XCTUnwrap(jsonObject["runConfigurations"] as? [[String: Any]])
+        XCTAssertTrue(persistedConfigs.allSatisfy { $0["accounts"] == nil }, "回写后的运行配置不得再包含旧配置级 accounts 字段")
+        let persistedWorkspaces = try XCTUnwrap(jsonObject["workspaces"] as? [[String: Any]])
+        let persistedJuhang = try XCTUnwrap(persistedWorkspaces.first(where: { ($0["id"] as? String) == "ws-juhang" }))
+        let persistedAccounts = try XCTUnwrap(persistedJuhang["accounts"] as? [[String: Any]])
+        XCTAssertEqual(persistedAccounts.count, 2)
+
+        var fileStat = stat()
+        XCTAssertEqual(lstat(fileURL.path, &fileStat), 0)
+        XCTAssertEqual(fileStat.st_mode & 0o777, 0o600)
+
+        // Corrupt legacy v10 account must fail with .corrupt without overwriting original file.
+        let corruptURL = directory.appendingPathComponent("corrupt-legacy-v10.json")
+        let corruptBytes = Data(#"""
+        {
+          "schemaVersion": 10,
+          "records": [],
+          "ignoredProjects": [],
+          "workspaces": [{"id": "default", "name": "默认工作区"}],
+          "selectedWorkspaceID": "default",
+          "runConfigurations": [{
+            "id": "cfg-bad",
+            "workspaceID": "default",
+            "name": "Bad",
+            "command": "echo ok",
+            "workingDirectory": "/tmp",
+            "accounts": [{"id": "acc-1", "username": "   ", "isDefault": false}]
+          }]
+        }
+        """#.utf8)
+        try corruptBytes.write(to: corruptURL)
+        XCTAssertThrowsError(try ProjectRecordStore(fileURL: corruptURL).load())
+        XCTAssertEqual(try Data(contentsOf: corruptURL), corruptBytes, "损坏的旧 v10 文件绝不得被覆写")
+    }
+
+    func testLegacyVersionTenLiftingDeduplicatesSameIDSameContentAndPreservesDifferentContent() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devenv-legacy-dedup-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fileURL = directory.appendingPathComponent("project-records.json")
+
+        let legacyJSON = #"""
+        {
+          "schemaVersion": 10,
+          "records": [],
+          "ignoredProjects": [],
+          "workspaces": [
+            {
+              "id": "ws-dedup",
+              "name": "同ID去重",
+              "accounts": [
+                {
+                  "id": "acc-same",
+                  "label": "管理员",
+                  "username": "admin@dedup.local",
+                  "password": "same-password",
+                  "loginURL": "http://localhost:3000/login",
+                  "note": "验证码 1111",
+                  "isDefault": false
+                }
+              ]
+            },
+            {
+              "id": "ws-diff",
+              "name": "同ID不同内容"
+            }
+          ],
+          "selectedWorkspaceID": "ws-dedup",
+          "runConfigurations": [
+            {
+              "id": "cfg-dedup-1",
+              "workspaceID": "ws-dedup",
+              "name": "Web 1",
+              "command": "npm run dev",
+              "workingDirectory": "/tmp",
+              "accounts": [
+                {
+                  "id": "acc-same",
+                  "label": "管理员",
+                  "username": "admin@dedup.local",
+                  "password": "same-password",
+                  "loginURL": "http://localhost:3000/login",
+                  "note": "验证码 1111",
+                  "isDefault": true
+                }
+              ]
+            },
+            {
+              "id": "cfg-dedup-2",
+              "workspaceID": "ws-dedup",
+              "name": "Web 2",
+              "command": "npm run dev",
+              "workingDirectory": "/tmp",
+              "accounts": [
+                {
+                  "id": "acc-same",
+                  "label": "管理员",
+                  "username": "admin@dedup.local",
+                  "password": "same-password",
+                  "loginURL": "http://localhost:3000/login",
+                  "note": "验证码 1111",
+                  "isDefault": false
+                }
+              ]
+            },
+            {
+              "id": "cfg-diff-1",
+              "workspaceID": "ws-diff",
+              "name": "Diff 1",
+              "command": "npm run dev",
+              "workingDirectory": "/tmp",
+              "accounts": [
+                {
+                  "id": "acc-collide",
+                  "label": "角色A",
+                  "username": "user-a",
+                  "password": "pass-a",
+                  "isDefault": true
+                }
+              ]
+            },
+            {
+              "id": "cfg-diff-2",
+              "workspaceID": "ws-diff",
+              "name": "Diff 2",
+              "command": "npm run dev",
+              "workingDirectory": "/tmp",
+              "accounts": [
+                {
+                  "id": "acc-collide",
+                  "label": "角色B",
+                  "username": "user-b",
+                  "password": "pass-b",
+                  "isDefault": true
+                }
+              ]
+            }
+          ]
+        }
+        """#
+        try Data(legacyJSON.utf8).write(to: fileURL)
+
+        let migrated = try ProjectRecordStore(fileURL: fileURL).load()
+        let wsDedup = try XCTUnwrap(migrated.workspaces.first(where: { $0.id == "ws-dedup" }))
+        XCTAssertEqual(wsDedup.accounts.count, 1, "同 ID 同内容账号应去重仅保留 1 条")
+        XCTAssertEqual(wsDedup.accounts[0].id, "acc-same")
+        XCTAssertTrue(wsDedup.accounts[0].isDefault)
+
+        let wsDiff = try XCTUnwrap(migrated.workspaces.first(where: { $0.id == "ws-diff" }))
+        XCTAssertEqual(wsDiff.accounts.count, 2, "同 ID 不同内容账号应换新 ID 无损保留 2 条")
+        XCTAssertEqual(wsDiff.accounts[0].id, "acc-collide")
+        XCTAssertEqual(wsDiff.accounts[0].username, "user-a")
+        XCTAssertTrue(wsDiff.accounts[0].isDefault)
+        XCTAssertNotEqual(wsDiff.accounts[1].id, "acc-collide")
+        XCTAssertEqual(wsDiff.accounts[1].username, "user-b")
+        XCTAssertFalse(wsDiff.accounts[1].isDefault, "合并后工作区内最多保留 1 个默认账号")
+    }
+
+    func testStoreTightensDirectoryTo0700AndFilesAndBackupsTo0600() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devenv-perm-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o755]
+        )
+        let fileURL = directory.appendingPathComponent("project-records.json")
+        let store = ProjectRecordStore(fileURL: fileURL)
+
+        let account = WorkspaceAccount(
+            label: "管理员",
+            username: "admin@example.com",
+            password: "  keep-spaces-pass  ",
+            loginURL: "http://localhost:3000/admin/login",
+            note: "验证码固定 123456",
+            isDefault: true
+        )
+        let workspace = Workspace(id: Workspace.defaultWorkspace.id, name: Workspace.defaultWorkspace.name, accounts: [account])
+        try store.save(ProjectRecordDocument(workspaces: [workspace], selectedWorkspaceID: workspace.id))
+
+        var dirStat = stat()
+        XCTAssertEqual(lstat(directory.path, &dirStat), 0)
+        XCTAssertEqual(dirStat.st_mode & 0o777, 0o700, "数据目录权限必须收紧为 0700")
+
+        var fileStat = stat()
+        XCTAssertEqual(lstat(fileURL.path, &fileStat), 0)
+        XCTAssertEqual(fileStat.st_mode & 0o777, 0o600, "project-records.json 权限必须收紧为 0600")
+
+        // Widen permissions manually and verify load() tightens back to 0600.
+        XCTAssertEqual(Darwin.chmod(fileURL.path, 0o644), 0)
+        let loaded = try store.load()
+        XCTAssertEqual(loaded.workspaces.first?.accounts.first?.password, "  keep-spaces-pass  ")
+        XCTAssertEqual(lstat(fileURL.path, &fileStat), 0)
+        XCTAssertEqual(fileStat.st_mode & 0o777, 0o600, "load() 应将已有数据文件收紧为 0600")
+
+        // Verify recreatePreservingBackup() tightens both backup and recreated file to 0600.
+        let backupURL = try XCTUnwrap(try store.recreatePreservingBackup())
+        var backupStat = stat()
+        XCTAssertEqual(lstat(backupURL.path, &backupStat), 0)
+        XCTAssertEqual(backupStat.st_mode & 0o777, 0o600, "备份文件权限必须收紧为 0600")
+        XCTAssertEqual(lstat(fileURL.path, &fileStat), 0)
+        XCTAssertEqual(fileStat.st_mode & 0o777, 0o600, "重建后的文件权限必须为 0600")
+    }
+
+    @MainActor
+    func testWorkspaceAccountNormalizationDefaultRuleMutationsAndMoveIsolation() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+        let defaultWSID = Workspace.defaultWorkspace.id
+
+        // Multiple accounts marked isDefault -> only first keeps isDefault; whitespace trimmed except password; empty password -> nil.
+        let acc1 = WorkspaceAccount(
+            id: "acc-1",
+            label: "  管理员  ",
+            username: "  admin@test.com ",
+            password: " secret-1 ",
+            loginURL: "  http://localhost:3000/admin  ",
+            note: "  租户码 demo ",
+            isDefault: true
+        )
+        let acc2 = WorkspaceAccount(
+            id: "acc-2",
+            label: "   ",
+            username: "13800138000",
+            password: "",
+            loginURL: "   ",
+            note: "短信验证码固定 123456",
+            isDefault: true
+        )
+
+        XCTAssertTrue(model.updateWorkspaceAccounts(defaultWSID, accounts: [acc1, acc2]))
+        let savedAccounts = model.workspaceAccounts(workspaceID: defaultWSID)
+        XCTAssertEqual(savedAccounts.count, 2)
+        XCTAssertEqual(savedAccounts[0].label, "管理员")
+        XCTAssertEqual(savedAccounts[0].username, "admin@test.com")
+        XCTAssertEqual(savedAccounts[0].password, " secret-1 ")
+        XCTAssertEqual(savedAccounts[0].loginURL, "http://localhost:3000/admin")
+        XCTAssertEqual(savedAccounts[0].note, "租户码 demo")
+        XCTAssertTrue(savedAccounts[0].isDefault)
+
+        XCTAssertNil(savedAccounts[1].label)
+        XCTAssertEqual(savedAccounts[1].displayTitle, "13800138000")
+        XCTAssertNil(savedAccounts[1].password)
+        XCTAssertFalse(savedAccounts[1].hasPassword)
+        XCTAssertNil(savedAccounts[1].loginURL)
+        XCTAssertFalse(savedAccounts[1].isDefault, "同一工作区内最多保留一个默认账号")
+        XCTAssertEqual(model.currentWorkspace.preferredAccount?.id, "acc-1")
+
+        // Setting a new default switches the unique default cleanly.
+        XCTAssertTrue(model.setDefaultWorkspaceAccount(id: "acc-2", in: defaultWSID))
+        XCTAssertEqual(model.currentWorkspace.preferredAccount?.id, "acc-2")
+        XCTAssertFalse(model.workspaceAccounts(workspaceID: defaultWSID)[0].isDefault)
+        XCTAssertTrue(model.workspaceAccounts(workspaceID: defaultWSID)[1].isDefault)
+
+        // Upserting a new default account clears previous defaults.
+        let acc3 = try XCTUnwrap(model.upsertWorkspaceAccount(
+            WorkspaceAccount(id: "acc-3", label: "商家端", username: "merchant@test.com", password: "m1", isDefault: true),
+            in: defaultWSID
+        ))
+        XCTAssertTrue(acc3.isDefault)
+        XCTAssertEqual(model.workspaceAccounts(workspaceID: defaultWSID).filter(\.isDefault).map(\.id), ["acc-3"])
+
+        // When no account is explicitly default, preferredAccount falls back to the first account.
+        let noDefaultWorkspace = Workspace(
+            id: "ws-fallback",
+            name: "Fallback",
+            accounts: [
+                WorkspaceAccount(id: "first", username: "u1", isDefault: false),
+                WorkspaceAccount(id: "second", username: "u2", isDefault: false),
+            ]
+        )
+        XCTAssertEqual(noDefaultWorkspace.preferredAccount?.id, "first")
+
+        // Invalid account (blank username or NUL byte) is rejected without mutating stored accounts.
+        let beforeReject = model.workspaceAccounts(workspaceID: defaultWSID)
+        XCTAssertFalse(model.updateWorkspaceAccounts(defaultWSID, accounts: [WorkspaceAccount(username: "   ")]))
+        XCTAssertFalse(model.updateWorkspaceAccounts(defaultWSID, accounts: [WorkspaceAccount(username: "ok", password: "bad\u{0}pass")]))
+        XCTAssertEqual(model.workspaceAccounts(workspaceID: defaultWSID), beforeReject)
+
+        // Moving a run configuration to another workspace keeps accounts in their original workspace.
+        let config = try XCTUnwrap(model.createRunConfiguration(
+            name: "Portal",
+            command: "npm run dev",
+            workingDirectory: "/tmp",
+            webURL: "http://localhost:3000"
+        ))
+        let secondWorkspace = try XCTUnwrap(model.createWorkspace(name: "Second", select: false))
+        XCTAssertTrue(model.move(.configuration(config.id), to: secondWorkspace.id, includingRelated: false))
+        XCTAssertEqual(model.workspaceAccounts(workspaceID: defaultWSID).count, 3)
+        XCTAssertTrue(model.workspaceAccounts(workspaceID: secondWorkspace.id).isEmpty)
+
+        // Deleting an account removes only that account.
+        XCTAssertTrue(model.deleteWorkspaceAccount(id: "acc-3", in: defaultWSID))
+        XCTAssertEqual(model.workspaceAccounts(workspaceID: defaultWSID).map(\.id), ["acc-1", "acc-2"])
     }
 }
