@@ -1033,25 +1033,36 @@ struct ProjectRecordDocument: Codable, Equatable, Sendable {
                     var merged = workspaces[index].accounts
                     var usedIDs = Set(merged.map(\.id))
                     for account in lifted {
-                        let resolvedID: String
-                        if usedIDs.insert(account.id).inserted {
-                            resolvedID = account.id
-                        } else {
+                        if let existingIndex = merged.firstIndex(where: { $0.id == account.id }) {
+                            let existing = merged[existingIndex]
+                            let hasSameContent = existing.label == account.label
+                                && existing.username == account.username
+                                && existing.password == account.password
+                                && existing.loginURL == account.loginURL
+                                && existing.note == account.note
+                            if hasSameContent {
+                                if account.isDefault && !existing.isDefault {
+                                    merged[existingIndex].isDefault = true
+                                }
+                                continue
+                            }
                             var fresh = UUID().uuidString
                             while !usedIDs.insert(fresh).inserted {
                                 fresh = UUID().uuidString
                             }
-                            resolvedID = fresh
+                            merged.append(WorkspaceAccount(
+                                id: fresh,
+                                label: account.label,
+                                username: account.username,
+                                password: account.password,
+                                loginURL: account.loginURL,
+                                note: account.note,
+                                isDefault: account.isDefault
+                            ))
+                        } else {
+                            usedIDs.insert(account.id)
+                            merged.append(account)
                         }
-                        merged.append(WorkspaceAccount(
-                            id: resolvedID,
-                            label: account.label,
-                            username: account.username,
-                            password: account.password,
-                            loginURL: account.loginURL,
-                            note: account.note,
-                            isDefault: account.isDefault
-                        ))
                     }
                     workspaces[index].accounts = WorkspaceAccount.enforceSingleDefault(merged)
                 }

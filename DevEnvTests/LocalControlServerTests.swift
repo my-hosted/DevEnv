@@ -855,6 +855,135 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertNil(maskedWhileDisabled.data?.accounts?.accounts[1].password)
     }
 
+    @MainActor
+    func testWorkspaceAccountsFailsClosedOnDuplicateWorkspaceNamesAndDisambiguatesWithConfig() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-dupws")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+
+        let ws1 = try XCTUnwrap(projectsModel.createWorkspace(name: "同名工作区", select: true))
+        let ws2 = try XCTUnwrap(projectsModel.createWorkspace(name: "同名工作区", select: false))
+        let secret1 = "DupWorkspaceSecret#1"
+        let secret2 = "DupWorkspaceSecret#2"
+        XCTAssertTrue(projectsModel.updateWorkspaceAccounts(ws1.id, accounts: [
+            WorkspaceAccount(id: "acc-ws1", label: "一区管理", username: "ws1@test.local", password: secret1, isDefault: true),
+        ]))
+        XCTAssertTrue(projectsModel.updateWorkspaceAccounts(ws2.id, accounts: [
+            WorkspaceAccount(id: "acc-ws2", label: "二区管理", username: "ws2@test.local", password: secret2, isDefault: true),
+        ]))
+        let cfg2 = try XCTUnwrap(projectsModel.createRunConfiguration(
+            workspaceID: ws2.id,
+            name: "WS2 Backend",
+            command: "npm run dev",
+            workingDirectory: tempDir.path
+        ))
+
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            allowAccountCredentialsProvider: { true }
+        )
+
+        // Passing duplicate workspace name via --workspace or --workspace-name MUST fail closed without leaking passwords.
+        for ambiguousReq in [
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceID: "同名工作区", revealCredentials: true),
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceName: "同名工作区", revealCredentials: true),
+        ] {
+            let resp = await handler.handle(ambiguousReq)
+            XCTAssertFalse(resp.ok)
+            XCTAssertEqual(resp.error?.code, "ambiguous_workspace")
+            let raw = String(data: try LocalControlSocketIO.makeEncoder().encode(resp), encoding: .utf8) ?? ""
+            XCTAssertFalse(raw.contains(secret1))
+            XCTAssertFalse(raw.contains(secret2))
+        }
+
+        // Combining duplicate workspace name with --config belonging to ws2 MUST disambiguate cleanly.
+        for disambiguatedReq in [
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceID: "同名工作区", configurationID: cfg2.id, revealCredentials: true),
+            LocalControlRequest(action: LocalControlAction.workspaceAccounts.rawValue, workspaceName: "同名工作区", configurationID: cfg2.id, revealCredentials: true),
+        ] {
+            let resp = await handler.handle(disambiguatedReq)
+            XCTAssertTrue(resp.ok)
+            let payload = try XCTUnwrap(resp.data?.accounts)
+            XCTAssertEqual(payload.workspaceID, ws2.id)
+            XCTAssertEqual(payload.accounts.count, 1)
+            XCTAssertEqual(payload.accounts.first?.password, secret2)
+            let raw = String(data: try LocalControlSocketIO.makeEncoder().encode(resp), encoding: .utf8) ?? ""
+            XCTAssertFalse(raw.contains(secret1))
+        }
+    }
+
+    @MainActor
+    func testWorkspaceAccountsProjectPathCanonicalizesSymlinksAndDetectsCrossWorkspaceConfigAmbiguity() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-sym")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let realDir = tempDir.appendingPathComponent("real-app", isDirectory: true)
+        let symlinkDir = tempDir.appendingPathComponent("link-app", isDirectory: false)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: realDir)
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let wsConfigOnly = try XCTUnwrap(projectsModel.createWorkspace(name: "独立配置工作区", select: false))
+        let secretA = "SymlinkConfigSecret#A"
+        XCTAssertTrue(projectsModel.updateWorkspaceAccounts(wsConfigOnly.id, accounts: [
+            WorkspaceAccount(id: "acc-a", label: "A", username: "a@local.test", password: secretA, isDefault: true),
+        ]))
+        _ = try XCTUnwrap(projectsModel.createRunConfiguration(
+            workspaceID: wsConfigOnly.id,
+            name: "Standalone via Symlink",
+            command: "npm run dev",
+            workingDirectory: symlinkDir.path
+        ))
+
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanLocalServices: { [] },
+            allowAccountCredentialsProvider: { true }
+        )
+
+        // 1. Standalone config whose workingDirectory is a symlink MUST match --project using the real path.
+        let matchedViaReal = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            projectPath: realDir.path,
+            revealCredentials: true
+        ))
+        XCTAssertTrue(matchedViaReal.ok)
+        XCTAssertEqual(matchedViaReal.data?.accounts?.workspaceID, wsConfigOnly.id)
+        XCTAssertEqual(matchedViaReal.data?.accounts?.accounts.first?.password, secretA)
+
+        // 2. Adding a ProjectRecord for the same path in workspace B MUST make --project ambiguous (fail-closed).
+        let wsProject = try XCTUnwrap(projectsModel.createWorkspace(name: "项目记录工作区", select: false))
+        let secretB = "ProjectRecordSecret#B"
+        XCTAssertTrue(projectsModel.updateWorkspaceAccounts(wsProject.id, accounts: [
+            WorkspaceAccount(id: "acc-b", label: "B", username: "b@local.test", password: secretB, isDefault: true),
+        ]))
+        _ = try XCTUnwrap(projectsModel.addProject(path: realDir.path, workspaceID: wsProject.id))
+
+        let ambiguousResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            projectPath: realDir.path,
+            revealCredentials: true
+        ))
+        XCTAssertFalse(ambiguousResp.ok)
+        XCTAssertEqual(ambiguousResp.error?.code, "ambiguous_workspace")
+        let ambiguousRaw = String(data: try LocalControlSocketIO.makeEncoder().encode(ambiguousResp), encoding: .utf8) ?? ""
+        XCTAssertFalse(ambiguousRaw.contains(secretA))
+        XCTAssertFalse(ambiguousRaw.contains(secretB))
+
+        // Disambiguating with explicit workspaceID succeeds for workspace B.
+        let disambiguated = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            workspaceID: wsProject.id,
+            projectPath: realDir.path,
+            revealCredentials: true
+        ))
+        XCTAssertTrue(disambiguated.ok)
+        XCTAssertEqual(disambiguated.data?.accounts?.workspaceID, wsProject.id)
+        XCTAssertEqual(disambiguated.data?.accounts?.accounts.first?.password, secretB)
+    }
+
     // MARK: - Dual-Source Port Extraction & Safe Recommendation
 
     func testDualSourcePortInspectionAndRecommendationReportsExternalConflict() throws {

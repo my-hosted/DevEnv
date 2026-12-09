@@ -648,12 +648,9 @@ final class LocalControlRequestHandler {
     }
 
     private func handleWorkspaceAccounts(_ request: LocalControlRequest) -> LocalControlResponse {
-        var singleWorkspaceIDs: [String] = []
-        var projectWorkspaceIDs: Set<String>?
-        var hasAnyLocator = false
+        var candidateSets: [Set<String>] = []
 
         if let rawWorkspaceID = request.workspaceID {
-            hasAnyLocator = true
             let trimmed = rawWorkspaceID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 return .failure(
@@ -662,14 +659,23 @@ final class LocalControlRequestHandler {
                     message: "工作区标识（--workspace）不能为空或仅包含空白字符"
                 )
             }
-            guard let resolved = resolveWorkspaceID(id: trimmed, name: nil) else {
+            let candidates: Set<String>
+            if projectsModel.document.workspaces.contains(where: { $0.id == trimmed }) {
+                candidates = [trimmed]
+            } else {
+                candidates = Set(
+                    projectsModel.document.workspaces
+                        .filter { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }
+                        .map(\.id)
+                )
+            }
+            guard !candidates.isEmpty else {
                 return .failure(id: request.id, code: "workspace_not_found", message: "未找到匹配的工作区：\(trimmed)")
             }
-            singleWorkspaceIDs.append(resolved)
+            candidateSets.append(candidates)
         }
 
         if let rawWorkspaceName = request.workspaceName {
-            hasAnyLocator = true
             let trimmed = rawWorkspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 return .failure(
@@ -678,14 +684,18 @@ final class LocalControlRequestHandler {
                     message: "工作区名称（--workspace-name）不能为空或仅包含空白字符"
                 )
             }
-            guard let resolved = resolveWorkspaceID(id: nil, name: trimmed) else {
+            let candidates = Set(
+                projectsModel.document.workspaces
+                    .filter { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }
+                    .map(\.id)
+            )
+            guard !candidates.isEmpty else {
                 return .failure(id: request.id, code: "workspace_not_found", message: "未找到匹配的工作区：\(trimmed)")
             }
-            singleWorkspaceIDs.append(resolved)
+            candidateSets.append(candidates)
         }
 
         if let rawConfigID = request.configurationID {
-            hasAnyLocator = true
             let trimmed = rawConfigID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 return .failure(
@@ -697,11 +707,10 @@ final class LocalControlRequestHandler {
             guard let config = projectsModel.document.runConfigurations.first(where: { $0.id == trimmed }) else {
                 return .failure(id: request.id, code: "configuration_not_found", message: "未找到指定运行配置：\(trimmed)")
             }
-            singleWorkspaceIDs.append(config.workspaceID)
+            candidateSets.append([config.workspaceID])
         }
 
         if let rawProjectPath = request.projectPath {
-            hasAnyLocator = true
             let trimmed = rawProjectPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 return .failure(
@@ -710,36 +719,38 @@ final class LocalControlRequestHandler {
                     message: "项目路径（--project）不能为空或仅包含空白字符"
                 )
             }
-            let canonical = ProjectDiscovery().canonicalPath(URL(fileURLWithPath: trimmed, isDirectory: true))
-            let exactMatches = Set(
-                projectsModel.document.records
-                    .filter { $0.path == canonical }
-                    .map(\.workspaceID)
-            )
-            let candidates: Set<String>
-            if !exactMatches.isEmpty {
-                candidates = exactMatches
-            } else {
-                let ancestorProjectMatches = projectsModel.document.records
-                    .filter { canonical.hasPrefix($0.path + "/") }
-                    .map(\.workspaceID)
-                let configCwdMatches = projectsModel.document.runConfigurations.compactMap { config -> String? in
-                    guard !config.workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                          let resolvedCwd = resolvedWorkingDirectoryPath(for: config) else { return nil }
-                    if resolvedCwd == canonical || resolvedCwd.hasPrefix(canonical + "/") {
-                        return config.workspaceID
-                    }
-                    return nil
-                }
-                candidates = Set(ancestorProjectMatches + configCwdMatches)
+            let discovery = ProjectDiscovery()
+            let canonical = discovery.canonicalPath(URL(fileURLWithPath: trimmed, isDirectory: true))
+            let exactRecordMatches = projectsModel.document.records.compactMap { record -> String? in
+                let recordCanonical = discovery.canonicalPath(URL(fileURLWithPath: record.path, isDirectory: true))
+                return recordCanonical == canonical ? record.workspaceID : nil
             }
+            let recordMatches: [String]
+            if !exactRecordMatches.isEmpty {
+                recordMatches = exactRecordMatches
+            } else {
+                recordMatches = projectsModel.document.records.compactMap { record -> String? in
+                    let recordCanonical = discovery.canonicalPath(URL(fileURLWithPath: record.path, isDirectory: true))
+                    return canonical.hasPrefix(recordCanonical + "/") ? record.workspaceID : nil
+                }
+            }
+            let configCwdMatches = projectsModel.document.runConfigurations.compactMap { config -> String? in
+                guard config.projectID != nil || !config.workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let resolvedCwd = resolvedWorkingDirectoryPath(for: config) else { return nil }
+                let canonicalCwd = discovery.canonicalPath(URL(fileURLWithPath: resolvedCwd, isDirectory: true))
+                if canonicalCwd == canonical || canonicalCwd.hasPrefix(canonical + "/") {
+                    return config.workspaceID
+                }
+                return nil
+            }
+            let candidates = Set(recordMatches + configCwdMatches)
             guard !candidates.isEmpty else {
                 return .failure(id: request.id, code: "workspace_not_found", message: "未找到与项目路径关联的工作区：\(trimmed)")
             }
-            projectWorkspaceIDs = candidates
+            candidateSets.append(candidates)
         }
 
-        guard hasAnyLocator else {
+        guard let firstSet = candidateSets.first else {
             return .failure(
                 id: request.id,
                 code: "invalid_argument",
@@ -747,8 +758,8 @@ final class LocalControlRequestHandler {
             )
         }
 
-        let uniqueSingleTargets = Set(singleWorkspaceIDs)
-        if uniqueSingleTargets.count > 1 {
+        let intersection = candidateSets.dropFirst().reduce(firstSet) { $0.intersection($1) }
+        guard !intersection.isEmpty else {
             return .failure(
                 id: request.id,
                 code: "invalid_argument",
@@ -756,41 +767,20 @@ final class LocalControlRequestHandler {
             )
         }
 
-        let resolvedWorkspaceID: String
-        if let single = uniqueSingleTargets.first {
-            if let projectWorkspaceIDs, !projectWorkspaceIDs.contains(single) {
-                return .failure(
-                    id: request.id,
-                    code: "invalid_argument",
-                    message: "指定的多个工作区定位条件指向不同的工作区，请检查参数"
-                )
-            }
-            resolvedWorkspaceID = single
-        } else if let projectWorkspaceIDs {
-            if projectWorkspaceIDs.count > 1 {
-                let matchedNames = projectsModel.document.workspaces
-                    .filter { projectWorkspaceIDs.contains($0.id) }
-                    .map(\.name)
-                    .joined(separator: "、")
-                return .failure(
-                    id: request.id,
-                    code: "ambiguous_workspace",
-                    message: "该项目路径关联了多个工作区（\(matchedNames)），请通过 --workspace 显式指定目标工作区"
-                )
-            }
-            guard let only = projectWorkspaceIDs.first else {
-                return .failure(id: request.id, code: "workspace_not_found", message: "未找到匹配的工作区")
-            }
-            resolvedWorkspaceID = only
-        } else {
+        if intersection.count > 1 {
+            let matchedWorkspaces = projectsModel.document.workspaces
+                .filter { intersection.contains($0.id) }
+                .map { "\($0.name) [\($0.id)]" }
+                .joined(separator: "、")
             return .failure(
                 id: request.id,
-                code: "invalid_argument",
-                message: "必须显式指定工作区定位条件（--workspace、--project 或 --config）"
+                code: "ambiguous_workspace",
+                message: "当前定位条件匹配到多个工作区（\(matchedWorkspaces)），请通过精确工作区 ID（--workspace <id>）或 --config 显式消歧"
             )
         }
 
-        guard let workspace = projectsModel.document.workspaces.first(where: { $0.id == resolvedWorkspaceID }) else {
+        guard let resolvedWorkspaceID = intersection.first,
+              let workspace = projectsModel.document.workspaces.first(where: { $0.id == resolvedWorkspaceID }) else {
             return .failure(id: request.id, code: "workspace_not_found", message: "未找到指定工作区")
         }
 

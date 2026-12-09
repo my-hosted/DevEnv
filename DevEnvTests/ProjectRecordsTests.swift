@@ -1655,6 +1655,130 @@ final class ProjectRecordsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: corruptURL), corruptBytes, "损坏的旧 v10 文件绝不得被覆写")
     }
 
+    func testLegacyVersionTenLiftingDeduplicatesSameIDSameContentAndPreservesDifferentContent() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devenv-legacy-dedup-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fileURL = directory.appendingPathComponent("project-records.json")
+
+        let legacyJSON = #"""
+        {
+          "schemaVersion": 10,
+          "records": [],
+          "ignoredProjects": [],
+          "workspaces": [
+            {
+              "id": "ws-dedup",
+              "name": "同ID去重",
+              "accounts": [
+                {
+                  "id": "acc-same",
+                  "label": "管理员",
+                  "username": "admin@dedup.local",
+                  "password": "same-password",
+                  "loginURL": "http://localhost:3000/login",
+                  "note": "验证码 1111",
+                  "isDefault": false
+                }
+              ]
+            },
+            {
+              "id": "ws-diff",
+              "name": "同ID不同内容"
+            }
+          ],
+          "selectedWorkspaceID": "ws-dedup",
+          "runConfigurations": [
+            {
+              "id": "cfg-dedup-1",
+              "workspaceID": "ws-dedup",
+              "name": "Web 1",
+              "command": "npm run dev",
+              "workingDirectory": "/tmp",
+              "accounts": [
+                {
+                  "id": "acc-same",
+                  "label": "管理员",
+                  "username": "admin@dedup.local",
+                  "password": "same-password",
+                  "loginURL": "http://localhost:3000/login",
+                  "note": "验证码 1111",
+                  "isDefault": true
+                }
+              ]
+            },
+            {
+              "id": "cfg-dedup-2",
+              "workspaceID": "ws-dedup",
+              "name": "Web 2",
+              "command": "npm run dev",
+              "workingDirectory": "/tmp",
+              "accounts": [
+                {
+                  "id": "acc-same",
+                  "label": "管理员",
+                  "username": "admin@dedup.local",
+                  "password": "same-password",
+                  "loginURL": "http://localhost:3000/login",
+                  "note": "验证码 1111",
+                  "isDefault": false
+                }
+              ]
+            },
+            {
+              "id": "cfg-diff-1",
+              "workspaceID": "ws-diff",
+              "name": "Diff 1",
+              "command": "npm run dev",
+              "workingDirectory": "/tmp",
+              "accounts": [
+                {
+                  "id": "acc-collide",
+                  "label": "角色A",
+                  "username": "user-a",
+                  "password": "pass-a",
+                  "isDefault": true
+                }
+              ]
+            },
+            {
+              "id": "cfg-diff-2",
+              "workspaceID": "ws-diff",
+              "name": "Diff 2",
+              "command": "npm run dev",
+              "workingDirectory": "/tmp",
+              "accounts": [
+                {
+                  "id": "acc-collide",
+                  "label": "角色B",
+                  "username": "user-b",
+                  "password": "pass-b",
+                  "isDefault": true
+                }
+              ]
+            }
+          ]
+        }
+        """#
+        try Data(legacyJSON.utf8).write(to: fileURL)
+
+        let migrated = try ProjectRecordStore(fileURL: fileURL).load()
+        let wsDedup = try XCTUnwrap(migrated.workspaces.first(where: { $0.id == "ws-dedup" }))
+        XCTAssertEqual(wsDedup.accounts.count, 1, "同 ID 同内容账号应去重仅保留 1 条")
+        XCTAssertEqual(wsDedup.accounts[0].id, "acc-same")
+        XCTAssertTrue(wsDedup.accounts[0].isDefault)
+
+        let wsDiff = try XCTUnwrap(migrated.workspaces.first(where: { $0.id == "ws-diff" }))
+        XCTAssertEqual(wsDiff.accounts.count, 2, "同 ID 不同内容账号应换新 ID 无损保留 2 条")
+        XCTAssertEqual(wsDiff.accounts[0].id, "acc-collide")
+        XCTAssertEqual(wsDiff.accounts[0].username, "user-a")
+        XCTAssertTrue(wsDiff.accounts[0].isDefault)
+        XCTAssertNotEqual(wsDiff.accounts[1].id, "acc-collide")
+        XCTAssertEqual(wsDiff.accounts[1].username, "user-b")
+        XCTAssertFalse(wsDiff.accounts[1].isDefault, "合并后工作区内最多保留 1 个默认账号")
+    }
+
     func testStoreTightensDirectoryTo0700AndFilesAndBackupsTo0600() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("devenv-perm-\(UUID().uuidString)", isDirectory: true)
