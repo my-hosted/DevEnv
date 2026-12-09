@@ -5,6 +5,7 @@ import SwiftUI
 extension Notification.Name {
     static let devEnvStatusBarAction = Notification.Name("DevEnv.statusBarAction")
     static let devEnvCheckForUpdates = Notification.Name("DevEnv.checkForUpdates")
+    static let devEnvFocusSearch = Notification.Name("DevEnv.focusSearch")
 }
 
 enum DevEnvStatusBarAction: String {
@@ -746,6 +747,12 @@ struct DevEnvApp: App {
                 Button("检查更新…") {
                     appDelegate.checkForUpdates(userInitiated: true)
                 }
+            }
+            CommandGroup(after: .textEditing) {
+                Button("搜索…") {
+                    NotificationCenter.default.post(name: .devEnvFocusSearch, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: .command)
             }
         }
     }

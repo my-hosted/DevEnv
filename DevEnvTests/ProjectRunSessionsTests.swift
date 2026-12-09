@@ -397,6 +397,328 @@ final class ProjectRunSessionsTests: XCTestCase {
         }
     }
 
+    func testRunSearchMatchesAllSevenFieldsAndMultiTokenAnd() {
+        let configuration = ProjectRunConfiguration(
+            name: "巨航 Web 前端",
+            command: "NODE_OPTIONS=--use-system-ca VITE_APP_DOMAIN=https://127.0.0.1:3060\nbun run dev --port 3061",
+            workingDirectory: "apps/web-admin",
+            webURL: "http://127.0.0.1:3061/login"
+        )
+        let projectTitle = "jh_web_admin"
+        let projectPath = "/Users/dev/projects/juhang-portal"
+        let ports = [3061, 24678]
+
+        let matchingQueries = [
+            "巨航",                     // name
+            "前端",                     // name
+            "巨航 前端",                // multi-token within name
+            "  巨航\u{3000}前端  ",     // full-width space + leading/trailing whitespace
+            "bun",                     // command
+            "jh_web",                  // projectTitle
+            "juhang-portal",           // projectPath
+            "apps/web-admin",          // workingDirectory
+            "login",                   // webURL
+            "24678",                   // live listening port
+            "巨航 3061",                // cross-field multi-token (name + port/command/url)
+            "web juhang-portal 24678", // 3-token cross-field AND
+            "   ",                     // whitespace-only matches all
+        ]
+        for query in matchingQueries {
+            XCTAssertTrue(
+                RunListStatusFilter.all.includes(
+                    configuration,
+                    state: .running,
+                    searchText: query,
+                    projectTitle: projectTitle,
+                    projectPath: projectPath,
+                    ports: ports
+                ),
+                "预期查询「\(query)」应命中"
+            )
+        }
+
+        let nonMatchingQueries = [
+            "巨航 后端",
+            "巨航 9999",
+            "web nonexistent",
+        ]
+        for query in nonMatchingQueries {
+            XCTAssertFalse(
+                RunListStatusFilter.all.includes(
+                    configuration,
+                    state: .running,
+                    searchText: query,
+                    projectTitle: projectTitle,
+                    projectPath: projectPath,
+                    ports: ports
+                ),
+                "预期查询「\(query)」不应命中"
+            )
+        }
+
+        // 状态筛选与多词搜索组合生效。
+        XCTAssertTrue(
+            RunListStatusFilter.active.includes(
+                configuration,
+                state: .running,
+                searchText: "巨航 24678",
+                projectTitle: projectTitle,
+                projectPath: projectPath,
+                ports: ports
+            )
+        )
+        XCTAssertFalse(
+            RunListStatusFilter.inactive.includes(
+                configuration,
+                state: .running,
+                searchText: "巨航 24678",
+                projectTitle: projectTitle,
+                projectPath: projectPath,
+                ports: ports
+            )
+        )
+    }
+
+    func testRunSearchHiddenMatchHintOnlyAppearsForHiddenFields() {
+        let configuration = ProjectRunConfiguration(
+            name: "巨航 Web 前端",
+            command: "NODE_OPTIONS=--use-system-ca VITE_APP_DOMAIN=https://127.0.0.1:3060\nbun run dev --port 3061",
+            workingDirectory: "apps/web-admin",
+            webURL: "http://127.0.0.1:8088/dashboard"
+        )
+        let projectTitle = "jh_web_admin"
+        let projectPath = "/Users/dev/workspace/juhang-portal"
+        let ports = [3061, 24678]
+
+        // 空查询无提示。
+        XCTAssertNil(
+            RunSearchMatcher.hiddenMatchHint(
+                for: configuration,
+                searchText: "   ",
+                projectTitle: projectTitle,
+                projectPath: projectPath,
+                ports: ports,
+                detailColumnCount: 1
+            )
+        )
+
+        // 命中可见名称列：无需提示。
+        XCTAssertNil(
+            RunSearchMatcher.hiddenMatchHint(
+                for: configuration,
+                searchText: "巨航 前端",
+                projectTitle: projectTitle,
+                projectPath: projectPath,
+                ports: ports,
+                detailColumnCount: 1
+            )
+        )
+
+        // detailColumnCount == 1 时项目列可见，命中项目名无需提示；detailColumnCount == 0 时项目列隐藏，提示命中项目。
+        XCTAssertNil(
+            RunSearchMatcher.hiddenMatchHint(
+                for: configuration,
+                searchText: "jh_web",
+                projectTitle: projectTitle,
+                projectPath: projectPath,
+                ports: ports,
+                detailColumnCount: 1
+            )
+        )
+        let hiddenProjectHint = RunSearchMatcher.hiddenMatchHint(
+            for: configuration,
+            searchText: "jh_web",
+            projectTitle: projectTitle,
+            projectPath: projectPath,
+            ports: ports,
+            detailColumnCount: 0
+        )
+        XCTAssertEqual(hiddenProjectHint?.field, .projectTitle)
+        XCTAssertEqual(hiddenProjectHint?.label, "命中项目")
+
+        // detailColumnCount == 1 时命令列隐藏，搜 "APP" 仅由命令环境变量命中 -> 展示命中命令提示；
+        // detailColumnCount == 2 时命令列可见 -> 不再展示提示。
+        let hiddenCommandHint = RunSearchMatcher.hiddenMatchHint(
+            for: configuration,
+            searchText: "app",
+            projectTitle: projectTitle,
+            projectPath: projectPath,
+            ports: ports,
+            detailColumnCount: 1
+        )
+        XCTAssertEqual(hiddenCommandHint?.field, .command)
+        XCTAssertEqual(hiddenCommandHint?.label, "命中命令")
+        XCTAssertTrue(hiddenCommandHint?.snippet.localizedCaseInsensitiveContains("APP") == true)
+        XCTAssertFalse(hiddenCommandHint?.snippet.contains("\n") == true)
+        XCTAssertNil(
+            RunSearchMatcher.hiddenMatchHint(
+                for: configuration,
+                searchText: "app",
+                projectTitle: projectTitle,
+                projectPath: projectPath,
+                ports: ports,
+                detailColumnCount: 2
+            )
+        )
+
+        // 端口列在 detailColumnCount == 2 时隐藏，在 3 时可见。
+        let hiddenPortHint = RunSearchMatcher.hiddenMatchHint(
+            for: configuration,
+            searchText: "24678",
+            projectTitle: projectTitle,
+            projectPath: projectPath,
+            ports: ports,
+            detailColumnCount: 2
+        )
+        XCTAssertEqual(hiddenPortHint?.field, .ports)
+        XCTAssertEqual(hiddenPortHint?.label, "命中端口")
+        XCTAssertNil(
+            RunSearchMatcher.hiddenMatchHint(
+                for: configuration,
+                searchText: "24678",
+                projectTitle: projectTitle,
+                projectPath: projectPath,
+                ports: ports,
+                detailColumnCount: 3
+            )
+        )
+
+        // webURL、workingDirectory、projectPath 始终不在列表列中，均应返回对应提示。
+        XCTAssertEqual(
+            RunSearchMatcher.hiddenMatchHint(
+                for: configuration,
+                searchText: "8088",
+                projectTitle: projectTitle,
+                projectPath: projectPath,
+                ports: ports,
+                detailColumnCount: 3
+            )?.field,
+            .webURL
+        )
+        XCTAssertEqual(
+            RunSearchMatcher.hiddenMatchHint(
+                for: configuration,
+                searchText: "apps/web-admin",
+                projectTitle: projectTitle,
+                projectPath: projectPath,
+                ports: ports,
+                detailColumnCount: 3
+            )?.field,
+            .workingDirectory
+        )
+        XCTAssertEqual(
+            RunSearchMatcher.hiddenMatchHint(
+                for: configuration,
+                searchText: "juhang-portal",
+                projectTitle: projectTitle,
+                projectPath: projectPath,
+                ports: ports,
+                detailColumnCount: 3
+            )?.field,
+            .projectPath
+        )
+    }
+
+    func testRunSuggestionSearchAndActiveFilterSummary() {
+        let suggestion = ProjectRunSuggestion(
+            projectID: "proj-1",
+            name: "Node.js · dev:h5",
+            command: "pnpm run dev:h5",
+            workingDirectory: "packages/mobile",
+            sourceIdentity: "packages/mobile/package.json#scripts.dev:h5",
+            sourceDescription: "package.json"
+        )
+
+        XCTAssertTrue(RunSearchMatcher.matchesSuggestion(suggestion, searchText: "", projectTitle: "jh_app"))
+        XCTAssertTrue(RunSearchMatcher.matchesSuggestion(suggestion, searchText: "pnpm h5", projectTitle: "jh_app"))
+        XCTAssertTrue(RunSearchMatcher.matchesSuggestion(suggestion, searchText: "jh_app mobile", projectTitle: "jh_app"))
+        XCTAssertTrue(
+            RunSearchMatcher.matchesSuggestion(
+                suggestion,
+                searchText: "dev juhang",
+                projectTitle: "jh_app",
+                projectPath: "/Users/dev/juhang/jh_app"
+            )
+        )
+        XCTAssertFalse(RunSearchMatcher.matchesSuggestion(suggestion, searchText: "flask", projectTitle: "jh_app"))
+        XCTAssertFalse(RunSearchMatcher.matchesSuggestion(suggestion, searchText: "pnpm backend", projectTitle: "jh_app"))
+
+        XCTAssertEqual(
+            RunSearchMatcher.activeFilterSummary(
+                searchText: "  巨航 前端 ",
+                statusFilter: .active,
+                projectTitle: "jh_app"
+            ),
+            "关键词「巨航 前端」 · 状态「活动运行」 · 项目「jh_app」"
+        )
+        XCTAssertEqual(
+            RunSearchMatcher.activeFilterSummary(
+                searchText: "",
+                statusFilter: .all,
+                projectTitle: nil
+            ),
+            ""
+        )
+    }
+
+    @MainActor
+    func testTerminalContainerDoesNotStealFocusFromActiveTextInputOrWhenAutoFocusDisabled() {
+        final class FocusableTerminalStub: NSView {
+            override var acceptsFirstResponder: Bool { true }
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        window.contentView = rootView
+
+        let searchField = NSTextField(frame: NSRect(x: 12, y: 316, width: 200, height: 28))
+        rootView.addSubview(searchField)
+
+        window.makeKeyAndOrderFront(nil)
+        XCTAssertTrue(window.makeFirstResponder(searchField))
+        let fieldEditor = window.firstResponder
+        XCTAssertTrue(fieldEditor is NSText, "NSTextField 激活后 firstResponder 应为文本字段编辑器")
+        XCTAssertFalse(ProjectTerminalContainerView.shouldStealFocus(from: fieldEditor))
+        XCTAssertFalse(ProjectTerminalContainerView.shouldStealFocus(from: searchField))
+        XCTAssertTrue(ProjectTerminalContainerView.shouldStealFocus(from: nil))
+        XCTAssertTrue(ProjectTerminalContainerView.shouldStealFocus(from: window))
+        defer { window.close() }
+
+        // 场景 1：搜索框正在输入时，新建终端容器（即使 autoFocus == true）也不得抢走焦点。
+        let firstTerminal = FocusableTerminalStub(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let firstContainer = ProjectTerminalContainerView(frame: NSRect(x: 240, y: 20, width: 320, height: 240))
+        firstContainer.mount(firstTerminal, adopting: true, autoFocus: true)
+        rootView.addSubview(firstContainer)
+        rootView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(firstTerminal.superview === firstContainer, "终端视图仍应正常挂载显示")
+        XCTAssertTrue(window.firstResponder === fieldEditor, "搜索框编辑态不得被终端抢走焦点")
+
+        // 场景 2：无文本输入但显式 autoFocus == false（例如平铺卡片或搜索聚焦态）时不得抢焦。
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        let secondTerminal = FocusableTerminalStub(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let secondContainer = ProjectTerminalContainerView(frame: NSRect(x: 240, y: 20, width: 320, height: 240))
+        secondContainer.mount(secondTerminal, adopting: true, autoFocus: false)
+        rootView.addSubview(secondContainer)
+        rootView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(secondTerminal.superview === secondContainer)
+        XCTAssertFalse(window.firstResponder === secondTerminal, "autoFocus == false 时不得自动聚焦终端")
+
+        // 场景 3：无文本编辑冲突且 autoFocus == true 时，正常聚焦终端。
+        let thirdTerminal = FocusableTerminalStub(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let thirdContainer = ProjectTerminalContainerView(frame: NSRect(x: 240, y: 20, width: 320, height: 240))
+        thirdContainer.mount(thirdTerminal, adopting: true, autoFocus: true)
+        rootView.addSubview(thirdContainer)
+        rootView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(thirdTerminal.superview === thirdContainer)
+        XCTAssertTrue(window.firstResponder === thirdTerminal, "无文本输入冲突且允许自动聚焦时应聚焦终端")
+    }
+
     func testAddingParentPreservesChildRunsAndDetachedDirectoriesAcrossReload() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             .resolvingSymlinksInPath()

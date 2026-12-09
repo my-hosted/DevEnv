@@ -1772,11 +1772,13 @@ final class ProjectsViewModel: ObservableObject {
     }
 
     func records(matching searchText: String, summary: ProjectRequirementsSummary? = nil) -> [ProjectRecord] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return workspaceRecords.filter {
-            (summary == nil || self.summary(for: $0) == summary)
-                && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-                    || $0.path.localizedCaseInsensitiveContains(query))
+        let tokens = searchText.split(whereSeparator: \.isWhitespace).map(String.init)
+        return workspaceRecords.filter { record in
+            (summary == nil || self.summary(for: record) == summary)
+                && tokens.allSatisfy { token in
+                    record.title.localizedCaseInsensitiveContains(token)
+                        || record.path.localizedCaseInsensitiveContains(token)
+                }
         }
     }
 

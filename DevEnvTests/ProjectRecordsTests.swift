@@ -1292,6 +1292,9 @@ final class ProjectRecordsTests: XCTestCase {
 
         XCTAssertEqual(model.records(matching: "ALP").map(\.title), ["Alpha"])
         XCTAssertEqual(model.records(matching: "nested").map(\.title), ["beta"])
+        XCTAssertEqual(model.records(matching: "beta nested").map(\.title), ["beta"])
+        XCTAssertEqual(model.records(matching: "  nested   BETA ").map(\.title), ["beta"])
+        XCTAssertTrue(model.records(matching: "Alpha nested").isEmpty)
         XCTAssertEqual(model.records(matching: "").map(\.title), ["Alpha", "beta"])
         XCTAssertEqual(model.records(matching: "  ", summary: .undeclared).map(\.title), ["Alpha", "beta"])
         XCTAssertEqual(model.records(matching: " ALP ", summary: .undeclared).map(\.title), ["Alpha"])
