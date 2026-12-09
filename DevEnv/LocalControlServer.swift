@@ -359,8 +359,8 @@ final class LocalControlRequestHandler {
         case .configUpdate:
             return handleConfigUpdate(request)
 
-        case .configAccounts:
-            return handleConfigAccounts(request)
+        case .workspaceAccounts:
+            return handleWorkspaceAccounts(request)
 
         case .runStart:
             return await handleRunStartOrRestart(request, isRestart: false)
@@ -647,11 +647,151 @@ final class LocalControlRequestHandler {
         )
     }
 
-    private func handleConfigAccounts(_ request: LocalControlRequest) -> LocalControlResponse {
-        guard let configID = request.configurationID?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !configID.isEmpty,
-              let config = projectsModel.document.runConfigurations.first(where: { $0.id == configID }) else {
-            return .failure(id: request.id, code: "configuration_not_found", message: "未找到指定运行配置")
+    private func handleWorkspaceAccounts(_ request: LocalControlRequest) -> LocalControlResponse {
+        var singleWorkspaceIDs: [String] = []
+        var projectWorkspaceIDs: Set<String>?
+        var hasAnyLocator = false
+
+        if let rawWorkspaceID = request.workspaceID {
+            hasAnyLocator = true
+            let trimmed = rawWorkspaceID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                return .failure(
+                    id: request.id,
+                    code: "invalid_argument",
+                    message: "工作区标识（--workspace）不能为空或仅包含空白字符"
+                )
+            }
+            guard let resolved = resolveWorkspaceID(id: trimmed, name: nil) else {
+                return .failure(id: request.id, code: "workspace_not_found", message: "未找到匹配的工作区：\(trimmed)")
+            }
+            singleWorkspaceIDs.append(resolved)
+        }
+
+        if let rawWorkspaceName = request.workspaceName {
+            hasAnyLocator = true
+            let trimmed = rawWorkspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                return .failure(
+                    id: request.id,
+                    code: "invalid_argument",
+                    message: "工作区名称（--workspace-name）不能为空或仅包含空白字符"
+                )
+            }
+            guard let resolved = resolveWorkspaceID(id: nil, name: trimmed) else {
+                return .failure(id: request.id, code: "workspace_not_found", message: "未找到匹配的工作区：\(trimmed)")
+            }
+            singleWorkspaceIDs.append(resolved)
+        }
+
+        if let rawConfigID = request.configurationID {
+            hasAnyLocator = true
+            let trimmed = rawConfigID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                return .failure(
+                    id: request.id,
+                    code: "invalid_argument",
+                    message: "运行配置 ID（--config）不能为空或仅包含空白字符"
+                )
+            }
+            guard let config = projectsModel.document.runConfigurations.first(where: { $0.id == trimmed }) else {
+                return .failure(id: request.id, code: "configuration_not_found", message: "未找到指定运行配置：\(trimmed)")
+            }
+            singleWorkspaceIDs.append(config.workspaceID)
+        }
+
+        if let rawProjectPath = request.projectPath {
+            hasAnyLocator = true
+            let trimmed = rawProjectPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                return .failure(
+                    id: request.id,
+                    code: "invalid_argument",
+                    message: "项目路径（--project）不能为空或仅包含空白字符"
+                )
+            }
+            let canonical = ProjectDiscovery().canonicalPath(URL(fileURLWithPath: trimmed, isDirectory: true))
+            let exactMatches = Set(
+                projectsModel.document.records
+                    .filter { $0.path == canonical }
+                    .map(\.workspaceID)
+            )
+            let candidates: Set<String>
+            if !exactMatches.isEmpty {
+                candidates = exactMatches
+            } else {
+                let ancestorProjectMatches = projectsModel.document.records
+                    .filter { canonical.hasPrefix($0.path + "/") }
+                    .map(\.workspaceID)
+                let configCwdMatches = projectsModel.document.runConfigurations.compactMap { config -> String? in
+                    guard !config.workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          let resolvedCwd = resolvedWorkingDirectoryPath(for: config) else { return nil }
+                    if resolvedCwd == canonical || resolvedCwd.hasPrefix(canonical + "/") {
+                        return config.workspaceID
+                    }
+                    return nil
+                }
+                candidates = Set(ancestorProjectMatches + configCwdMatches)
+            }
+            guard !candidates.isEmpty else {
+                return .failure(id: request.id, code: "workspace_not_found", message: "未找到与项目路径关联的工作区：\(trimmed)")
+            }
+            projectWorkspaceIDs = candidates
+        }
+
+        guard hasAnyLocator else {
+            return .failure(
+                id: request.id,
+                code: "invalid_argument",
+                message: "必须显式指定工作区定位条件（--workspace、--project 或 --config）"
+            )
+        }
+
+        let uniqueSingleTargets = Set(singleWorkspaceIDs)
+        if uniqueSingleTargets.count > 1 {
+            return .failure(
+                id: request.id,
+                code: "invalid_argument",
+                message: "指定的多个工作区定位条件指向不同的工作区，请检查参数"
+            )
+        }
+
+        let resolvedWorkspaceID: String
+        if let single = uniqueSingleTargets.first {
+            if let projectWorkspaceIDs, !projectWorkspaceIDs.contains(single) {
+                return .failure(
+                    id: request.id,
+                    code: "invalid_argument",
+                    message: "指定的多个工作区定位条件指向不同的工作区，请检查参数"
+                )
+            }
+            resolvedWorkspaceID = single
+        } else if let projectWorkspaceIDs {
+            if projectWorkspaceIDs.count > 1 {
+                let matchedNames = projectsModel.document.workspaces
+                    .filter { projectWorkspaceIDs.contains($0.id) }
+                    .map(\.name)
+                    .joined(separator: "、")
+                return .failure(
+                    id: request.id,
+                    code: "ambiguous_workspace",
+                    message: "该项目路径关联了多个工作区（\(matchedNames)），请通过 --workspace 显式指定目标工作区"
+                )
+            }
+            guard let only = projectWorkspaceIDs.first else {
+                return .failure(id: request.id, code: "workspace_not_found", message: "未找到匹配的工作区")
+            }
+            resolvedWorkspaceID = only
+        } else {
+            return .failure(
+                id: request.id,
+                code: "invalid_argument",
+                message: "必须显式指定工作区定位条件（--workspace、--project 或 --config）"
+            )
+        }
+
+        guard let workspace = projectsModel.document.workspaces.first(where: { $0.id == resolvedWorkspaceID }) else {
+            return .failure(id: request.id, code: "workspace_not_found", message: "未找到指定工作区")
         }
 
         let reveal = request.revealCredentials ?? false
@@ -659,11 +799,11 @@ final class LocalControlRequestHandler {
             return .failure(
                 id: request.id,
                 code: "credentials_disabled",
-                message: "已在 DevEnv「设置 → AI 技能与本地控制」中关闭「允许 AI 读取运行配置账号凭证」，无法返回明文密码；不带 --reveal 仍可查看脱敏账号摘要。"
+                message: "已在 DevEnv「设置 → AI 技能与本地控制」中关闭「允许 AI 读取工作区账号凭证」，无法返回明文密码；不带 --reveal 仍可查看脱敏账号摘要。"
             )
         }
 
-        let matchedAccounts: [ProjectRunAccount]
+        let matchedAccounts: [WorkspaceAccount]
         if let rawQuery = request.accountQuery {
             let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !query.isEmpty else {
@@ -673,17 +813,17 @@ final class LocalControlRequestHandler {
                     message: "账号过滤条件（--account）不能为空或仅包含空白字符"
                 )
             }
-            let exactID = config.accounts.filter { $0.id == query }
+            let exactID = workspace.accounts.filter { $0.id == query }
             if !exactID.isEmpty {
                 matchedAccounts = exactID
             } else {
-                let byLabel = config.accounts.filter {
+                let byLabel = workspace.accounts.filter {
                     $0.label?.localizedCaseInsensitiveCompare(query) == .orderedSame
                 }
                 if !byLabel.isEmpty {
                     matchedAccounts = byLabel
                 } else {
-                    matchedAccounts = config.accounts.filter {
+                    matchedAccounts = workspace.accounts.filter {
                         $0.username.localizedCaseInsensitiveCompare(query) == .orderedSame
                     }
                 }
@@ -692,11 +832,11 @@ final class LocalControlRequestHandler {
                 return .failure(
                     id: request.id,
                     code: "account_not_found",
-                    message: "未在运行配置「\(config.name)」中找到匹配的关联账号：\(query)"
+                    message: "未在工作区「\(workspace.name)」中找到匹配的关联账号：\(query)"
                 )
             }
         } else {
-            matchedAccounts = config.accounts
+            matchedAccounts = workspace.accounts
         }
 
         let items = matchedAccounts.map { account in
@@ -715,11 +855,10 @@ final class LocalControlRequestHandler {
         return .success(
             id: request.id,
             data: LocalControlResponsePayload(accounts: LocalControlAccountsPayload(
-                configurationID: config.id,
-                configurationName: config.name,
-                webURL: config.webURL,
+                workspaceID: workspace.id,
+                workspaceName: workspace.name,
                 revealed: reveal,
-                defaultAccountID: config.preferredAccount?.id,
+                defaultAccountID: workspace.preferredAccount?.id,
                 accounts: items
             ))
         )
@@ -898,7 +1037,18 @@ final class LocalControlRequestHandler {
         LocalControlWorkspaceItem(
             id: workspace.id,
             name: workspace.name,
-            isSelected: workspace.id == projectsModel.document.selectedWorkspaceID
+            isSelected: workspace.id == projectsModel.document.selectedWorkspaceID,
+            accounts: workspace.accounts.map { account in
+                LocalControlAccountSummaryItem(
+                    id: account.id,
+                    label: account.label,
+                    username: account.username,
+                    loginURL: account.loginURL,
+                    note: account.note,
+                    isDefault: account.isDefault,
+                    hasPassword: account.hasPassword
+                )
+            }
         )
     }
 
@@ -975,18 +1125,7 @@ final class LocalControlRequestHandler {
             lastExitCode: session?.lastExitCode,
             failureMessage: session?.failureMessage,
             ownedProcessIDs: ownedPIDs.map { $0.sorted() },
-            listeners: listeners,
-            accounts: configuration.accounts.map { account in
-                LocalControlAccountSummaryItem(
-                    id: account.id,
-                    label: account.label,
-                    username: account.username,
-                    loginURL: account.loginURL,
-                    note: account.note,
-                    isDefault: account.isDefault,
-                    hasPassword: account.hasPassword
-                )
-            }
+            listeners: listeners
         )
     }
 

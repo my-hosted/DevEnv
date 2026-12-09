@@ -170,7 +170,7 @@ private struct CLI {
                 try printEncodable(response)
             } else if let workspaces = response.data?.status?.workspaces {
                 for ws in workspaces {
-                    print("\(ws.isSelected ? "*" : " ") \(ws.id)\t\(ws.name)")
+                    print("\(ws.isSelected ? "*" : " ") \(ws.id)\t\(ws.name)\(formattedAccountsSuffix(ws.accounts))")
                 }
             }
         case "create":
@@ -319,22 +319,53 @@ private struct CLI {
     }
 
     private func handleAccounts(_ tokens: [String]) throws {
-        let parsed = try parseOptions(tokens, valueFlags: ["--account"], boolFlags: ["--reveal", "--json"])
-        guard let configID = parsed.positionals.first, !configID.isEmpty else {
-            throw CLIExitError.usage("用法：devenv accounts <config-id> [--account <id|label>] [--reveal] [--json]")
+        let parsed = try parseOptions(
+            tokens,
+            valueFlags: ["--workspace", "--workspace-name", "--project", "--config", "--account"],
+            boolFlags: ["--reveal", "--json"]
+        )
+        let usage = "用法：devenv accounts (<workspace-id|name> | --workspace <id|name> | --project <path> | --config <config-id>) [--account <id|label>] [--reveal] [--json]"
+        guard parsed.positionals.count <= 1 else {
+            throw CLIExitError.usage(usage)
         }
-        let accountQuery: String?
-        if let rawAccount = parsed.values["--account"] {
-            let trimmed = rawAccount.trimmingCharacters(in: .whitespacesAndNewlines)
+        let positionalWorkspace: String?
+        if let rawPositional = parsed.positionals.first {
+            let trimmed = rawPositional.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
-                throw CLIExitError.usage("--account 参数不能为空或仅包含空白字符")
+                throw CLIExitError.usage("工作区定位参数不能为空或仅包含空白字符")
             }
-            accountQuery = trimmed
+            if parsed.values["--workspace"] != nil {
+                throw CLIExitError.usage("不能同时指定位置参数与 --workspace")
+            }
+            positionalWorkspace = trimmed
         } else {
-            accountQuery = nil
+            positionalWorkspace = nil
         }
+
+        func validatedOptionalFlag(_ flag: String, label: String) throws -> String? {
+            guard let raw = parsed.values[flag] else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw CLIExitError.usage("\(label)（\(flag)）不能为空或仅包含空白字符")
+            }
+            return trimmed
+        }
+
+        let workspaceID = try validatedOptionalFlag("--workspace", label: "工作区标识") ?? positionalWorkspace
+        let workspaceName = try validatedOptionalFlag("--workspace-name", label: "工作区名称")
+        let projectPath = try validatedOptionalFlag("--project", label: "项目路径")
+        let configID = try validatedOptionalFlag("--config", label: "运行配置 ID")
+        let accountQuery = try validatedOptionalFlag("--account", label: "账号过滤条件")
+
+        guard workspaceID != nil || workspaceName != nil || projectPath != nil || configID != nil else {
+            throw CLIExitError.usage(usage)
+        }
+
         let response = try sendControlRequest(LocalControlRequest(
-            action: LocalControlAction.configAccounts.rawValue,
+            action: LocalControlAction.workspaceAccounts.rawValue,
+            workspaceID: workspaceID,
+            workspaceName: workspaceName,
+            projectPath: projectPath,
             configurationID: configID,
             accountQuery: accountQuery,
             revealCredentials: parsed.bools.contains("--reveal")
@@ -582,7 +613,7 @@ private struct CLI {
     }
 
     private func printAccounts(_ payload: LocalControlAccountsPayload) {
-        print("[\(payload.configurationName)] 关联账号（\(payload.accounts.count)）\(formattedWebURLSuffix(payload.webURL))")
+        print("[工作区: \(payload.workspaceName)] 关联账号（\(payload.accounts.count)）")
         if payload.accounts.isEmpty {
             print("  （未配置关联账号）")
             return
@@ -618,7 +649,7 @@ private struct CLI {
     private func printStatus(_ status: LocalControlStatusPayload) {
         print("工作区（\(status.workspaces.count)）：")
         for ws in status.workspaces {
-            print("  \(ws.isSelected ? "*" : "-") \(ws.name) [\(ws.id)]")
+            print("  \(ws.isSelected ? "*" : "-") \(ws.name) [\(ws.id)]\(formattedAccountsSuffix(ws.accounts))")
         }
         print("项目（\(status.projects.count)）：")
         for proj in status.projects {
@@ -627,10 +658,9 @@ private struct CLI {
         print("运行配置（\(status.configurations.count)）：")
         for cfg in status.configurations {
             let webSuffix = formattedWebURLSuffix(cfg.webURL)
-            let accountsSuffix = formattedAccountsSuffix(cfg.accounts)
             let listeners = cfg.listeners.map { "\($0.address):\($0.port)" }.joined(separator: ",")
             let listenersSuffix = listeners.isEmpty ? "" : " | 监听: \(listeners)"
-            print("  - [\(cfg.statusTitle)] \(cfg.name) (\(cfg.id)) | 工作区: \(cfg.workspaceName) | 命令: \(cfg.command)\(webSuffix)\(accountsSuffix)\(listenersSuffix)")
+            print("  - [\(cfg.statusTitle)] \(cfg.name) (\(cfg.id)) | 工作区: \(cfg.workspaceName) | 命令: \(cfg.command)\(webSuffix)\(listenersSuffix)")
         }
     }
 
@@ -691,7 +721,7 @@ private struct CLI {
           devenv project env --project <id> (--command <cmd> | --clear) [--json]
           devenv config create --name <name> --command <cmd> [--workspace <id|name>] [--project <id>] [--cwd <dir>] [--web-url <url>] [--auto-open] [--no-reuse] [--json]
           devenv config update --id <config-id> [--name <name>] [--command <cmd>] [--cwd <dir>] [--web-url <url>] [--json]
-          devenv accounts <config-id> [--account <id|label>] [--reveal] [--json]
+          devenv accounts (<workspace-id|name> | --workspace <id|name> | --project <path> | --config <config-id>) [--account <id|label>] [--reveal] [--json]
           devenv start <config-id> [--wait <seconds>] [--json]
           devenv stop <config-id> [--json]
           devenv restart <config-id> [--wait <seconds>] [--json]

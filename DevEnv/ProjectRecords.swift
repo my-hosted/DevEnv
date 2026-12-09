@@ -60,6 +60,39 @@ struct Workspace: Codable, Identifiable, Equatable, Sendable {
     static let defaultWorkspace = Workspace(id: "default", name: "默认工作区")
     let id: String
     var name: String
+    var accounts: [WorkspaceAccount]
+
+    var preferredAccount: WorkspaceAccount? {
+        accounts.first(where: \.isDefault) ?? accounts.first
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, accounts
+    }
+
+    init(id: String, name: String, accounts: [WorkspaceAccount] = []) {
+        self.id = id
+        self.name = name
+        self.accounts = WorkspaceAccount.enforceSingleDefault(accounts)
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        let decodedAccounts = try values.decodeIfPresent([WorkspaceAccount].self, forKey: .accounts) ?? []
+        guard Set(decodedAccounts.map(\.id)).count == decodedAccounts.count else {
+            throw ProjectRecordStoreError.corrupt
+        }
+        accounts = WorkspaceAccount.enforceSingleDefault(decodedAccounts)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(name, forKey: .name)
+        try values.encode(accounts, forKey: .accounts)
+    }
 }
 
 enum WorkspaceMoveTarget: Identifiable {
@@ -194,7 +227,7 @@ struct ProjectRemovalSummary: Equatable, Sendable {
     var totalCount: Int { projectCount + ignoredProjectCount }
 }
 
-struct ProjectRunAccount: Codable, Identifiable, Equatable, Sendable {
+struct WorkspaceAccount: Codable, Identifiable, Equatable, Sendable {
     let id: String
     var label: String?
     var username: String
@@ -232,18 +265,6 @@ struct ProjectRunAccount: Codable, Identifiable, Equatable, Sendable {
         let normalizedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.note = normalizedNote?.isEmpty == false ? normalizedNote : nil
         self.isDefault = isDefault
-    }
-
-    func duplicatingWithFreshID() -> ProjectRunAccount {
-        ProjectRunAccount(
-            id: UUID().uuidString,
-            label: label,
-            username: username,
-            password: password,
-            loginURL: loginURL,
-            note: note,
-            isDefault: isDefault
-        )
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -286,22 +307,22 @@ struct ProjectRunAccount: Codable, Identifiable, Equatable, Sendable {
         isDefault = try values.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
     }
 
-    static func normalizeList(_ accounts: [ProjectRunAccount]) throws -> [ProjectRunAccount] {
-        var result: [ProjectRunAccount] = []
+    static func normalizeList(_ accounts: [WorkspaceAccount]) throws -> [WorkspaceAccount] {
+        var result: [WorkspaceAccount] = []
         var usedIDs: Set<String> = []
         var hasDefault = false
 
         for account in accounts {
             let trimmedUsername = account.username.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedUsername.isEmpty else {
-                throw ProjectRunConfigurationError.accountUsernameRequired
+                throw WorkspaceAccountError.usernameRequired
             }
             guard !trimmedUsername.contains("\0"),
                   !(account.label?.contains("\0") ?? false),
                   !(account.password?.contains("\0") ?? false),
                   !(account.loginURL?.contains("\0") ?? false),
                   !(account.note?.contains("\0") ?? false) else {
-                throw ProjectRunConfigurationError.invalidAccountField
+                throw WorkspaceAccountError.invalidField
             }
             let rawID = account.id.trimmingCharacters(in: .whitespacesAndNewlines)
             let normalizedID = (!rawID.isEmpty && !rawID.contains("\0") && usedIDs.insert(rawID).inserted)
@@ -317,7 +338,7 @@ struct ProjectRunAccount: Codable, Identifiable, Equatable, Sendable {
                 effectiveDefault = false
             }
 
-            result.append(ProjectRunAccount(
+            result.append(WorkspaceAccount(
                 id: normalizedID,
                 label: account.label,
                 username: trimmedUsername,
@@ -330,7 +351,7 @@ struct ProjectRunAccount: Codable, Identifiable, Equatable, Sendable {
         return result
     }
 
-    static func enforceSingleDefault(_ accounts: [ProjectRunAccount]) -> [ProjectRunAccount] {
+    static func enforceSingleDefault(_ accounts: [WorkspaceAccount]) -> [WorkspaceAccount] {
         var hasDefault = false
         return accounts.map { account in
             var copy = account
@@ -342,6 +363,20 @@ struct ProjectRunAccount: Codable, Identifiable, Equatable, Sendable {
                 }
             }
             return copy
+        }
+    }
+}
+
+enum WorkspaceAccountError: LocalizedError {
+    case workspaceNotFound
+    case usernameRequired
+    case invalidField
+
+    var errorDescription: String? {
+        switch self {
+        case .workspaceNotFound: "所属工作区不存在"
+        case .usernameRequired: "关联账号的用户名不能为空"
+        case .invalidField: "关联账号包含无效字符"
         }
     }
 }
@@ -358,14 +393,9 @@ struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
     var webURL: String?
     var autoOpenWeb: Bool
     var autoOpenWebDelaySeconds: Int
-    var accounts: [ProjectRunAccount]
     let sourceIdentity: String?
     let sourceProjectID: String?
     var isEnabled: Bool
-
-    var preferredAccount: ProjectRunAccount? {
-        accounts.first(where: \.isDefault) ?? accounts.first
-    }
 
     var missingProjectTitle: String {
         "\(deletedProjectTitle ?? projectID ?? "项目")（已失效）"
@@ -389,7 +419,6 @@ struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, projectID, name, command, workingDirectory, webURL, autoOpenWeb, autoOpenWebDelaySeconds
-        case accounts
         case sourceIdentity, sourceProjectID, isEnabled, workspaceID
         case deletedProjectTitle, deletedProjectPath
     }
@@ -403,7 +432,6 @@ struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
         autoOpenWebDelaySeconds: Int = 2,
-        accounts: [ProjectRunAccount] = [],
         sourceIdentity: String? = nil,
         sourceProjectID: String? = nil,
         isEnabled: Bool = true,
@@ -418,7 +446,6 @@ struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
         self.webURL = webURL
         self.autoOpenWeb = autoOpenWeb
         self.autoOpenWebDelaySeconds = min(max(autoOpenWebDelaySeconds, 0), 60)
-        self.accounts = ProjectRunAccount.enforceSingleDefault(accounts)
         self.sourceIdentity = sourceIdentity
         self.sourceProjectID = sourceProjectID
         self.isEnabled = isEnabled
@@ -437,11 +464,6 @@ struct ProjectRunConfiguration: Codable, Identifiable, Equatable, Sendable {
         webURL = try values.decodeIfPresent(String.self, forKey: .webURL)
         autoOpenWeb = try values.decodeIfPresent(Bool.self, forKey: .autoOpenWeb) ?? false
         autoOpenWebDelaySeconds = min(max(try values.decodeIfPresent(Int.self, forKey: .autoOpenWebDelaySeconds) ?? 2, 0), 60)
-        let decodedAccounts = try values.decodeIfPresent([ProjectRunAccount].self, forKey: .accounts) ?? []
-        guard Set(decodedAccounts.map(\.id)).count == decodedAccounts.count else {
-            throw ProjectRecordStoreError.corrupt
-        }
-        accounts = ProjectRunAccount.enforceSingleDefault(decodedAccounts)
         sourceIdentity = try values.decodeIfPresent(String.self, forKey: .sourceIdentity)
         sourceProjectID = try values.decodeIfPresent(String.self, forKey: .sourceProjectID)
         isEnabled = try values.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
@@ -988,6 +1010,53 @@ struct ProjectRecordDocument: Codable, Equatable, Sendable {
                 throw ProjectRecordStoreError.corrupt
             }
         }
+        if storedSchemaVersion == 10 {
+            // Smoothly lift legacy configuration-scoped accounts (early v10 drafts) up to their owning workspace.
+            struct LegacyConfigurationAccounts: Decodable {
+                let workspaceID: String?
+                let accounts: [WorkspaceAccount]?
+            }
+            let legacyEntries = try values.decode([LegacyConfigurationAccounts].self, forKey: .runConfigurations)
+            var liftedByWorkspace: [String: [WorkspaceAccount]] = [:]
+            for entry in legacyEntries {
+                guard let legacyAccounts = entry.accounts, !legacyAccounts.isEmpty else { continue }
+                guard Set(legacyAccounts.map(\.id)).count == legacyAccounts.count else {
+                    throw ProjectRecordStoreError.corrupt
+                }
+                let targetWorkspaceID = entry.workspaceID ?? Workspace.defaultWorkspace.id
+                liftedByWorkspace[targetWorkspaceID, default: []].append(contentsOf: legacyAccounts)
+            }
+            if !liftedByWorkspace.isEmpty {
+                for index in workspaces.indices {
+                    let workspaceID = workspaces[index].id
+                    guard let lifted = liftedByWorkspace[workspaceID], !lifted.isEmpty else { continue }
+                    var merged = workspaces[index].accounts
+                    var usedIDs = Set(merged.map(\.id))
+                    for account in lifted {
+                        let resolvedID: String
+                        if usedIDs.insert(account.id).inserted {
+                            resolvedID = account.id
+                        } else {
+                            var fresh = UUID().uuidString
+                            while !usedIDs.insert(fresh).inserted {
+                                fresh = UUID().uuidString
+                            }
+                            resolvedID = fresh
+                        }
+                        merged.append(WorkspaceAccount(
+                            id: resolvedID,
+                            label: account.label,
+                            username: account.username,
+                            password: account.password,
+                            loginURL: account.loginURL,
+                            note: account.note,
+                            isDefault: account.isDefault
+                        ))
+                    }
+                    workspaces[index].accounts = WorkspaceAccount.enforceSingleDefault(merged)
+                }
+            }
+        }
     }
 
     mutating func mergeDiscovered(
@@ -1120,8 +1189,6 @@ enum ProjectRunConfigurationError: LocalizedError {
     case workingDirectoryInaccessible
     case workingDirectoryMissing
     case workingDirectoryNotDirectory
-    case accountUsernameRequired
-    case invalidAccountField
 
     var errorDescription: String? {
         switch self {
@@ -1133,14 +1200,24 @@ enum ProjectRunConfigurationError: LocalizedError {
         case .workingDirectoryInaccessible: "工作目录不可访问或路径无效"
         case .workingDirectoryMissing: "工作目录不存在"
         case .workingDirectoryNotDirectory: "工作目录不是目录"
-        case .accountUsernameRequired: "关联账号的用户名不能为空"
-        case .invalidAccountField: "关联账号包含无效字符"
         }
     }
 }
 
 struct ProjectRecordStore: Sendable {
     private struct Header: Decodable { let schemaVersion: Int }
+    private struct LegacyConfigurationAccountsPresence: Decodable {
+        let runConfigurations: [Entry]?
+
+        struct Entry: Decodable {
+            let hasAccountsKey: Bool
+            private enum CodingKeys: String, CodingKey { case accounts }
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                hasAccountsKey = container.contains(.accounts)
+            }
+        }
+    }
 
     private let fileURL: URL
 
@@ -1171,8 +1248,15 @@ struct ProjectRecordStore: Sendable {
         } catch {
             throw ProjectRecordStoreError.corrupt
         }
-        // Publish migrated identities only after the atomic write succeeds.
-        if header.schemaVersion < ProjectRecordDocument.currentSchemaVersion {
+        let hasLegacyConfigurationAccounts: Bool
+        if header.schemaVersion == ProjectRecordDocument.currentSchemaVersion,
+           let presence = try? decoder.decode(LegacyConfigurationAccountsPresence.self, from: data) {
+            hasLegacyConfigurationAccounts = presence.runConfigurations?.contains(where: \.hasAccountsKey) == true
+        } else {
+            hasLegacyConfigurationAccounts = false
+        }
+        // Publish migrated identities and lifted workspace accounts only after the atomic write succeeds.
+        if header.schemaVersion < ProjectRecordDocument.currentSchemaVersion || hasLegacyConfigurationAccounts {
             try save(document)
         } else {
             tightenPermissionsBestEffort(directory: fileURL.deletingLastPathComponent(), fileURL: fileURL)
@@ -1571,6 +1655,75 @@ final class ProjectsViewModel: ObservableObject {
         return applyDocumentChange { $0.selectedWorkspaceID = id }
     }
 
+    var currentWorkspaceAccounts: [WorkspaceAccount] {
+        currentWorkspace.accounts
+    }
+
+    func workspaceAccounts(workspaceID: String) -> [WorkspaceAccount] {
+        document.workspaces.first(where: { $0.id == workspaceID })?.accounts ?? []
+    }
+
+    @discardableResult
+    func updateWorkspaceAccounts(_ workspaceID: String, accounts: [WorkspaceAccount]) -> Bool {
+        guard !mutationsArePaused else { return false }
+        do {
+            guard let index = document.workspaces.firstIndex(where: { $0.id == workspaceID }) else {
+                throw WorkspaceAccountError.workspaceNotFound
+            }
+            let normalized = try WorkspaceAccount.normalizeList(accounts)
+            guard applyDocumentChange({ $0.workspaces[index].accounts = normalized }) else { return false }
+            return true
+        } catch {
+            operationError = "关联账号保存失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    @discardableResult
+    func upsertWorkspaceAccount(_ account: WorkspaceAccount, in workspaceID: String) -> WorkspaceAccount? {
+        guard !mutationsArePaused else { return nil }
+        guard let workspace = document.workspaces.first(where: { $0.id == workspaceID }) else {
+            operationError = "关联账号保存失败：\(WorkspaceAccountError.workspaceNotFound.localizedDescription)"
+            return nil
+        }
+        var updated = workspace.accounts
+        if account.isDefault {
+            for index in updated.indices {
+                updated[index].isDefault = false
+            }
+        }
+        if let existingIndex = updated.firstIndex(where: { $0.id == account.id }) {
+            updated[existingIndex] = account
+        } else {
+            updated.append(account)
+        }
+        guard updateWorkspaceAccounts(workspaceID, accounts: updated) else { return nil }
+        return document.workspaces.first(where: { $0.id == workspaceID })?.accounts.first(where: { $0.id == account.id })
+            ?? document.workspaces.first(where: { $0.id == workspaceID })?.accounts.last
+    }
+
+    @discardableResult
+    func setDefaultWorkspaceAccount(id accountID: String, in workspaceID: String) -> Bool {
+        guard !mutationsArePaused,
+              let workspace = document.workspaces.first(where: { $0.id == workspaceID }),
+              workspace.accounts.contains(where: { $0.id == accountID }) else { return false }
+        let updated = workspace.accounts.map { account in
+            var copy = account
+            copy.isDefault = (copy.id == accountID)
+            return copy
+        }
+        return updateWorkspaceAccounts(workspaceID, accounts: updated)
+    }
+
+    @discardableResult
+    func deleteWorkspaceAccount(id accountID: String, in workspaceID: String) -> Bool {
+        guard !mutationsArePaused,
+              let workspace = document.workspaces.first(where: { $0.id == workspaceID }),
+              workspace.accounts.contains(where: { $0.id == accountID }) else { return false }
+        let updated = workspace.accounts.filter { $0.id != accountID }
+        return updateWorkspaceAccounts(workspaceID, accounts: updated)
+    }
+
     private let store: ProjectRecordStore
     private let discovery: ProjectDiscovery
     private var scanTask: Task<Void, Never>?
@@ -1676,7 +1829,6 @@ final class ProjectsViewModel: ObservableObject {
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
         autoOpenWebDelaySeconds: Int = 2,
-        accounts: [ProjectRunAccount] = [],
         sourceIdentity: String? = nil,
         sourceProjectID: String? = nil
     ) -> ProjectRunConfiguration? {
@@ -1695,7 +1847,6 @@ final class ProjectsViewModel: ObservableObject {
                 webURL: webURL,
                 autoOpenWeb: autoOpenWeb,
                 autoOpenWebDelaySeconds: autoOpenWebDelaySeconds,
-                accounts: accounts,
                 workspaceID: targetWorkspaceID
             )
             let sourceIdentity = sourceIdentity?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1707,7 +1858,6 @@ final class ProjectsViewModel: ObservableObject {
                 webURL: input.webURL,
                 autoOpenWeb: input.autoOpenWeb,
                 autoOpenWebDelaySeconds: input.autoOpenWebDelaySeconds,
-                accounts: input.accounts,
                 sourceIdentity: sourceIdentity?.isEmpty == false ? sourceIdentity : nil,
                 sourceProjectID: sourceIdentity?.isEmpty == false ? (sourceProjectID ?? projectID) : nil,
                 workspaceID: targetWorkspaceID
@@ -1730,7 +1880,6 @@ final class ProjectsViewModel: ObservableObject {
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
         autoOpenWebDelaySeconds: Int = 2,
-        accounts: [ProjectRunAccount]? = nil,
         rememberCommand: Bool = true,
         reassociateProject: Bool = false
     ) -> Bool {
@@ -1757,7 +1906,6 @@ final class ProjectsViewModel: ObservableObject {
                 webURL: webURL,
                 autoOpenWeb: autoOpenWeb,
                 autoOpenWebDelaySeconds: autoOpenWebDelaySeconds,
-                accounts: accounts ?? existing.accounts,
                 workspaceID: existing.workspaceID,
                 existingProjectID: !reassociateProject && existing.associatedProject(in: records) == nil ? existing.projectID : nil
             )
@@ -1769,7 +1917,6 @@ final class ProjectsViewModel: ObservableObject {
             updated.webURL = input.webURL
             updated.autoOpenWeb = input.autoOpenWeb
             updated.autoOpenWebDelaySeconds = input.autoOpenWebDelaySeconds
-            updated.accounts = input.accounts
             if updated.projectID != existing.projectID || reassociateProject {
                 updated.deletedProjectTitle = nil
                 updated.deletedProjectPath = nil
@@ -2184,10 +2331,9 @@ final class ProjectsViewModel: ObservableObject {
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
         autoOpenWebDelaySeconds: Int = 2,
-        accounts: [ProjectRunAccount] = [],
         workspaceID: String? = nil,
         existingProjectID: String? = nil
-    ) throws -> (name: String, command: String, workingDirectory: String, webURL: String?, autoOpenWeb: Bool, autoOpenWebDelaySeconds: Int, accounts: [ProjectRunAccount]) {
+    ) throws -> (name: String, command: String, workingDirectory: String, webURL: String?, autoOpenWeb: Bool, autoOpenWebDelaySeconds: Int) {
         if let projectID, projectID != existingProjectID {
             guard document.records.contains(where: {
                 $0.id == projectID && $0.workspaceID == (workspaceID ?? document.selectedWorkspaceID)
@@ -2206,15 +2352,13 @@ final class ProjectsViewModel: ObservableObject {
             throw ProjectRunConfigurationError.relativeDirectoryNeedsProject
         }
         let webURL = webURL?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedAccounts = try ProjectRunAccount.normalizeList(accounts)
         return (
             name,
             command,
             path,
             webURL?.isEmpty == false ? webURL : nil,
             autoOpenWeb,
-            min(max(autoOpenWebDelaySeconds, 0), 60),
-            normalizedAccounts
+            min(max(autoOpenWebDelaySeconds, 0), 60)
         )
     }
 

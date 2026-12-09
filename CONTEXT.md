@@ -25,8 +25,8 @@ _Avoid_: Database Health Requirement, Database Availability Requirement
 _Avoid_: MySQL Requirement, MariaDB Requirement
 
 **Workspace**:
-用户手动创建、具有稳定身份和名称的项目与运行配置组织容器，本身不对应目录；每个项目记录和运行配置各自仅属于一个 Workspace，运行配置不以关联项目为存在前提。DevEnv 可以提供一个默认 Workspace。
-项目和运行配置可保持身份移动到其他 Workspace，并可携带当前有效关联内容；移动不修改磁盘目录、不打断运行，运行会话随配置归属移动。
+用户手动创建、具有稳定身份和名称的项目、运行配置与关联账号组织容器，本身不对应目录；每个项目记录、运行配置和关联账号各自仅属于一个 Workspace，运行配置不以关联项目为存在前提。DevEnv 可以提供一个默认 Workspace。
+项目和运行配置可保持身份移动到其他 Workspace，并可携带当前有效关联内容（不含原工作区的关联账号）；移动不修改磁盘目录、不打断运行，运行会话随配置归属移动。
 _Avoid_: Project Root, Working Directory, Git Worktree
 
 **Project Root**:
@@ -38,7 +38,7 @@ DevEnv 中属于一个 Workspace、指向一个 Project Root 的独立项目身�
 _Avoid_: Project Snapshot, Project Files, Directory Identity
 
 **Run Configuration**:
-DevEnv 保存、属于一个 Workspace 且可选关联该工作区内一个 Project Record 的独立运行意图，包含稳定身份、名称、命令、工作目录选择、可选关联网页地址、可选关联账号列表和可选来源身份；工作目录可以是绝对路径、项目相对路径或默认目录。它不以项目记录为存在前提，也不表示项目可运行。
+DevEnv 保存、属于一个 Workspace 且可选关联该工作区内一个 Project Record 的独立运行意图，包含稳定身份、名称、命令、工作目录选择、可选关联网页地址和可选来源身份；工作目录可以是绝对路径、项目相对路径或默认目录。它不以项目记录为存在前提，也不表示项目可运行。
 项目删除或项目与配置分开移动会使关联持续失效；后来进入同一 Workspace 也不自动恢复，需显式解除或重新关联。失效不终止当前执行，但阻止之后提交的新启动和重启；移动造成的失效也不取消移动前已提交的重启。
 _Avoid_: Project Requirement, Project Requirements Summary, Runnable Status
 
@@ -51,7 +51,7 @@ Run Configuration 可选保存的、供用户查看或打开的网页地址；�
 _Avoid_: Run Endpoint, Service URL, Health URL
 
 **Associated Account**:
-Run Configuration 可选保存的有序登录身份集合中的单条记录，包含稳定身份、可选角色标签、必填账号名、可选密码、可选专属登录入口、可选备注与唯一默认标记；它不参与运行命令或环境变量注入，供用户查看复制及 AI 在未登录时按需查询登录，随所属 Run Configuration 一同移动或删除。
+Workspace 可选保存的有序登录身份集合中的单条记录，包含稳定身份、可选角色标签、必填账号名、可选密码、可选专属登录入口、可选备注与唯一默认标记；它供该 Workspace 下多个运行配置共用，不参与运行命令或环境变量注入，供用户查看复制及 AI 在未登录时显式定位工作区按需查询登录，随所属 Workspace 一同删除，不随单个项目或运行配置跨工作区移动。
 _Avoid_: System Account, Service Credential, Auth Session, Logged-in State
 
 **Automatic Web Opening**:
@@ -67,7 +67,7 @@ _Avoid_: Auto Update, App Upgrade
 _Avoid_: Auto Install, Silent Update
 
 **Local Control Service**:
-DevEnv 仅向当前登录用户本地进程开放的受限控制接口，用于查询工作区、项目、运行状态、关联账号摘要与按需显式读取账号凭证、终端日志与端口占用，幂等创建或更新配置，并触发服务的启动、停止与重启；它不开放删除工作区、项目或运行配置等破坏性操作，不开放通过控制接口增删改关联账号，也不用于强杀非 DevEnv 托管的外部进程。
+DevEnv 仅向当前登录用户本地进程开放的受限控制接口，用于查询工作区、项目、运行状态、工作区关联账号摘要与显式定位工作区按需读取账号凭证、终端日志与端口占用，幂等创建或更新配置，并触发服务的启动、停止与重启；它不开放删除工作区、项目或运行配置等破坏性操作，不开放通过控制接口增删改关联账号，也不用于强杀非 DevEnv 托管的外部进程。
 _Avoid_: Remote API, Admin Daemon, Full Automation Server
 
 **Managed Agent Skill**:

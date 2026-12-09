@@ -3937,36 +3937,17 @@ final class ProjectRunSessionsTests: XCTestCase {
     }
 
     @MainActor
-    func testDeferredCommandDraftCommitPreservesAssociatedAccounts() throws {
+    func testWorkspaceDeletionReportsAccountCountAndRejectsConcurrentAccountChange() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        let accounts = [
-            ProjectRunAccount(
-                id: "acc-admin",
-                label: "管理员",
-                username: "admin@demo.local",
-                password: "AdminPass!123",
-                loginURL: "http://localhost:3000/admin",
-                note: "验证码 123456",
-                isDefault: true
-            ),
-            ProjectRunAccount(
-                id: "acc-user",
-                label: "普通用户",
-                username: "user@demo.local",
-                password: nil,
-                isDefault: false
-            ),
-        ]
         let configuration = ProjectRunConfiguration(
-            id: "cfg-draft-accounts",
+            id: "cfg-ws-delete",
             name: "Web Portal",
             command: "npm run dev",
             workingDirectory: directory.path,
-            webURL: "http://localhost:3000",
-            accounts: accounts
+            webURL: "http://localhost:3000"
         )
         let fixture = try ProjectRunTestFixture(
             directory: directory,
@@ -3974,30 +3955,36 @@ final class ProjectRunSessionsTests: XCTestCase {
             projectRoots: []
         )
 
-        // Editing command through ProjectRunCoordinator stores a deferred commandDraft;
-        // simultaneously updating without clearing accounts preserves them.
-        XCTAssertTrue(fixture.coordinator.updateRunConfiguration(
-            configuration,
-            name: configuration.name,
-            command: "npm run dev -- --port 3005",
-            workingDirectory: configuration.workingDirectory,
-            webURL: configuration.webURL,
-            autoOpenWeb: configuration.autoOpenWeb,
-            autoOpenWebDelaySeconds: configuration.autoOpenWebDelaySeconds,
-            accounts: accounts
+        let initialAccounts = [
+            WorkspaceAccount(id: "acc-admin", label: "管理员", username: "admin@demo.local", password: "p1", isDefault: true),
+            WorkspaceAccount(id: "acc-user", label: "普通用户", username: "user@demo.local", password: nil, isDefault: false),
+        ]
+        XCTAssertTrue(fixture.projectsModel.updateWorkspaceAccounts(Workspace.defaultWorkspace.id, accounts: initialAccounts))
+
+        // Request workspace deletion -> intent exposes exact account count in confirmation message.
+        fixture.coordinator.requestDeletion(workspaceID: Workspace.defaultWorkspace.id)
+        let intent = try XCTUnwrap(fixture.coordinator.pendingDeletion)
+        XCTAssertEqual(intent.accounts, initialAccounts)
+        XCTAssertTrue(intent.message.contains("2 个关联账号"), intent.message)
+
+        // Mutating accounts concurrently before confirming MUST abort deletion and keep all records intact.
+        XCTAssertNotNil(fixture.projectsModel.upsertWorkspaceAccount(
+            WorkspaceAccount(id: "acc-new", label: "审计员", username: "audit@demo.local"),
+            in: Workspace.defaultWorkspace.id
         ))
-        XCTAssertTrue(fixture.coordinator.hasCommandDraft(configurationID: configuration.id))
+        fixture.coordinator.confirmDeletion()
+        XCTAssertNotNil(fixture.coordinator.deletionError)
+        XCTAssertEqual(fixture.projectsModel.document.workspaces.count, 1)
+        XCTAssertEqual(fixture.projectsModel.workspaceAccounts(workspaceID: Workspace.defaultWorkspace.id).count, 3)
 
-        // Running commits the deferred commandDraft via projectsModel.updateRunConfiguration(...)
-        // and MUST NOT wipe or alter associated accounts.
-        let latest = try XCTUnwrap(fixture.coordinator.runConfigurations().first(where: { $0.id == configuration.id }))
-        let result = fixture.coordinator.run(latest)
-        XCTAssertEqual(result, .started)
-        XCTAssertFalse(fixture.coordinator.hasCommandDraft(configurationID: configuration.id))
-
-        let persisted = try XCTUnwrap(fixture.store.load().runConfigurations.first(where: { $0.id == configuration.id }))
-        XCTAssertEqual(persisted.command, "npm run dev -- --port 3005")
-        XCTAssertEqual(persisted.accounts, accounts, "延迟 commandDraft 落盘不得覆写或丢失关联账号")
+        // Re-requesting deletion with up-to-date snapshot deletes the workspace together with its accounts.
+        fixture.coordinator.requestDeletion(workspaceID: Workspace.defaultWorkspace.id)
+        let refreshedIntent = try XCTUnwrap(fixture.coordinator.pendingDeletion)
+        XCTAssertTrue(refreshedIntent.message.contains("3 个关联账号"), refreshedIntent.message)
+        fixture.coordinator.confirmDeletion()
+        XCTAssertNil(fixture.coordinator.deletionError)
+        XCTAssertTrue(fixture.projectsModel.document.workspaces.isEmpty)
+        XCTAssertTrue(try fixture.store.load().workspaces.isEmpty)
     }
 }
 

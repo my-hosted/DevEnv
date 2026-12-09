@@ -54,7 +54,7 @@ enum LocalControlAction: String, Codable, Sendable {
     case projectSetEnvInjection = "project.setEnvInjection"
     case configCreate = "config.create"
     case configUpdate = "config.update"
-    case configAccounts = "config.accounts"
+    case workspaceAccounts = "workspace.accounts"
     case runStart = "run.start"
     case runStop = "run.stop"
     case runRestart = "run.restart"
@@ -162,6 +162,7 @@ struct LocalControlWorkspaceItem: Codable, Equatable, Sendable {
     let id: String
     let name: String
     let isSelected: Bool
+    let accounts: [LocalControlAccountSummaryItem]
 }
 
 struct LocalControlProjectItem: Codable, Equatable, Sendable {
@@ -202,9 +203,8 @@ struct LocalControlAccountCredentialItem: Codable, Equatable, Sendable {
 }
 
 struct LocalControlAccountsPayload: Codable, Equatable, Sendable {
-    let configurationID: String
-    let configurationName: String
-    let webURL: String?
+    let workspaceID: String
+    let workspaceName: String
     let revealed: Bool
     let defaultAccountID: String?
     let accounts: [LocalControlAccountCredentialItem]
@@ -234,7 +234,6 @@ struct LocalControlConfigurationItem: Codable, Equatable, Sendable {
     let failureMessage: String?
     let ownedProcessIDs: [Int32]?
     let listeners: [LocalControlListenerItem]
-    let accounts: [LocalControlAccountSummaryItem]
 }
 
 struct LocalControlStatusPayload: Codable, Equatable, Sendable {

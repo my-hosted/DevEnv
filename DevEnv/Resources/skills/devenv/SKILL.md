@@ -1,6 +1,6 @@
 ---
 name: devenv
-description: Manage local development services through DevEnv on macOS. Use whenever starting, checking, restarting, stopping, inspecting logs, allocating ports, or looking up associated login accounts for any local dev server, frontend, backend, API, worker, or project service (本地开发服务、启动/重启/检查服务运行状态、查看服务日志、分配本地端口、创建工作区或运行配置、查询运行配置关联账号并在未登录时自动登录). All local development services should be managed by DevEnv instead of ad-hoc background shells.
+description: Manage local development services through DevEnv on macOS. Use whenever starting, checking, restarting, stopping, inspecting logs, allocating ports, or looking up associated workspace login accounts for any local dev server, frontend, backend, API, worker, or project service (本地开发服务、启动/重启/检查服务运行状态、查看服务日志、分配本地端口、创建工作区或运行配置、查询工作区关联账号并在未登录时自动登录). All local development services should be managed by DevEnv instead of ad-hoc background shells.
 ---
 
 # DevEnv 本地服务管理
@@ -30,7 +30,7 @@ devenv list --json
 - `sessionState == "ready"`（终端就绪）：仅表示交互 Shell 空闲，**不代表服务正在运行**，需执行启动。
 - `sessionState == "inactive" / "stopped" / "exited" / "launchFailed"`：服务未运行。
 - 关联网页：优先读取 `data.status.configurations[].webURL`（原始配置值；纯文本输出中显示为 `网页: ...`）；未设置关联网页时该 JSON 字段会省略，此时结合 `listeners` 与 `logs` 判断实际访问地址。
-- 关联账号摘要：`data.status.configurations[].accounts` 返回脱敏账号列表（含 `id`、`label`、`username`、`loginURL`、`note`、`isDefault`、`hasPassword`，**绝不含明文密码**）。仅在页面未登录且确实需要执行登录时，再按第 5 节按需提取明文凭证。
+- 关联账号摘要：`data.status.workspaces[].accounts` 返回各工作区的脱敏账号列表（含 `id`、`label`、`username`、`loginURL`、`note`、`isDefault`、`hasPassword`，**绝不含明文密码**；按工作区统一管理，可供该工作区下多个前后端服务共用）。仅在页面未登录且确实需要执行登录时，再按第 5 节按需提取明文凭证。
 
 ### 第二步：已有配置但未运行 → 直接启动并验证
 
@@ -98,27 +98,30 @@ devenv port find --prefer <项目默认端口> --json
 - 若存在冲突，使用 `port find` 返回的 `data.portRecommendation.recommendedPort` 推荐空闲端口，在启动命令参数或环境变量中显式指定该端口，并同步写入 `--web-url`。
 - **绝不强杀非 DevEnv 托管的外部进程**：当 `data.portRecommendation.preferredPortConflict.hasExternalProcess == true`（或 `preferredPortConflict.liveListeners[].ownedByConfigurationID` 为空，表示端口被外部进程占用）时，禁止 `kill` 外部进程；直接改用 `recommendedPort` 并在最终回复中明确告知用户原端口冲突信息与实际分配的新端口。
 
-## 5. 未登录时查询关联账号并自行登录
+## 5. 未登录时查询工作区关联账号并自行登录
 
-当访问本地服务页面发现处于未登录状态或需要切换测试角色时，按以下最小暴露流程获取账号并完成登录：
+关联账号统一挂在**工作区（Workspace）**下供同工作区多个服务共用。当访问本地服务页面发现处于未登录状态或需要切换测试角色时，按以下最小暴露流程获取账号并完成登录：
 
-1. **先看脱敏摘要选账号**：先从 `devenv status` / `devenv list --json` 的 `data.status.configurations[].accounts`（或 `devenv accounts <config-id> --json`）确认可用账号与角色标签：
+1. **先看脱敏摘要选账号**：先从 `devenv status` / `devenv list --json` 的 `data.status.workspaces[].accounts`（或显式指定定位条件的 `devenv accounts ... --json`）确认目标工作区可用账号与角色标签：
    - 用户明确指定了角色或账号：按 `label` 或 `username` 匹配；
    - 用户未指定角色：优先选用 `isDefault == true` 的默认账号（对应 `data.accounts.defaultAccountID`），若未设默认则选用第 1 条。
-2. **仅在真正需要登录时显式取密**：
+2. **仅在真正需要登录时显式定位并取密**（必须显式指定 `--workspace`、`--project` 或 `--config` 之一，绝不隐式依赖当前选中工作区；同路径跨多工作区时显式加 `--workspace`）：
    ```bash
-   # 查询全部关联账号（脱敏，不含明文密码）
-   devenv accounts <config-id> --json
+   # 查询工作区关联账号（脱敏，不含明文密码；支持 --workspace / --project / --config）
+   devenv accounts --workspace "<workspace-id 或名称>" --json
+   devenv accounts --project "<项目根目录绝对路径>" --json
+   devenv accounts --config "<config-id>" --json
 
    # 按需显式读取单个账号明文凭证（推荐加 --account 缩小范围）
-   devenv accounts <config-id> --account "<account-id 或 label>" --reveal --json
+   devenv accounts --workspace "<workspace-id 或名称>" --account "<account-id 或 label>" --reveal --json
+   devenv accounts --config "<config-id>" --account "<account-id 或 label>" --reveal --json
    ```
-3. **执行登录**：优先打开账号自带的 `loginURL`，未设置时回退到运行配置的 `webURL`（`data.accounts.webURL`）或实际监听地址；结合 `username`、`password`（允许为空，如免密或固定验证码）及 `note` 中的登录说明（如固定短信验证码、租户码、Tab 切换提示）完成登录。
+3. **执行登录**：优先打开账号自带的 `loginURL`，未设置时使用对应运行配置的 `webURL` 或实际监听地址；结合 `username`、`password`（允许为空，如免密或固定验证码）及 `note` 中的登录说明（如固定短信验证码、租户码、Tab 切换提示）完成登录。
 4. **权限与安全约束**：
-   - 若返回 `credentials_disabled`，说明用户在 DevEnv「设置 → AI 技能与本地控制」中关闭了「允许 AI 读取运行配置账号凭证」，请如实提示用户手动开启或由用户自行登录。
-   - 仅在需要登录时调用 `--reveal`，不要在日常状态巡检中盲目取密。
+   - 若返回 `credentials_disabled`，说明用户在 DevEnv「设置 → AI 技能与本地控制」中关闭了「允许 AI 读取工作区账号凭证」，请如实提示用户手动开启或由用户自行登录。
+   - 仅在需要登录时调用 `--reveal`，不要在日常状态巡检中盲目取密；传入空白定位参数或空白 `--account` 会被 fail-closed 拒绝。
    - **严禁**将明文密码回显到对用户的回复、终端日志、测试报告、提交信息或截图中；如需确认使用的身份，仅汇报角色标签或账号名。
-   - 账号的新增、编辑与删除均在 DevEnv 应用界面维护，CLI 仅开放只读查询。
+   - 账号的新增、编辑与删除均在 DevEnv 应用界面「工作区 → 关联账号」Tab 维护，CLI 仅开放只读查询。
 
 ## 6. 常用命令速查
 
@@ -132,7 +135,7 @@ devenv port find --prefer <项目默认端口> --json
 | 设置项目环境变量注入 | `devenv project env --project <id> (--command <cmd> \| --clear) --json` |
 | 创建运行配置（同名复用） | `devenv config create --name <name> --command <cmd> [--workspace <id\|name>] [--project <id>] [--cwd <dir>] [--web-url <url>] --json` |
 | 更新运行配置 | `devenv config update --id <config-id> [--name <n>] [--command <cmd>] [--cwd <dir>] [--web-url <url>] --json` |
-| 查询关联账号（脱敏 / 显式取密） | `devenv accounts <config-id> [--account <id\|label>] [--reveal] [--json]` |
+| 查询工作区关联账号（脱敏 / 显式取密） | `devenv accounts (--workspace <id\|name> \| --project <path> \| --config <id>) [--account <id\|label>] [--reveal] [--json]` |
 | 启动 / 停止 / 重启 | `devenv start\|stop\|restart <config-id> [--wait <sec>] --json` |
 | 读取最近终端日志 | `devenv logs <config-id> [--tail <lines>] --json` |
 | 查看双源端口 / 推荐端口 | `devenv ports --json` / `devenv port find [--prefer <port>] --json` |
