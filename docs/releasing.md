@@ -1,6 +1,6 @@
 # DevEnv 发版流程
 
-状态：发版自动化已实现；最新已发布版本为 `v0.3.0` Private Preview（Build `17`），2026-12-07。
+状态：发版自动化已实现；最新已发布版本为 `v0.4.0` Private Preview（Build `18`），2026-12-09。
 
 ## 本地发布通道（自 v0.1.1 起）
 
@@ -71,6 +71,12 @@ v0.2.4 已于 2026-10-19 发布为 Prerelease。annotated Tag 指向 master 合�
 2026-12-07，仓库所有者授权在本机（`Xcode 27.2 (27B52)`、arm64）采用本地发布通道完成 `v0.3.0`（Build `17`）的完整验证与发布，以本地完整验证替代 Hosted CI（GitHub Actions 与专用 Runner 锁定值 `Xcode 26.6 (17F113)` 保持不变，未执行的 CI 不记为通过）。本版本累计 `v0.2.10` 以来的变更：新增本地受限 Unix Domain Socket 控制服务（目录 `0700`、Socket `0600`、`getpeereid` 同用户核验，不开放破坏性删除接口、不强杀外部进程）、内置原生 `arm64` `devenv` CLI（`Contents/Helpers/devenv`，支持后台静默拉起 `--background` 且不抢焦点）及 AI SKILL 自动同步与冲突保护管理（[ADR-0018](adr/0018-expose-local-control-api-and-sync-agent-skill.md)）；`project-records.json` schema 保持 v9 与 `Package.resolved` 不变。
 
 源码为 `master` 合并提交 `eb3bc22012296db057572d2483895217b57fd61b`（[PR #127](https://github.com/my-hosted/DevEnv/pull/127)），不可移动 annotated Tag `v0.3.0`（对象 SHA `2b3b714254a3706113f051e438359931d4b4c06e`）指向该提交。候选提交（`58a7ddf6fe987e5a159f28b4c1b579529d7d8bf0`）与精确合并提交均通过四组发布契约测试与完整 XCTest 套件（9 个测试类共 `347` 项测试，`0` 失败，含新增 `LocalControlServerTests` 14 项与 `SkillInstallerTests` 11 项）。Release 构建、ad-hoc 严格签名（含内置 `Contents/Helpers/devenv`：`arm64`、`devenv 0.3.0 (Build 17)`、`codesign --verify --strict` 通过）、仅 `arm64` 架构、dSYM UUID（`A71100E1-E687-31DE-BC8B-EB6FBA802A00`）与 DMG 挂载/内容校验全部通过；DMG SHA-256 为 `792678630be39d8db733eb5f9c6f4c1bc6651c5d176781c71c6e635a99ef5a90`。上传 Draft Prerelease 后回下载附件完成字节比对与 `verify-release-artifacts.sh` 复验一致，再发布为 Prerelease。[Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.3.0)。本地产物、dSYM 与完整日志证据保存在 `/Users/zhonghao/Downloads/DevEnv-v0.3.0-release-evidence`（保留至少 90 天）。按所有者要求，本机继续保留运行中的 `/Applications/DevEnv.app`（`v0.2.10`），未退出或覆盖安装。
+
+### v0.4.0（Build 18）本地构建与发布记录
+
+2026-12-09，仓库所有者授权在本机（`Xcode 27.2 (27B52)`、arm64）采用本地发布通道完成 `v0.4.0`（Build `18`）的完整验证与发布，以本地完整验证替代 Hosted CI（GitHub Actions 与专用 Runner 锁定值 `Xcode 26.6 (17F113)` 与 `Package.resolved` 保持不变，未执行的 CI 不记为通过）。本版本累计 `v0.3.0` 以来的变更：将多关联账号统一上移至工作区维度管理（工作区顶部新增「关联账号 (K)」Tab、掩码/显隐/复制、删除工作区账号计数与并发校验）、本地控制面 `workspace.accounts` 与 CLI `devenv accounts`（强制显式定位与 fail-closed 护栏、`--reveal` 受设置页开关控制）、`project-records.json` schema 单向升级至 v10（兼容 v1~v9 与早期 v10 草稿账号提升去重，数据目录 `0700`、数据与备份文件 `0600` + `O_CLOEXEC`，见 [ADR-0019](adr/0019-associate-accounts-with-workspaces.md)）、CLI 纯文本展示关联网页 `webURL`、内置 `devenv` SKILL 同步升级、`README.md` 重构，以及在 Release 构建显式关闭覆盖率插桩（`CLANG_COVERAGE_MAPPING=NO`、`ENABLE_CODE_COVERAGE=NO`）彻底消除正式版 `devenv` CLI 调用后遗留 `default.profraw` 的问题。
+
+源码为 `master` 精确合并提交 `34248a7876c19980ec421da0ae26357c7b847529`（[PR #129](https://github.com/my-hosted/DevEnv/pull/129) 与 [PR #130](https://github.com/my-hosted/DevEnv/pull/130)），不可移动 annotated Tag `v0.4.0`（对象 SHA `027b5db7c511c9f9174a0e21b4dd037b141fcc55`）指向该提交。候选提交（`402f1a0a6716fc1df48c6f986e8d71ac19bf4d5b` / `d6f8e766e98fd20b121d1ac3197de4eac14ebe0d`）与精确合并提交均通过四组发布契约测试与完整 XCTest 套件（9 个测试类共 `357` 项测试，`0` 失败，含 `LocalControlServerTests` 18 项、`ProjectRecordsTests` 56 项、`ProjectRunSessionsTests` 99 项）。Release 构建、零覆盖率插桩与零 `default.profraw` 校验、ad-hoc 严格签名（含内置 `Contents/Helpers/devenv`：`arm64`、`devenv 0.4.0 (Build 18)`、`codesign --verify --strict` 通过）、仅 `arm64` 架构、dSYM UUID（`9C1EC0D8-3E78-37F7-BD14-20EA05D89E53`）与 DMG 挂载/内容校验全部通过；DMG SHA-256 为 `9ef59d1224bade1c0ef050146e25dd23d354b7b44c52d4f20d2d9cd6a764dce7`。上传 Draft Prerelease 后回下载附件完成字节比对与 `verify-release-artifacts.sh` 复验一致，再发布为 Prerelease。[Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.4.0)。本地产物、dSYM 与完整日志证据保存在 `/Users/zhonghao/Downloads/DevEnv-v0.4.0-release-evidence`（保留至少 90 天）。按所有者要求，已使用该正式 DMG 替换安装本机 `/Applications/DevEnv.app`（`0.4.0` Build `18`）并启动验证通过（`devenv ping` 返回 `schemaVersion: 10`，工作区账号脱敏查询、`~/.local/bin/devenv` 软链与 `SKILL.md` 自动同步均正常，无 `default.profraw` 残留）。
 
 1. 在 `develop` 更新版本、Build、工作流锁定值和 Release Notes，提交并推送。
 2. 运行四组 `scripts/tests/*-contract-tests.sh` 发布契约测试及完整 XCTest，记录候选 SHA。只有已明确授权使用本地验证替代 Hosted CI，且本地验证通过时，才允许合并 `develop → master` Release PR；在 PR 记录替代原因和证据，不修改失败 CI 的结果。
