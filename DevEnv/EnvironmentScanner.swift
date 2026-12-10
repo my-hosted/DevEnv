@@ -66,21 +66,6 @@ struct MachineSnapshot: Codable, Sendable {
     }
 }
 
-enum ListenerAddressFamily: String, Codable, Sendable {
-    case ipv4 = "IPv4"
-    case ipv6 = "IPv6"
-}
-
-struct ListenerBinding: Codable, Hashable, Sendable {
-    let address: String
-    let port: UInt16
-    let family: ListenerAddressFamily
-
-    var isLoopback: Bool {
-        family == .ipv4 ? address.split(separator: ".").first == "127" : address == "::1"
-    }
-}
-
 enum LocalServiceAttributionKind: String, Codable, Sendable {
     case project
     case application
@@ -684,11 +669,6 @@ struct LiveMachineAccess: MachineAccess {
 }
 
 struct EnvironmentScanner: Sendable {
-    private struct LocalServiceAccumulator {
-        var processName = ""
-        var bindings: Set<ListenerBinding> = []
-    }
-
     private struct RuntimeDefinition: Sendable {
         let id: String
         let name: String
@@ -1323,54 +1303,28 @@ struct EnvironmentScanner: Sendable {
 
     private func scanLocalServices(issues: inout [String]) -> LocalServiceScan {
         let result = machine.command(
-            executable: "/usr/sbin/lsof",
-            arguments: ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcftn"]
+            executable: PortScanner.lsofExecutablePath,
+            arguments: PortScanner.lsofArguments
         )
-        if result.timedOut {
+        let parsed = PortScanner.interpret(PortCommandResult(
+            output: result.output,
+            status: result.status,
+            timedOut: result.timedOut
+        ))
+        let processes: [PortListenerProcess]
+        switch parsed {
+        case let .success(items):
+            processes = items
+        case .failure(.timedOut):
             issues.append(MachineSnapshot.localServiceTimeoutNotice)
             return LocalServiceScan(services: [], executablePaths: [:], executablePathFailures: [], complete: false)
-        }
-        let hasNoMatches = result.status == 1 && result.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard result.status == 0 || hasNoMatches else {
+        case .failure(.failed):
             issues.append(MachineSnapshot.localServiceFailureNotice)
             return LocalServiceScan(services: [], executablePaths: [:], executablePathFailures: [], complete: false)
         }
 
-        var services: [Int32: LocalServiceAccumulator] = [:]
-        var currentPID: Int32?
-        var currentFamily: ListenerAddressFamily?
-
-        for line in result.output.split(whereSeparator: \.isNewline) {
-            let value = String(line.dropFirst())
-            switch line.first {
-            case "p":
-                currentPID = Int32(value)
-                currentFamily = nil
-            case "c":
-                if let currentPID { services[currentPID, default: LocalServiceAccumulator()].processName = value }
-            case "t":
-                currentFamily = ListenerAddressFamily(rawValue: value)
-            case "n":
-                guard let currentPID, let currentFamily,
-                      let binding = listenerBinding(from: value, family: currentFamily) else { continue }
-                services[currentPID, default: LocalServiceAccumulator()].bindings.insert(binding)
-            default:
-                continue
-            }
-        }
-
-        var snapshots = services.compactMap { pid, service -> LocalServiceSnapshot? in
-            guard !service.processName.isEmpty, !service.bindings.isEmpty else { return nil }
-            let bindings = service.bindings.sorted {
-                if $0.port != $1.port { return $0.port < $1.port }
-                if $0.family != $1.family { return $0.family.rawValue < $1.family.rawValue }
-                return $0.address < $1.address
-            }
-            return LocalServiceSnapshot(processName: service.processName, pid: pid, bindings: bindings)
-        }.sorted {
-            if $0.bindings[0].port != $1.bindings[0].port { return $0.bindings[0].port < $1.bindings[0].port }
-            if $0.processName != $1.processName { return $0.processName < $1.processName }
-            return $0.pid < $1.pid
+        var snapshots = processes.map {
+            LocalServiceSnapshot(processName: $0.processName, pid: $0.pid, bindings: $0.bindings)
         }
         var executablePaths: [Int32: String] = [:]
         var executablePathFailures: Set<Int32> = []
@@ -1390,16 +1344,6 @@ struct EnvironmentScanner: Sendable {
             executablePathFailures: executablePathFailures,
             complete: true
         )
-    }
-
-    private func listenerBinding(from name: String, family: ListenerAddressFamily) -> ListenerBinding? {
-        let value = name.hasSuffix(" (LISTEN)") ? String(name.dropLast(9)) : name
-        guard let separator = value.lastIndex(of: ":"),
-              let port = UInt16(value[value.index(after: separator)...]) else { return nil }
-        var address = String(value[..<separator])
-        if address.first == "[", address.last == "]" { address = String(address.dropFirst().dropLast()) }
-        guard !address.isEmpty else { return nil }
-        return ListenerBinding(address: address, port: port, family: family)
     }
 
     private func attributedLocalService(

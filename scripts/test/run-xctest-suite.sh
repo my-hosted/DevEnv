@@ -119,6 +119,7 @@ TEST_CLASSES=(
     HomebrewServiceManagerTests
     LocalControlServerTests
     OverviewAttentionTests
+    PortScannerTests
     ProjectRecordsTests
     ProjectRequirementsTests
     ProjectRunSessionsTests

@@ -714,7 +714,6 @@ final class EnvironmentViewModel: ObservableObject {
 
     init() {
         snapshot = store.load()
-        scan()
     }
 
     func scan() {
@@ -951,6 +950,7 @@ struct ContentView: View {
     private struct AutoRefreshSchedule: Hashable {
         let isEnabled: Bool
         let seconds: Int
+        let shouldPoll: Bool
     }
 
     private enum EnvironmentCard: CaseIterable {
@@ -969,7 +969,7 @@ struct ContentView: View {
     @ObservedObject private var runCoordinator: ProjectRunCoordinator
     @ObservedObject private var localControlController: LocalControlController
     @ObservedObject private var skillController: DevEnvSkillController
-    @State private var selectedPage: Page? = .overview
+    @State private var selectedPage: Page? = .runs
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var copiedPath: String?
     @State private var hoveredPath: String?
@@ -1115,20 +1115,21 @@ struct ContentView: View {
         .overlay(alignment: .topTrailing) { topActionButtons }
         .task(id: autoRefreshSchedule) {
             let schedule = autoRefreshSchedule
-            guard schedule.isEnabled else { return }
+            guard schedule.isEnabled, schedule.shouldPoll else { return }
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: .seconds(schedule.seconds))
                 } catch {
                     return
                 }
-                model.refreshDynamicStatus()
+                refreshDynamicPortsAndLegacyStatus()
             }
         }
         .onAppear {
             NSApplication.shared.windows.forEach { $0.titlebarSeparatorStyle = .none }
             updateRefreshActivity()
-            if selectedPage == .overview { runCoordinator.refreshProjects() }
+            if selectedPage == .overview || selectedPage == .runs { runCoordinator.refreshProjects() }
+            if shouldAutoRefreshPorts { refreshDynamicPortsAndLegacyStatus() }
         }
         .onDisappear {
             if selectedPage == .projects { projectsModel.leaveProjects() }
@@ -1339,11 +1340,29 @@ struct ContentView: View {
         }
     }
 
+    private var shouldAutoRefreshPorts: Bool {
+        runCoordinator.hasActivePortTrackingSessions
+            || selectedPage == .localServices
+            || selectedPage == .overview
+    }
+
     private var autoRefreshSchedule: AutoRefreshSchedule {
         AutoRefreshSchedule(
             isEnabled: model.autoRefreshSettings.isEnabled,
-            seconds: Int(model.autoRefreshSettings.interval(isActive: usesForegroundRefreshInterval))
+            seconds: Int(model.autoRefreshSettings.interval(isActive: usesForegroundRefreshInterval)),
+            shouldPoll: shouldAutoRefreshPorts
         )
+    }
+
+    private func refreshDynamicPortsAndLegacyStatus() {
+        guard shouldAutoRefreshPorts else { return }
+        if runCoordinator.hasActivePortTrackingSessions || model.snapshot == nil {
+            runCoordinator.refreshListeningPorts()
+        }
+        if model.snapshot != nil,
+           selectedPage == .localServices || selectedPage == .overview || selectedPage == .systemInformation {
+            model.refreshDynamicStatus()
+        }
     }
 
     private var isConfirmingHomebrewServiceAction: Binding<Bool> {
@@ -1393,7 +1412,7 @@ struct ContentView: View {
         if !wasUsingForegroundInterval,
            usesForegroundRefreshInterval,
            model.autoRefreshSettings.isEnabled {
-            model.refreshDynamicStatus()
+            refreshDynamicPortsAndLegacyStatus()
         }
     }
 
@@ -1541,6 +1560,9 @@ struct ContentView: View {
             runCoordinator.refreshProjects()
         } else if selectedPage?.usesProjectRecords == true {
             runCoordinator.refreshProjects()
+            if runCoordinator.hasActivePortTrackingSessions {
+                runCoordinator.refreshListeningPorts(force: true)
+            }
         } else {
             model.scan()
         }
@@ -1548,12 +1570,10 @@ struct ContentView: View {
 
     @ViewBuilder
     private func page(_ snapshot: MachineSnapshot?) -> some View {
-        if selectedPage?.usesProjectRecords == true {
-            populatedPage(selectedPage ?? .projects, snapshot: snapshot)
+        if selectedPage?.usesProjectRecords == true || selectedPage == .settings {
+            populatedPage(selectedPage ?? .runs, snapshot: snapshot)
         } else if let snapshot {
             populatedPage(selectedPage ?? .overview, snapshot: snapshot)
-        } else if model.isScanning {
-            loadingView
         } else {
             unavailableView
         }
@@ -1686,32 +1706,22 @@ struct ContentView: View {
         }
     }
 
-    private var loadingView: some View {
-        VStack(spacing: 16) {
-            Image(nsImage: NSApplication.shared.applicationIconImage)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 80, height: 80)
-            Text("正在读取系统信息…")
-                .font(.title2.bold())
-            Text("首次扫描完成后，将在此展示开发环境总览")
-                .foregroundStyle(.secondary)
-            ProgressView()
-                .controlSize(.large)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(32)
-        .background(AppTheme.canvas)
-    }
-
     private var unavailableView: some View {
         ContentUnavailableView {
-            Label("无法读取系统信息", systemImage: "exclamationmark.triangle")
+            Label(
+                model.isScanning ? "正在扫描本机环境…" : "尚未执行环境扫描",
+                systemImage: model.isScanning ? "arrow.triangle.2.circlepath" : "info.circle"
+            )
         } description: {
-            Text(model.scanError ?? "尚未生成 Machine Snapshot")
+            Text(model.scanError ?? "为加快启动速度，DevEnv 不再在启动时自动扫描全机环境；如需查看此页面，可按需手动扫描。")
         } actions: {
-            Button("重新扫描", action: model.scan)
-                .buttonStyle(.borderedProminent)
+            if model.isScanning {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Button("立即扫描", action: model.scan)
+                    .buttonStyle(.borderedProminent)
+            }
         }
     }
 
@@ -3202,17 +3212,14 @@ struct ContentView: View {
     }
 
     private func runListeningPorts(_ configuration: ProjectRunConfiguration) -> [Int] {
-        guard let session = runCoordinator.session(for: configuration.id),
-              session.state == .running || session.state == .ready,
-              let ids = session.ownedProcessIDs,
-              let snapshot = model.snapshot else { return [] }
-        return Set(snapshot.localServices.filter { ids.contains($0.pid) }.flatMap(\.bindings).map { Int($0.port) }).sorted()
+        runCoordinator.listeningPorts(for: configuration.id)
     }
 
     private func runPortsText(_ configuration: ProjectRunConfiguration) -> String {
-        guard let session = runCoordinator.session(for: configuration.id), session.state == .running || session.state == .ready else { return "—" }
-        guard session.ownedProcessIDs != nil, model.snapshot != nil else { return "未知" }
-        let ports = runListeningPorts(configuration)
+        guard let session = runCoordinator.session(for: configuration.id),
+              session.state == .running || session.state == .ready else { return "—" }
+        guard let bindings = runCoordinator.listenerBindings(for: configuration.id) else { return "未知" }
+        let ports = Set(bindings.map(\.port)).sorted()
         return ports.isEmpty ? "无监听" : ports.map(String.init).joined(separator: ", ")
     }
 
@@ -6065,6 +6072,9 @@ struct ContentView: View {
     private func saveSettings() {
         model.saveAutoRefreshSettings(settingsDraft)
         settingsDraft = model.autoRefreshSettings
+        if model.autoRefreshSettings.isEnabled, runCoordinator.hasActivePortTrackingSessions {
+            runCoordinator.refreshListeningPorts()
+        }
     }
 
     private var settingsExitConfirmation: some View {

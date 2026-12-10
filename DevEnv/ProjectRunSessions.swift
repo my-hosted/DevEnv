@@ -1251,11 +1251,17 @@ final class ProjectRunCoordinator: ObservableObject {
     @Published var deletionError: String?
     @Published private(set) var pendingBatchStart: ProjectRunBatchIntent?
     @Published var batchActionNotice: String?
+    @Published private(set) var liveListeners: [PortListenerProcess]?
+    @Published private(set) var lastPortScanAt: Date?
+    @Published private(set) var portScanError: String?
+    @Published private(set) var isRefreshingListeningPorts = false
 
     private let projectsModel: ProjectsViewModel
     private let makeEngine: () -> any ProjectRunProcessEngine
     private let shellProvider: any ProjectRunShellProviding
     private let scheduler: any ProjectRunScheduling
+    private let scanListeningPorts: @Sendable () -> Result<[PortListenerProcess], PortScanError>
+    private let autoRefreshPortsOnLifecycleChanges: Bool
     private let deletionEscapeDelay: Duration
     private let batchStartChunkSize: Int
     private let batchStartChunkDelay: Duration
@@ -1263,6 +1269,8 @@ final class ProjectRunCoordinator: ObservableObject {
     private var activeDeletionGeneration = UUID()
     private var deletionEscapeTask: Task<Void, Never>?
     private var batchStartTasks: [UUID: Task<Void, Never>] = [:]
+    private var portRefreshTask: Task<Void, Never>?
+    private var portRefreshPending = false
 
     init(
         projectsModel: ProjectsViewModel,
@@ -1271,7 +1279,9 @@ final class ProjectRunCoordinator: ObservableObject {
         scheduler: any ProjectRunScheduling,
         deletionEscapeDelay: Duration = .seconds(6),
         batchStartChunkSize: Int = ProjectRunCoordinator.defaultBatchStartChunkSize,
-        batchStartChunkDelay: Duration = .milliseconds(120)
+        batchStartChunkDelay: Duration = .milliseconds(120),
+        scanListeningPorts: @escaping @Sendable () -> Result<[PortListenerProcess], PortScanError> = { PortScanner().scan() },
+        autoRefreshPortsOnLifecycleChanges: Bool = false
     ) {
         self.projectsModel = projectsModel
         self.makeEngine = makeEngine
@@ -1280,6 +1290,8 @@ final class ProjectRunCoordinator: ObservableObject {
         self.deletionEscapeDelay = deletionEscapeDelay
         self.batchStartChunkSize = max(batchStartChunkSize, 1)
         self.batchStartChunkDelay = batchStartChunkDelay
+        self.scanListeningPorts = scanListeningPorts
+        self.autoRefreshPortsOnLifecycleChanges = autoRefreshPortsOnLifecycleChanges
     }
 
     convenience init(projectsModel: ProjectsViewModel) {
@@ -1287,8 +1299,91 @@ final class ProjectRunCoordinator: ObservableObject {
             projectsModel: projectsModel,
             makeEngine: { SwiftTermProjectRunEngine() },
             shellProvider: LiveProjectRunShellProvider(),
-            scheduler: MainProjectRunScheduler()
+            scheduler: MainProjectRunScheduler(),
+            scanListeningPorts: { PortScanner().scan() },
+            autoRefreshPortsOnLifecycleChanges: true
         )
+    }
+
+    var hasActivePortTrackingSessions: Bool {
+        sessions.values.contains { session in
+            switch session.state {
+            case .starting, .running, .ready, .restarting: true
+            default: false
+            }
+        }
+    }
+
+    func listenerBindings(for configurationID: String) -> [ListenerBinding]? {
+        guard let session = sessions[configurationID],
+              session.state == .running || session.state == .ready,
+              let ownedPIDs = session.ownedProcessIDs,
+              let listeners = liveListeners else {
+            return nil
+        }
+        let bindings = Set(
+            listeners
+                .filter { ownedPIDs.contains($0.pid) }
+                .flatMap(\.bindings)
+        )
+        return bindings.sorted {
+            if $0.port != $1.port { return $0.port < $1.port }
+            if $0.family != $1.family { return $0.family.rawValue < $1.family.rawValue }
+            return $0.address < $1.address
+        }
+    }
+
+    func listeningPorts(for configurationID: String) -> [Int] {
+        guard let bindings = listenerBindings(for: configurationID) else { return [] }
+        return Set(bindings.map { Int($0.port) }).sorted()
+    }
+
+    func ownedConfigurationByPID() -> [Int32: ProjectRunConfiguration] {
+        let configByID = Dictionary(uniqueKeysWithValues: projectsModel.document.runConfigurations.map { ($0.id, $0) })
+        var owners: [Int32: ProjectRunConfiguration] = [:]
+        for (configID, session) in sessions {
+            guard let config = configByID[configID],
+                  let pids = session.ownedProcessIDs else { continue }
+            for pid in pids {
+                owners[pid] = config
+            }
+        }
+        return owners
+    }
+
+    func refreshListeningPorts(force: Bool = false) {
+        if isRefreshingListeningPorts {
+            if force { portRefreshPending = true }
+            return
+        }
+        isRefreshingListeningPorts = true
+        let scanner = scanListeningPorts
+        let detachedScan = Task.detached(priority: .utility) {
+            scanner()
+        }
+        portRefreshTask = Task { @MainActor [weak self] in
+            let result = await detachedScan.value
+            guard let self, !Task.isCancelled else { return }
+            switch result {
+            case let .success(processes):
+                self.liveListeners = processes
+                self.lastPortScanAt = Date()
+                self.portScanError = nil
+            case let .failure(error):
+                self.portScanError = error.localizedDescription
+            }
+            self.isRefreshingListeningPorts = false
+            self.portRefreshTask = nil
+            if self.portRefreshPending {
+                self.portRefreshPending = false
+                self.refreshListeningPorts()
+            }
+        }
+    }
+
+    private func refreshPortsIfNeededForLifecycleChange() {
+        guard autoRefreshPortsOnLifecycleChanges else { return }
+        refreshListeningPorts(force: true)
     }
 
     var activeDeletionProgress: (stopped: Int, total: Int)? {
@@ -2046,6 +2141,7 @@ final class ProjectRunCoordinator: ObservableObject {
             session.isClosing = false
             if session.removeAfterClose { sessions.removeValue(forKey: session.id) }
             finishDeletionIfReady()
+            refreshPortsIfNeededForLifecycleChange()
             objectWillChange.send()
         } else if checksRemaining > 0 {
             let executionID = session.currentExecution?.id
@@ -2139,6 +2235,10 @@ final class ProjectRunCoordinator: ObservableObject {
     func terminateAllForApplicationExit() -> Bool {
         pendingBatchStart = nil
         cancelPendingBatchStartTasks()
+        portRefreshTask?.cancel()
+        portRefreshTask = nil
+        portRefreshPending = false
+        isRefreshingListeningPorts = false
         var succeeded = true
         for session in sessions.values where session.state.isLive {
             session.pendingRestart = nil
@@ -2308,6 +2408,7 @@ final class ProjectRunCoordinator: ObservableObject {
             session.lastSuccessfulCommand = request.command
             session.startedAt = Date()
             session.state = .running
+            refreshPortsIfNeededForLifecycleChange()
             if request.configuration.autoOpenWeb,
                let address = request.configuration.webURL,
                let executionID = session.currentExecution?.id {
@@ -2395,10 +2496,12 @@ final class ProjectRunCoordinator: ObservableObject {
                 session.pendingRestart = nil
                 session.pendingLaunch = nil
                 if let request { self.execute(request, in: session, execution: execution) }
+                else { self.refreshPortsIfNeededForLifecycleChange() }
             } else if session.state == .ready {
                 session.activityID = UUID()
                 session.startedAt = Date()
                 session.state = .running
+                self.refreshPortsIfNeededForLifecycleChange()
             }
             self.objectWillChange.send()
         }
