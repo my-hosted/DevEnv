@@ -755,7 +755,6 @@ final class EnvironmentViewModel: ObservableObject {
         )
         settings.save()
         autoRefreshSettings = settings
-        if settings.isEnabled { refreshDynamicStatus() }
     }
 
     func refreshDynamicStatus() {
@@ -850,6 +849,16 @@ final class EnvironmentViewModel: ObservableObject {
         if !isBusy, shouldRefreshHomebrewServicesWhenIdle {
             DispatchQueue.main.async { [weak self] in self?.refreshHomebrewServices() }
         }
+    }
+}
+
+enum PortAutoRefreshPolicy {
+    static func shouldPoll(
+        hasActivePortTrackingSessions: Bool,
+        hasMachineSnapshot: Bool,
+        isLegacyPortOrOverviewPage: Bool
+    ) -> Bool {
+        hasActivePortTrackingSessions || (hasMachineSnapshot && isLegacyPortOrOverviewPage)
     }
 }
 
@@ -1341,9 +1350,11 @@ struct ContentView: View {
     }
 
     private var shouldAutoRefreshPorts: Bool {
-        runCoordinator.hasActivePortTrackingSessions
-            || selectedPage == .localServices
-            || selectedPage == .overview
+        PortAutoRefreshPolicy.shouldPoll(
+            hasActivePortTrackingSessions: runCoordinator.hasActivePortTrackingSessions,
+            hasMachineSnapshot: model.snapshot != nil,
+            isLegacyPortOrOverviewPage: selectedPage == .localServices || selectedPage == .overview
+        )
     }
 
     private var autoRefreshSchedule: AutoRefreshSchedule {
@@ -1356,7 +1367,7 @@ struct ContentView: View {
 
     private func refreshDynamicPortsAndLegacyStatus() {
         guard shouldAutoRefreshPorts else { return }
-        if runCoordinator.hasActivePortTrackingSessions || model.snapshot == nil {
+        if runCoordinator.hasActivePortTrackingSessions {
             runCoordinator.refreshListeningPorts()
         }
         if model.snapshot != nil,
@@ -1537,7 +1548,7 @@ struct ContentView: View {
             ? (model.isBusy || projectsModel.isScanning || projectsModel.isRefreshingProjects)
             : (selectedPage?.usesProjectRecords == true
                 ? (projectsModel.isScanning || projectsModel.isRefreshingProjects)
-                : model.isBusy)
+                : (selectedPage == .settings ? false : model.isBusy))
     }
 
     private var refreshCurrentPageLabel: String {
@@ -1545,13 +1556,19 @@ struct ContentView: View {
             ? (isRefreshingCurrentPage ? "正在刷新总览" : "刷新总览")
             : selectedPage?.usesProjectRecords == true
             ? (isRefreshingCurrentPage ? "正在刷新项目" : "刷新项目")
+            : selectedPage == .settings
+            ? "刷新设置状态"
             : (model.busyDescription ?? "重新扫描")
     }
 
     private var refreshCurrentPageHelp: String {
         selectedPage == .overview
             ? "刷新运行、项目与环境状态"
-            : (selectedPage?.usesProjectRecords == true ? "刷新项目状态" : (model.busyDescription ?? "重新扫描"))
+            : selectedPage?.usesProjectRecords == true
+            ? "刷新项目状态"
+            : selectedPage == .settings
+            ? "刷新技能安装状态"
+            : (model.busyDescription ?? "重新扫描")
     }
 
     private func refreshCurrentPage() {
@@ -1563,6 +1580,8 @@ struct ContentView: View {
             if runCoordinator.hasActivePortTrackingSessions {
                 runCoordinator.refreshListeningPorts(force: true)
             }
+        } else if selectedPage == .settings {
+            skillController.refresh()
         } else {
             model.scan()
         }
@@ -6072,8 +6091,8 @@ struct ContentView: View {
     private func saveSettings() {
         model.saveAutoRefreshSettings(settingsDraft)
         settingsDraft = model.autoRefreshSettings
-        if model.autoRefreshSettings.isEnabled, runCoordinator.hasActivePortTrackingSessions {
-            runCoordinator.refreshListeningPorts()
+        if model.autoRefreshSettings.isEnabled {
+            refreshDynamicPortsAndLegacyStatus()
         }
     }
 

@@ -93,7 +93,7 @@ struct LivePortCommandRunner: PortCommandRunning {
         let readHandle = stdoutPipe.fileHandleForReading
         readGroup.enter()
         DispatchQueue.global(qos: .utility).async {
-            let collected = readHandle.readDataToEndOfFile()
+            let collected = (try? readHandle.readToEnd()) ?? Data()
             outputBox.store(collected)
             try? readHandle.close()
             readGroup.leave()
@@ -104,7 +104,9 @@ struct LivePortCommandRunner: PortCommandRunning {
         if timedOut {
             if process.isRunning { process.terminate() }
             if finished.wait(timeout: .now() + 1) == .timedOut {
-                kill(process.processIdentifier, SIGKILL)
+                if process.isRunning, process.processIdentifier > 0 {
+                    kill(process.processIdentifier, SIGKILL)
+                }
                 process.waitUntilExit()
             }
         }

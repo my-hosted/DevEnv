@@ -522,6 +522,152 @@ final class PortScannerTests: XCTestCase {
         XCTAssertFalse(model.isBusy)
     }
 
+    func testLiveCommandRunnerKillsProcessIgnoringSIGTERMAndHandlesMissingExecutable() {
+        let runner = LivePortCommandRunner()
+
+        let missing = runner.run(
+            executable: "/nonexistent/devenv-missing-port-scanner-binary",
+            arguments: [],
+            timeout: 1
+        )
+        XCTAssertFalse(missing.timedOut)
+        XCTAssertEqual(missing.status, -1)
+        XCTAssertEqual(missing.output, "")
+
+        let start = Date()
+        let sigkillResult = runner.run(
+            executable: "/bin/sh",
+            arguments: ["-c", "trap '' TERM; exec /bin/sleep 10"],
+            timeout: 0.2
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertTrue(sigkillResult.timedOut)
+        XCTAssertLessThan(elapsed, 2.5)
+    }
+
+    func testParsesProcessNamesWithSpacesAndEscapedCharacters() throws {
+        let output = """
+        p101
+        cMy App Helper
+        f5
+        tIPv4
+        n127.0.0.1:4100
+        p102
+        cMy\\x20Server
+        f6
+        tIPv4
+        n127.0.0.1:4101
+        p103
+        c企业微信
+        f7
+        tIPv6
+        n[::1]:4102 (LISTEN)
+        """
+        let runner = StubPortCommandRunner(result: PortCommandResult(output: output, status: 0, timedOut: false))
+        let processes = try PortScanner(runner: runner).scan().get()
+
+        XCTAssertEqual(processes.map(\.pid), [101, 102, 103])
+        XCTAssertEqual(processes.map(\.processName), ["My App Helper", "My\\x20Server", "企业微信"])
+        XCTAssertEqual(processes.map { $0.bindings.map(\.port) }, [[4100], [4101], [4102]])
+    }
+
+    @MainActor
+    func testTerminateAllForApplicationExitCancelsInFlightPortRefreshAndAllowsSubsequentRefresh() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("devenv-ports-exit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectRecordStore(fileURL: tempDir.appendingPathComponent("project-records.json"))
+        let projectsModel = ProjectsViewModel(store: store)
+        let engine = PortTestEngine()
+        engine.ownedProcessIDs = [888]
+
+        let firstStarted = DispatchSemaphore(value: 0)
+        let releaseFirst = DispatchSemaphore(value: 0)
+
+        let sequence = ScanSequenceBox(
+            results: [
+                .success([
+                    PortListenerProcess(
+                        processName: "stale",
+                        pid: 888,
+                        bindings: [ListenerBinding(address: "127.0.0.1", port: 9999, family: .ipv4)]
+                    ),
+                ]),
+                .success([
+                    PortListenerProcess(
+                        processName: "fresh",
+                        pid: 888,
+                        bindings: [ListenerBinding(address: "127.0.0.1", port: 4321, family: .ipv4)]
+                    ),
+                ]),
+            ],
+            onScan: { index in
+                if index == 1 {
+                    firstStarted.signal()
+                    _ = releaseFirst.wait(timeout: .now() + 2)
+                }
+            }
+        )
+
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: projectsModel,
+            makeEngine: { engine },
+            shellProvider: StaticShellProvider(),
+            scheduler: ImmediateScheduler(),
+            scanListeningPorts: { sequence.next() },
+            autoRefreshPortsOnLifecycleChanges: false
+        )
+
+        coordinator.refreshListeningPorts(force: true)
+        try await waitUntil { sequence.count == 1 }
+        XCTAssertEqual(firstStarted.wait(timeout: .now() + 1), .success)
+        XCTAssertTrue(coordinator.isRefreshingListeningPorts)
+
+        // Exiting cancels the in-flight port refresh and resets state cleanly.
+        XCTAssertTrue(coordinator.terminateAllForApplicationExit())
+        XCTAssertFalse(coordinator.isRefreshingListeningPorts)
+        XCTAssertNil(coordinator.liveListeners)
+
+        // Release the cancelled first scan; its stale result must NOT overwrite liveListeners.
+        releaseFirst.signal()
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertNil(coordinator.liveListeners)
+
+        // A subsequent refresh must work cleanly without being stuck or polluted.
+        coordinator.refreshListeningPorts()
+        try await waitUntil { !coordinator.isRefreshingListeningPorts && sequence.count == 2 }
+        XCTAssertEqual(coordinator.liveListeners?.map(\.processName), ["fresh"])
+        XCTAssertEqual(coordinator.liveListeners?.first?.bindings.map(\.port), [4321])
+    }
+
+    func testPortAutoRefreshPolicySkipsPollingOnIdlePagesWithoutSnapshot() {
+        // Idle on legacy overview / localServices without snapshot -> zero lsof polling.
+        XCTAssertFalse(PortAutoRefreshPolicy.shouldPoll(
+            hasActivePortTrackingSessions: false,
+            hasMachineSnapshot: false,
+            isLegacyPortOrOverviewPage: true
+        ))
+        // Idle on runs / settings even with a cached snapshot -> zero lsof polling.
+        XCTAssertFalse(PortAutoRefreshPolicy.shouldPoll(
+            hasActivePortTrackingSessions: false,
+            hasMachineSnapshot: true,
+            isLegacyPortOrOverviewPage: false
+        ))
+        // Active run sessions -> poll regardless of page or snapshot.
+        XCTAssertTrue(PortAutoRefreshPolicy.shouldPoll(
+            hasActivePortTrackingSessions: true,
+            hasMachineSnapshot: false,
+            isLegacyPortOrOverviewPage: false
+        ))
+        // Legacy overview / localServices with a cached snapshot -> allow legacy dynamic refresh.
+        XCTAssertTrue(PortAutoRefreshPolicy.shouldPoll(
+            hasActivePortTrackingSessions: false,
+            hasMachineSnapshot: true,
+            isLegacyPortOrOverviewPage: true
+        ))
+    }
+
     @MainActor
     private func waitUntil(
         timeoutSeconds: TimeInterval = 3.0,
