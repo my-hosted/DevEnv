@@ -4,6 +4,8 @@ status: accepted
 
 # 暴露受限本地控制服务并同步安装 AI Agent SKILL
 
+> **演进注记**：文中提及的 `Environment Scan` 已由 [ADR-0020](0020-focus-on-local-service-hosting.md) 移除（双源端口检查改由轻量 `PortScanner` 直接采集），`project-records.json` schema 经 [ADR-0019](0019-associate-accounts-with-workspaces.md) 与 [ADR-0020](0020-focus-on-local-service-hosting.md) 演进至 `schemaVersion = 11`；本地控制面、原生 `devenv` CLI、防滥建护栏与托管 SKILL 同步契约继续有效。
+
 本机开发任务常由 AI Agent（Claude Code、Codex、Antigravity、Cursor 等）协同执行。此前 DevEnv 仅提供图形界面与菜单栏入口，运行会话驻留在 App 进程内存且 `project-records.json` 无外部热重载，导致 AI 无法通过 DevEnv 检查服务运行状态、分配无冲突端口或安全启动服务，只能退回散落后台 Shell 进程。
 
 本决定扩展 [ADR-0001](0001-run-without-app-sandbox.md) 与 [ADR-0010](0010-separate-trusted-project-runs-from-environment-scans.md) 的执行边界：在保持只读 Environment Scan 不变、且不升级 `project-records.json` schema v9 的前提下，由 DevEnv 暴露当前用户私有的本地控制面、随 App 打包轻量 CLI，并在启动时同步安装 `devenv` Agent SKILL。

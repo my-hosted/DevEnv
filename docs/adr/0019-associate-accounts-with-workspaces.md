@@ -4,6 +4,8 @@ status: accepted
 
 # 为工作区增加多关联账号并支持本地控制面按需查询登录
 
+> **演进注记**：`project-records.json` schema 已由 [ADR-0020](0020-focus-on-local-service-hosting.md) 从 `10` 演进至 `11`（`v1`–`v10` 及早期 v10 配置级账号仍无损自动迁移至所属工作区，控制面 `ping` 返回 `schemaVersion = 11`）；工作区关联账号模型、私有权限存储与最小暴露只读查询契约继续有效。
+
 开发与测试本地服务时，同一个产品或项目组通常包含前端、管理后台、API 服务等多个运行配置，它们共用同一套测试角色账号（例如管理员、普通用户、商家端，或带固定短信验证码/租户码的测试账号）。AI Agent 在帮助开发或验证页面时，若浏览器处于未登录状态，此前无法从 DevEnv 获悉该工作区对应的测试账号，往往只能中断流程向用户反复索要；而将账号分散挂在单条运行配置上则会导致前后端重复维护、查账号时必须记住挂在哪个配置下。
 
 本决定在 [ADR-0014](0014-organize-independent-runs-in-workspaces.md) 与 [ADR-0018](0018-expose-local-control-api-and-sync-agent-skill.md) 的基础上，将多关联账号（Associated Account）统一归属到 **Workspace（工作区）** 维度管理，并在安全边界内向本地控制面与内置 `devenv` SKILL 暴露最小必要的只读查询路径。

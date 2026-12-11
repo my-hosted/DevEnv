@@ -1,4 +1,11 @@
+---
+status: superseded
+superseded-by: 0020-focus-on-local-service-hosting.md
+---
+
 # 从 Default Login Shell 初始化 Machine Tool Search PATH
+
+> **已取代（Superseded）**：本决策已由 [ADR-0020：聚焦本地常驻开发服务托管核心定位](0020-focus-on-local-service-hosting.md) 取代。全机 Environment Scan 与登录 Shell `PATH` 探测已整体移除；轻量 `PortScanner` 直接调用固定 `/usr/sbin/lsof`，不再因扫描而加载用户登录 Shell 配置文件。
 
 Environment Scan 现在允许仅为取得 Machine Tool Search PATH 而启动当前账户记录中的 Default Login Shell，并让它完成适合该 Shell 的交互式登录初始化；这明确取代 ADR-0010 和 ADR-0002 中“Environment Scan 不加载 Shell 配置”的绝对限制。Shell 以按类型固定的参数和固定命令运行，普通 stdout/stderr 被丢弃，随机标记的帧协议通过独立临时文件只提取 `PATH`，并对结果进行非空、长度、控制字符和路径规范化校验；启动失败、超时、非零退出或输出无效时回退到 App 进程 `PATH` 并产生一条 Scan Notice。
 

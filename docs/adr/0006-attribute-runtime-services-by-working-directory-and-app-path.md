@@ -1,4 +1,11 @@
+---
+status: superseded
+superseded-by: 0020-focus-on-local-service-hosting.md
+---
+
 # 按本机路径证据识别监听服务归属
+
+> **已取代（Superseded）**：本决策已由 [ADR-0020：聚焦本地常驻开发服务托管核心定位](0020-focus-on-local-service-hosting.md) 取代。外部监听服务的项目清单、工作目录、`.app` 路径与 `argv` 归属推断已移除，轻量 `PortScanner` 仅采集 PID、进程名与 TCP 监听绑定（本地控制面 `attribution*` 可选字段保持向后兼容并输出 `nil`）。
 
 Environment Scan 只观察 TCP 监听服务，独立判断其 Local Service Attribution 与 Python、Node、Bun、Go、Rust、Java 类型；未知类型不会阻断已有的项目证据，多语言仓库中的进程分别判断。
 

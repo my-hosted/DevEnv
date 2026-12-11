@@ -1,4 +1,11 @@
+---
+status: superseded
+superseded-by: 0020-focus-on-local-service-hosting.md
+---
+
 # 定时刷新动态监听状态
+
+> **已取代（Superseded）**：本决策已由 [ADR-0020：聚焦本地常驻开发服务托管核心定位](0020-focus-on-local-service-hosting.md) 取代。全机扫描与数据库监听刷新已移除；UI 改为通过 `PortAutoRefreshPolicy` 仅在存在活动会话或位于「端口占用」页时定时调用轻量 `PortScanner`（空闲零轮询），CLI 按需实时扫描。
 
 应用启动和手动“重新扫描”继续执行完整 Environment Scan，并原子持久化整份 Machine Snapshot。另行提供可配置的 Dynamic Status Refresh：只重新观察 Local Service，并以真实可执行文件路径重新计算已知 Database Installation 的 Database Listening State；不重新发现安装、不读取版本、不调用其他 Provider，也不持久化结果。
 
