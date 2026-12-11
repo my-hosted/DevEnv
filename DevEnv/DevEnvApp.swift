@@ -597,7 +597,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
             if showsStatus {
                 Circle().fill(Color(nsColor: statusColor(for: state))).frame(width: 8, height: 8)
             }
-            if let brand = devEnvRunConfigurationBrand(configuration, projectsModel: projectsModel) {
+            if let brand = devEnvRunConfigurationBrand(configuration) {
                 devEnvRuntimeLogo(brand, size: 26, padding: 26 * 7 / 40, cornerRadius: 26 * 9 / 40)
             } else {
                 Image(systemName: "terminal")

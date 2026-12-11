@@ -121,7 +121,6 @@ TEST_CLASSES=(
     OverviewAttentionTests
     PortScannerTests
     ProjectRecordsTests
-    ProjectRequirementsTests
     ProjectRunSessionsTests
     SkillInstallerTests
     UpdateCheckerTests

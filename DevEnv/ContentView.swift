@@ -130,26 +130,6 @@ enum RunSearchMatcher {
         )
     }
 
-    static func matchesSuggestion(
-        _ suggestion: ProjectRunSuggestion,
-        searchText: String,
-        projectTitle: String,
-        projectPath: String = ""
-    ) -> Bool {
-        let queryTokens = tokens(from: searchText)
-        guard !queryTokens.isEmpty else { return true }
-        let candidates = [
-            suggestion.name,
-            suggestion.command,
-            suggestion.workingDirectory,
-            projectTitle,
-            projectPath,
-        ]
-        return queryTokens.allSatisfy { token in
-            candidates.contains { $0.localizedCaseInsensitiveContains(token) }
-        }
-    }
-
     static func activeFilterSummary(
         searchText: String,
         statusFilter: RunListStatusFilter,
@@ -1006,14 +986,9 @@ struct ContentView: View {
     @State private var pendingProjectRemovalIDs: Set<String> = []
     @State private var isConfirmingProjectStoreReset = false
     @State private var selectedProjectID: String?
-    @State private var expandedProjectRequirementID: String?
     @State private var projectSearchText = ""
-    @State private var projectStatusFilter: ProjectRequirementsSummary?
-    @State private var showsIgnoredProjects = false
-    @State private var projectDetailTab = "详情"
     @State private var overviewWorkspaceFilterID: String?
     @State private var runProjectFilterID: String?
-    @State private var isRunSuggestionsExpanded = false
     @State private var runConfigurationEditorPresentation: RunConfigurationEditorPresentation?
     @State private var editingRunConfiguration: ProjectRunConfiguration?
     @State private var renamingProject: ProjectRecord?
@@ -1048,8 +1023,6 @@ struct ContentView: View {
     @State private var revealedWorkspaceAccountIDs: Set<String> = []
     @State private var copiedAccountFeedbackKey: String?
     @State private var runConfigurationSaveAttempted = false
-    @State private var runConfigurationSourceIdentity: String?
-    @State private var runConfigurationSourceProjectID: String?
     @State private var selectedRunConfigurationID: String?
     @State private var isRunDetailVisible = true
     @State private var runDetailWidth: CGFloat?
@@ -1106,8 +1079,6 @@ struct ContentView: View {
             runSearchText = ""
             runStatusFilter = .all
             projectSearchText = ""
-            projectStatusFilter = nil
-            showsIgnoredProjects = false
             revealedWorkspaceAccountIDs.removeAll()
             resetWorkspaceAccountDraft()
             if !workspaceRunConfigurations.contains(where: { $0.id == selectedRunConfigurationID }) {
@@ -1137,11 +1108,8 @@ struct ContentView: View {
         .onAppear {
             NSApplication.shared.windows.forEach { $0.titlebarSeparatorStyle = .none }
             updateRefreshActivity()
-            if selectedPage == .overview || selectedPage == .runs { runCoordinator.refreshProjects() }
+            if selectedPage == .overview || selectedPage == .runs || selectedPage == .projects { runCoordinator.refreshProjects() }
             if shouldAutoRefreshPorts { refreshDynamicPortsAndLegacyStatus() }
-        }
-        .onDisappear {
-            if selectedPage == .projects { projectsModel.leaveProjects() }
         }
         .onChange(of: scenePhase) { _, _ in
             updateRefreshActivity()
@@ -1203,17 +1171,6 @@ struct ContentView: View {
         }
         .onChange(of: model.snapshot?.scannedAt) {
             readNoticeIdentities.removeAll()
-            switch selectedPage {
-            case .projects?, .overview?:
-                runCoordinator.refreshRequirements(machineSnapshot: model.snapshot)
-            default:
-                break
-            }
-        }
-        .onChange(of: model.dynamicStatusRefreshedAt) {
-            if selectedPage == .overview {
-                runCoordinator.refreshRequirements(machineSnapshot: model.snapshot)
-            }
         }
         .sheet(isPresented: $isShowingSettingsExitConfirmation, onDismiss: {
             pendingPage = nil
@@ -1293,7 +1250,11 @@ struct ContentView: View {
             let configurations = runCoordinator.runConfigurations().filter {
                 $0.projectID.map(pendingProjectRemovalIDs.contains) == true
             }
-            Text("将移除 \(summary.projectCount) 个项目记录，同时清除 \(summary.ignoredProjectCount) 个忽略记录？\(configurations.count) 个运行配置及当前运行将保留，后续启动需先显式解除失效的项目关联。项目记录会进入 Ignored Projects；不会删除、移动或修改原项目文件。")
+            if configurations.isEmpty {
+                Text("将移除 \(summary.projectCount) 个项目记录？不会删除、移动或修改磁盘项目目录。")
+            } else {
+                Text("将移除 \(summary.projectCount) 个项目记录？\(configurations.count) 个关联运行配置及当前运行将保留，后续启动需先显式解除失效的项目关联；不会删除、移动或修改磁盘项目目录。")
+            }
         }
         .alert("重新创建项目记录存储？", isPresented: $isConfirmingProjectStoreReset) {
             Button("取消", role: .cancel) {}
@@ -1545,9 +1506,9 @@ struct ContentView: View {
 
     private var isRefreshingCurrentPage: Bool {
         selectedPage == .overview
-            ? (model.isBusy || projectsModel.isScanning || projectsModel.isRefreshingProjects)
+            ? (model.isBusy || projectsModel.isRefreshingProjects)
             : (selectedPage?.usesProjectRecords == true
-                ? (projectsModel.isScanning || projectsModel.isRefreshingProjects)
+                ? projectsModel.isRefreshingProjects
                 : (selectedPage == .settings ? false : model.isBusy))
     }
 
@@ -1697,7 +1658,6 @@ struct ContentView: View {
 
     private func selectPage(_ page: Page) {
         let previousPage = selectedPage
-        if previousPage == .projects, page != .projects { projectsModel.leaveProjects() }
         if previousPage == .accounts, page != .accounts {
             revealedWorkspaceAccountIDs.removeAll()
             resetWorkspaceAccountDraft()
@@ -1708,8 +1668,7 @@ struct ContentView: View {
         }
         selectedPage = page
         if page == .projects, previousPage != .projects {
-            projectsModel.enterProjects()
-            runCoordinator.refreshRequirements(machineSnapshot: model.snapshot)
+            projectsModel.refreshProjects()
             DispatchQueue.main.async { projectSearchIsFocused = true }
         }
         if page == .runs, previousPage != .runs {
@@ -1717,7 +1676,6 @@ struct ContentView: View {
         }
         if page == .overview, previousPage != .overview {
             runCoordinator.refreshProjects()
-            runCoordinator.refreshRequirements(machineSnapshot: model.snapshot)
         }
         if page == .settings {
             settingsDraft = model.autoRefreshSettings
@@ -1883,8 +1841,8 @@ struct ContentView: View {
                 isShowingWorkspaceEditor = true
             }
             .disabled(projectsModel.document.workspaces.isEmpty)
-            Button("添加项目…") { chooseProjectDirectories(forBatchScan: false) }
-                .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.isScanning)
+            Button("添加项目…") { chooseProjectDirectories() }
+                .disabled(projectsModel.document.workspaces.isEmpty)
             Button("关联账号") {
                 requestPage(.accounts)
             }
@@ -1893,7 +1851,7 @@ struct ContentView: View {
             Button("删除工作区", role: .destructive) {
                 runCoordinator.requestDeletion(workspaceID: projectsModel.currentWorkspace.id)
             }
-            .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.isScanning || runCoordinator.activeDeletion != nil)
+            .disabled(projectsModel.document.workspaces.isEmpty || runCoordinator.activeDeletion != nil)
         } label: {
             Label("工作区设置", systemImage: "gearshape")
                 .fontWeight(.medium)
@@ -1991,31 +1949,6 @@ struct ContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.10)))
             }
 
-            if let progress = projectsModel.scanProgress {
-                GroupBox {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                            .controlSize(.small)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("正在扫描，已发现 \(progress.discoveredCount) 个项目")
-                                .fontWeight(.semibold)
-                            Text(progress.currentPath)
-                                .font(.callout.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        Spacer()
-                        Button("取消", action: projectsModel.cancelScan)
-                    }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("正在扫描项目，已发现 \(progress.discoveredCount) 个，当前目录 \(progress.currentPath)")
-                .padding(14)
-                .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.10)))
-            }
-
             if let error = projectsModel.operationError {
                 GroupBox {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -2100,7 +2033,6 @@ struct ContentView: View {
             }
         }
         .onChange(of: runProjectFilterID) { _, _ in
-            isRunSuggestionsExpanded = false
             if !visibleRunConfigurations.contains(where: { $0.id == selectedRunConfigurationID }) {
                 selectedRunConfigurationID = visibleRunConfigurations.first?.id
             }
@@ -2705,24 +2637,6 @@ struct ContentView: View {
         runProjectFilterID = nil
     }
 
-    private var selectedRunSuggestions: [ProjectRunSuggestion] {
-        let suggestions = runCoordinator.runSuggestions(
-            projectID: runProjectFilterID,
-            workspaceID: projectsModel.currentWorkspace.id
-        )
-        guard !RunSearchMatcher.tokens(from: runSearchText).isEmpty else { return suggestions }
-        let projectsByID = Dictionary(uniqueKeysWithValues: projectsModel.records.map { ($0.id, $0) })
-        return suggestions.filter { suggestion in
-            let project = projectsByID[suggestion.projectID]
-            return RunSearchMatcher.matchesSuggestion(
-                suggestion,
-                searchText: runSearchText,
-                projectTitle: project?.title ?? "",
-                projectPath: project?.path ?? ""
-            )
-        }
-    }
-
     private var workspaceRunConfigurations: [ProjectRunConfiguration] {
         runCoordinator.runConfigurations(projectID: runProjectFilterID, workspaceID: projectsModel.currentWorkspace.id)
     }
@@ -2872,10 +2786,6 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 14)
             }
-            if !selectedRunSuggestions.isEmpty {
-                Divider().padding(.horizontal, 14)
-                runSuggestionsSection
-            }
             HStack {
                 Text("共 \(visibleRunConfigurations.count) 个运行配置")
                 Spacer()
@@ -2890,43 +2800,6 @@ struct ContentView: View {
         }
         .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.10)))
-    }
-
-    private var runSuggestionsSection: some View {
-        VStack(spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    isRunSuggestionsExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isRunSuggestionsExpanded ? 90 : 0))
-                    Label("运行建议 (\(selectedRunSuggestions.count))", systemImage: "lightbulb")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("运行建议")
-            .accessibilityValue(isRunSuggestionsExpanded ? "已展开" : "已折叠")
-            .accessibilityHint(isRunSuggestionsExpanded ? "折叠运行建议" : "展开运行建议")
-            if isRunSuggestionsExpanded {
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(selectedRunSuggestions) { runSuggestionRow($0) }
-                    }
-                }
-                .frame(maxHeight: 150)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 14)
-            }
-        }
     }
 
     private var runListFilters: some View {
@@ -3348,7 +3221,6 @@ struct ContentView: View {
                                 }
                             }
                             runDetailRow("端口") { Text(runPortsText(configuration)).foregroundStyle(.secondary) }
-                            runDetailRow("来源") { Text(configuration.sourceIdentity ?? "手动创建").foregroundStyle(.secondary).textSelection(.enabled) }
                             if let execution = session?.currentExecution {
                                 runDetailRow("运行目录") { runDetailField(execution.workingDirectory ?? "尚未解析") }
                             }
@@ -3536,8 +3408,6 @@ struct ContentView: View {
         runConfigurationCommandNeedsInitialValue = false
         if runConfigurationProjectID == nil { runConfigurationProjectID = "" }
         runConfigurationName = "\(configuration.name) 副本"
-        runConfigurationSourceIdentity = nil
-        runConfigurationSourceProjectID = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             runConfigurationEditorPresentation = RunConfigurationEditorPresentation(configuration: nil)
         }
@@ -3999,45 +3869,6 @@ struct ContentView: View {
         runConfigurationAutoOpenWeb = false
         runConfigurationAutoOpenWebDelaySeconds = 2
         runConfigurationSaveAttempted = false
-        runConfigurationSourceIdentity = nil
-        runConfigurationSourceProjectID = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            runConfigurationEditorPresentation = RunConfigurationEditorPresentation(configuration: nil)
-        }
-    }
-
-    private func runSuggestionRow(_ suggestion: ProjectRunSuggestion) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(suggestion.name).font(.headline)
-                Text("\(suggestion.sourceDescription) · \(suggestion.workingDirectory)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(suggestion.command)
-                    .font(.body.monospaced())
-                    .textSelection(.enabled)
-            }
-            Spacer()
-            Button("编辑并采纳") { beginAdoptingSuggestion(suggestion) }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("编辑并采纳运行建议 \(suggestion.name)")
-        }
-        .padding(.vertical, 4)
-    }
-
-    private func beginAdoptingSuggestion(_ suggestion: ProjectRunSuggestion) {
-        editingRunConfiguration = nil
-        runConfigurationProjectID = suggestion.projectID
-        runConfigurationName = suggestion.name
-        runConfigurationCommand = suggestion.command
-        runConfigurationCommandNeedsInitialValue = false
-        runConfigurationWorkingDirectory = suggestion.workingDirectory
-        runConfigurationWebURL = ""
-        runConfigurationAutoOpenWeb = false
-        runConfigurationAutoOpenWebDelaySeconds = 2
-        runConfigurationSaveAttempted = false
-        runConfigurationSourceIdentity = suggestion.sourceIdentity
-        runConfigurationSourceProjectID = suggestion.projectID
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             runConfigurationEditorPresentation = RunConfigurationEditorPresentation(configuration: nil)
         }
@@ -4055,8 +3886,6 @@ struct ContentView: View {
         runConfigurationAutoOpenWeb = configuration.autoOpenWeb
         runConfigurationAutoOpenWebDelaySeconds = configuration.autoOpenWebDelaySeconds
         runConfigurationSaveAttempted = false
-        runConfigurationSourceIdentity = configuration.sourceIdentity
-        runConfigurationSourceProjectID = configuration.sourceProjectID
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             runConfigurationEditorPresentation = RunConfigurationEditorPresentation(configuration: configuration)
         }
@@ -4087,9 +3916,7 @@ struct ContentView: View {
                 workingDirectory: runConfigurationWorkingDirectory,
                 webURL: runConfigurationWebURL,
                 autoOpenWeb: runConfigurationAutoOpenWeb,
-                autoOpenWebDelaySeconds: runConfigurationAutoOpenWebDelaySeconds,
-                sourceIdentity: runConfigurationSourceIdentity,
-                sourceProjectID: runConfigurationSourceProjectID
+                autoOpenWebDelaySeconds: runConfigurationAutoOpenWebDelaySeconds
             ) != nil
         }
         if succeeded { runConfigurationEditorPresentation = nil }
@@ -4564,14 +4391,7 @@ struct ContentView: View {
     }
 
     private var visibleProjects: [ProjectRecord] {
-        projectsModel.records(matching: projectSearchText, summary: projectStatusFilter)
-    }
-
-    private var matchingIgnoredProjects: [IgnoredProject] {
-        let tokens = RunSearchMatcher.tokens(from: projectSearchText)
-        return projectStatusFilter == nil ? projectsModel.ignoredProjects.filter { project in
-            tokens.allSatisfy { project.path.localizedCaseInsensitiveContains($0) }
-        } : []
+        projectsModel.records(matching: projectSearchText)
     }
 
     private var projectList: some View {
@@ -4583,8 +4403,8 @@ struct ContentView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
-                .disabled(projectsModel.isScanning || projectsModel.isRefreshingProjects)
-                .help("刷新项目要求").accessibilityLabel("刷新项目要求")
+                .disabled(projectsModel.isRefreshingProjects)
+                .help("刷新项目状态").accessibilityLabel("刷新项目状态")
                 .padding(.trailing, 14)
             }
             .padding(.horizontal, 14).padding(.top, 10)
@@ -4599,7 +4419,7 @@ struct ContentView: View {
                     Button("删除记录…", role: .destructive) {
                         pendingProjectRemovalIDs = selectedProjectIDs
                     }
-                    .disabled(selectedProjectIDs.isEmpty || projectsModel.mutationsArePaused || projectsModel.isScanning)
+                    .disabled(selectedProjectIDs.isEmpty || projectsModel.mutationsArePaused)
                 }
                 .font(.caption).padding(.horizontal, 18).padding(.bottom, 12)
             }
@@ -4607,71 +4427,33 @@ struct ContentView: View {
                 ContentUnavailableView {
                     Label(projectsModel.workspaceRecords.isEmpty ? "尚未添加项目" : "没有匹配的项目", systemImage: "folder")
                 } description: {
-                    Text(projectsModel.workspaceRecords.isEmpty ? "添加项目目录，或扫描目录来发现项目。" : "试试其他关键词或筛选条件。")
+                    Text(projectsModel.workspaceRecords.isEmpty ? "添加项目目录，作为运行配置与环境变量注入的目录锚点。" : "试试其他关键词。")
                 } actions: {
-                    if !projectSearchText.isEmpty || projectStatusFilter != nil {
+                    if !projectSearchText.isEmpty {
                         Button("清除筛选") { clearProjectFilters() }
                     } else {
-                        Button("添加项目…") { chooseProjectDirectories(forBatchScan: false) }
-                            .disabled(projectsModel.mutationsArePaused || projectsModel.isScanning)
+                        Button("添加项目…") { chooseProjectDirectories() }
+                            .disabled(projectsModel.mutationsArePaused)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 GeometryReader { geometry in
-                    // Reserve the selection checkbox before adding count, Git and discovery date.
+                    // Reserve the selection checkbox before adding run configuration count and Git branch.
                     let availableWidth = geometry.size.width - (isSelectingProjects ? 28 : 0)
-                    let detailColumnCount = [392.0, 494, 622].filter { availableWidth >= $0 }.count
+                    let detailColumnCount = [320.0, 440.0].filter { availableWidth >= $0 }.count
                     VStack(spacing: 0) {
                         projectTableHeader(detailColumnCount: detailColumnCount)
                         ScrollView(.vertical) {
                             LazyVStack(spacing: 0) {
                                 ForEach(visibleProjects) { project in
                                     projectListRow(project, detailColumnCount: detailColumnCount)
-                                        .onAppear { projectsModel.markDisplayed(project.id) }
                                 }
                             }
                         }
                     }
                 }
                 .padding(.horizontal, 14)
-            }
-            if !matchingIgnoredProjects.isEmpty {
-                Divider().padding(.horizontal, 14)
-                DisclosureGroup(isExpanded: $showsIgnoredProjects) {
-                    ScrollView {
-                        VStack(spacing: 10) {
-                            ForEach(matchingIgnoredProjects) { project in
-                                HStack(spacing: 8) {
-                                    if isSelectingProjects {
-                                        Toggle("", isOn: projectSelectionBinding(project.id))
-                                            .labelsHidden().toggleStyle(.checkbox)
-                                            .accessibilityLabel("选择 \(project.path)")
-                                    }
-                                    Image(systemName: "eye.slash")
-                                    Text(project.path).lineLimit(1).truncationMode(.middle)
-                                    Spacer(minLength: 0)
-                                    if !isSelectingProjects {
-                                        Button("恢复") {
-                                            guard let restored = projectsModel.restore(project) else { return }
-                                            clearProjectFilters()
-                                            selectedProjectID = restored.id
-                                        }
-                                        .accessibilityLabel("恢复 \(project.path)")
-                                        .disabled(projectsModel.isScanning || projectsModel.mutationsArePaused)
-                                    }
-                                }
-                                .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.top, 8)
-                    }
-                    .frame(maxHeight: 130)
-                } label: {
-                    Label("已忽略 (\(matchingIgnoredProjects.count))", systemImage: "eye.slash")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                .padding(14)
             }
             HStack {
                 Text("共 \(visibleProjects.count) 个项目")
@@ -4688,11 +4470,10 @@ struct ContentView: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 projectSearchField.frame(minWidth: 150)
-                projectStatusPicker
                 projectListActions
             }
             VStack(spacing: 10) {
-                HStack(spacing: 10) { projectSearchField; projectStatusPicker }
+                projectSearchField
                 HStack { projectListActions; Spacer(minLength: 0) }
             }
         }
@@ -4715,25 +4496,12 @@ struct ContentView: View {
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(0.08)))
     }
 
-    private var projectStatusPicker: some View {
-        Picker("状态", selection: $projectStatusFilter) {
-            Text("全部状态").tag(Optional<ProjectRequirementsSummary>.none)
-            ForEach(ProjectRequirementsSummary.allCases, id: \.self) { summary in
-                Text(projectSummaryTitle(summary)).tag(Optional(summary))
-            }
-        }
-        .labelsHidden().frame(width: 116).controlSize(.large)
-        .accessibilityLabel("按环境要求状态筛选项目")
-    }
-
     private var projectListActions: some View {
         HStack(spacing: 8) {
-            Button { chooseProjectDirectories(forBatchScan: false) } label: {
+            Button { chooseProjectDirectories() } label: {
                 Label("添加项目", systemImage: "plus")
             }
             .buttonStyle(.borderedProminent).focused($projectAddIsFocused)
-            Button("扫描目录…") { chooseProjectDirectories(forBatchScan: true) }
-                .buttonStyle(.bordered)
             Button(isSelectingProjects ? "取消多选" : "多选") {
                 selectedProjectIDs.removeAll()
                 isSelectingProjects.toggle()
@@ -4741,22 +4509,18 @@ struct ContentView: View {
             .buttonStyle(.bordered)
         }
         .fixedSize().controlSize(.regular)
-        .disabled(projectsModel.mutationsArePaused || projectsModel.isScanning)
+        .disabled(projectsModel.mutationsArePaused)
     }
 
     private func projectTableHeader(detailColumnCount: Int) -> some View {
         HStack(spacing: 10) {
             if isSelectingProjects { Color.clear.frame(width: 18) }
             Text("名称").frame(minWidth: detailColumnCount > 0 ? 148 : 0, maxWidth: .infinity, alignment: .leading)
-            Text("状态").frame(width: 88, alignment: .leading)
             if detailColumnCount >= 1 {
-                Text("运行配置数").frame(width: 68)
+                Text("运行配置数").frame(width: 72)
             }
             if detailColumnCount >= 2 {
-                Text("Git").frame(width: 92, alignment: .leading)
-            }
-            if detailColumnCount >= 3 {
-                Text("最近发现").frame(width: 118, alignment: .leading)
+                Text("Git").frame(width: 112, alignment: .leading)
             }
             Text("操作").frame(width: 32)
         }
@@ -4770,6 +4534,7 @@ struct ContentView: View {
         let isSelected = selectedProjectID == project.id
         let configurations = runCoordinator.runConfigurations(projectID: project.id)
         let hasActiveSession = configurations.contains { runCoordinator.session(for: $0.id)?.state.isLive == true }
+        let repository = projectsModel.repositoryState(for: project)
         return HStack(spacing: 10) {
             if isSelectingProjects {
                 Toggle("", isOn: projectSelectionBinding(project.id))
@@ -4781,36 +4546,33 @@ struct ContentView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "folder.fill").font(.system(size: 22)).foregroundStyle(AppTheme.accent)
                         Text(project.title).fontWeight(.medium).lineLimit(1)
-                        if project.isNew {
-                            Text("NEW").font(.system(size: 8, weight: .bold)).foregroundStyle(AppTheme.accent)
-                        }
-                        if projectsModel.staleProjectIDs.contains(project.id) {
-                            Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange).help("结果已过期")
+                        if case let .unavailable(reason) = project.availability {
+                            projectUnavailableBadge(reason: reason)
                         }
                     }
                     .frame(minWidth: detailColumnCount > 0 ? 148 : 0, maxWidth: .infinity, alignment: .leading)
-                    projectSummaryBadge(project).frame(width: 88, alignment: .leading)
                     if detailColumnCount >= 1 {
                         HStack(spacing: 5) {
                             Text("\(configurations.count)")
                             if hasActiveSession { Circle().fill(.green).frame(width: 5, height: 5) }
                         }
-                        .frame(width: 68)
+                        .frame(width: 72)
                         .accessibilityLabel("\(configurations.count) 个运行配置\(hasActiveSession ? "，含活动运行" : "")")
                     }
                     if detailColumnCount >= 2 {
-                        let repository = ProjectRepositoryState.read(projectRoot: project.path)
+                        let showsGitLogo = if case .branch = repository { true } else if case .detached = repository { true } else { false }
+                        let branchText: String = switch repository {
+                        case let .branch(branch): branch
+                        case let .detached(commit): "detached \(commit)"
+                        case .nonGit, .unknown: "—"
+                        }
                         HStack(spacing: 6) {
-                            if repository != .nonGit { gitLogo(size: 22) }
-                            Text(repository == .nonGit ? "—" : repositoryStateText(repository)).lineLimit(1)
+                            if showsGitLogo { gitLogo(size: 20) }
+                            Text(branchText).lineLimit(1)
                         }
                         .font(.caption).foregroundStyle(.secondary)
-                        .frame(width: 92, alignment: .leading).help(repositoryStateText(repository))
-                    }
-                    if detailColumnCount >= 3 {
-                        Text(project.lastDiscoveredAt.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute()))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            .frame(width: 118, alignment: .leading)
+                        .frame(width: 112, alignment: .leading)
+                        .help(repositoryStateText(repository))
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle())
@@ -4827,15 +4589,21 @@ struct ContentView: View {
         .overlay(alignment: .bottom) { if !isSelected { Divider().opacity(0.45) } }
     }
 
-    private func projectSummaryBadge(_ project: ProjectRecord) -> some View {
-        let summary = projectsModel.summary(for: project)
-        return Label(summary.map(projectSummaryTitle) ?? "待刷新", systemImage: projectSummarySymbol(summary))
-            .font(.caption.weight(.medium)).foregroundStyle(projectSummaryColor(summary)).lineLimit(1)
+    private func projectUnavailableBadge(reason: String) -> some View {
+        Text("不可用")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.orange.opacity(0.14), in: Capsule())
+            .fixedSize()
+            .help(reason)
+            .accessibilityLabel("项目不可用：\(reason)")
     }
 
     private var workspaceMoveUnavailable: Bool {
         projectsModel.document.workspaces.count < 2 || projectsModel.mutationsArePaused
-            || projectsModel.isScanning || runCoordinator.activeDeletion != nil
+            || runCoordinator.activeDeletion != nil
     }
 
     private func workspaceMoveButton(_ target: WorkspaceMoveTarget) -> some View {
@@ -4930,7 +4698,7 @@ struct ContentView: View {
             workspaceMoveButton(.project(project.id))
             Divider()
             Button("移除项目记录", role: .destructive) { pendingProjectRemovalIDs = [project.id] }
-                .disabled(projectsModel.isScanning || projectsModel.mutationsArePaused)
+                .disabled(projectsModel.mutationsArePaused)
         } label: {
             moreActionsMenuLabel()
         }
@@ -5038,40 +4806,24 @@ struct ContentView: View {
     private var projectDetail: some View {
         if let project = selectedProject {
             VStack(spacing: 0) {
-                VStack(spacing: 18) {
+                VStack(spacing: 14) {
                     projectDetailHeader(project)
-                    projectSummaryCards(project, analysis: projectsModel.analyses[project.id])
+                    projectGitCard(project)
+                    if case let .unavailable(reason) = project.availability {
+                        Label("项目目录不可用：\(reason)", systemImage: "folder.badge.questionmark")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    }
                     projectEnvironmentInjectionRow(project)
                 }
                 .padding(20)
                 Divider().opacity(0.6)
-                HStack(spacing: 0) {
-                    ForEach(["运行配置", "详情"], id: \.self) { tab in
-                        Button { projectDetailTab = tab } label: {
-                            Label(tab, systemImage: tab == "详情" ? "doc.text" : "play.rectangle")
-                                .font(.callout.weight(.medium))
-                                .foregroundStyle(projectDetailTab == tab ? AppTheme.accent : Color.secondary)
-                                .frame(height: 38)
-                                .overlay(alignment: .bottom) {
-                                    if projectDetailTab == tab { Rectangle().fill(AppTheme.accent).frame(height: 2) }
-                                }
-                                .padding(.horizontal, 12)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(projectDetailTab == tab ? .isSelected : [])
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 8)
-                Divider().opacity(0.6)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        if projectDetailTab == "运行配置" {
-                            projectRunConfigurations(project)
-                        } else {
-                            projectRequirementsContent(project)
-                        }
+                        projectRunConfigurations(project)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(20)
@@ -5086,7 +4838,7 @@ struct ContentView: View {
             ContentUnavailableView {
                 Label("选择一个项目", systemImage: "sidebar.left")
             } description: {
-                Text("从列表中选择项目以查看声明来源和 Machine Environment 证据。")
+                Text("从列表中选择项目以查看目录路径、Git 分支、环境变量注入与关联运行配置。")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 12))
@@ -5094,53 +4846,74 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
-    private func projectRequirementsContent(_ project: ProjectRecord) -> some View {
-        if case let .unavailable(reason) = project.availability {
-            Label("项目不可用：\(reason)", systemImage: "folder.badge.questionmark")
+    private func projectGitCard(_ project: ProjectRecord) -> some View {
+        let repository = projectsModel.repositoryState(for: project)
+        let isRefreshing = projectsModel.refreshingProjectIDs.contains(project.id)
+        let value: String
+        let detail: String
+        let tint: Color
+        switch repository {
+        case let .branch(branch):
+            value = branch
+            detail = "当前 Git 分支"
+            tint = .primary
+        case let .detached(commit):
+            value = "游离 HEAD (\(commit))"
+            detail = "当前处于游离提交状态"
+            tint = .orange
+        case .nonGit:
+            value = "非 Git 仓库"
+            detail = "未检测到 .git 目录"
+            tint = .secondary
+        case .unknown:
+            value = isRefreshing ? "正在检查…" : "状态未知"
+            detail = project.availability.isUnavailable ? "目录不可访问，无法读取 Git 信息" : "点击刷新获取当前 Git 分支"
+            tint = .secondary
+        }
+        return HStack(spacing: 10) {
+            gitLogo(size: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Git 仓库")
+                    .font(.subheadline.weight(.semibold))
+                Text(value)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+            Text(detail)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .lineLimit(1)
         }
-        if projectsModel.staleProjectIDs.contains(project.id) {
-            Label("当前路径刷新失败；以下为本次会话最后一次成功结果，已过期。", systemImage: "clock.badge.exclamationmark")
-                .foregroundStyle(.orange)
-                .accessibilityLabel("项目结果已过期，显示本次会话最后一次成功结果")
-        }
-        if projectsModel.refreshingProjectIDs.contains(project.id) {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("正在刷新项目要求…")
-            }
-            .accessibilityElement(children: .combine)
-        }
-        ForEach(projectsModel.projectNotices[project.id] ?? []) { notice in
-            Label("\(notice.relativePath)：\(notice.message)", systemImage: "exclamationmark.triangle")
-                .font(.callout).foregroundStyle(.orange)
-                .accessibilityLabel("Project Notice，\(notice.relativePath)，\(notice.message)")
-        }
-        Text("环境要求与匹配").font(.headline)
-        if let analysis = projectsModel.analyses[project.id] {
-            projectAnalysisDetail(analysis)
-        } else if !projectsModel.refreshingProjectIDs.contains(project.id) {
-            ContentUnavailableView {
-                Label("没有项目要求结果", systemImage: "doc.text.magnifyingglass")
-            } description: {
-                Text("刷新项目后将在此展示声明来源和 Machine Environment 证据。")
-            }
-        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
     }
 
     @ViewBuilder
     private var projectStatusBar: some View {
         if let project = selectedProject {
             HStack(spacing: 8) {
-                Label(project.availability == .available ? "项目可访问" : "项目不可访问",
-                      systemImage: project.availability == .available ? "checkmark.shield" : "shield")
-                    .foregroundStyle(project.availability == .available ? Color.green : Color.secondary)
+                switch project.availability {
+                case .available:
+                    Label("项目目录可访问", systemImage: "checkmark.shield")
+                        .foregroundStyle(Color.green)
+                case let .unavailable(reason):
+                    Label("项目目录不可访问（\(reason)）", systemImage: "exclamationmark.shield")
+                        .foregroundStyle(Color.orange)
+                case .unknown:
+                    Label(
+                        projectsModel.refreshingProjectIDs.contains(project.id) ? "正在检查项目目录…" : "目录状态待刷新",
+                        systemImage: "shield"
+                    )
+                    .foregroundStyle(Color.secondary)
+                }
                 Spacer(minLength: 0)
-                Text("最近发现：\(formatted(project.lastDiscoveredAt))").foregroundStyle(.secondary)
+                if projectsModel.refreshingProjectIDs.contains(project.id) {
+                    ProgressView().controlSize(.mini)
+                }
             }
             .font(.caption).padding(16)
         }
@@ -5152,10 +4925,7 @@ struct ContentView: View {
     }
 
     private var visibleProjectRecordIDs: Set<String> {
-        Set(
-            visibleProjects.map(\.id)
-                + (showsIgnoredProjects ? matchingIgnoredProjects.map(\.id) : [])
-        )
+        Set(visibleProjects.map(\.id))
     }
 
     private func projectSelectionBinding(_ projectID: String) -> Binding<Bool> {
@@ -5178,9 +4948,11 @@ struct ContentView: View {
                 .frame(width: 50, height: 50)
                 .background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 7) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) { Text(project.title).font(.title3.bold()); projectSummaryBadge(project) }
-                    VStack(alignment: .leading, spacing: 4) { Text(project.title).font(.title3.bold()); projectSummaryBadge(project) }
+                HStack(spacing: 8) {
+                    Text(project.title).font(.title3.bold())
+                    if case let .unavailable(reason) = project.availability {
+                        projectUnavailableBadge(reason: reason)
+                    }
                 }
                 Text(project.path).font(.caption).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(project.path)
@@ -5198,13 +4970,11 @@ struct ContentView: View {
 
     private func clearProjectFilters() {
         projectSearchText = ""
-        projectStatusFilter = nil
     }
 
     private func openProject(_ project: ProjectRecord) {
         clearProjectFilters()
         selectedProjectID = project.id
-        projectDetailTab = "详情"
         requestPage(.projects)
     }
 
@@ -5257,365 +5027,6 @@ struct ContentView: View {
         }
     }
 
-    private func projectSummaryCards(
-        _ project: ProjectRecord,
-        analysis: ProjectRequirementsAnalysis?
-    ) -> some View {
-        let manifests = Array(Set(analysis?.components.flatMap(\.manifestNames) ?? [])).sorted()
-        let requirements = analysis?.requirements ?? []
-        let capabilities = Array(Set(requirements.map { projectCapabilityTitle($0.capability) })).sorted()
-        let unsatisfiedCount = requirements.filter { $0.satisfaction == .unsatisfied }.count
-        let discovery = ProjectDiscovery()
-        let isGitRepository = discovery.isGitRepository(project.path)
-        let gitBranch = discovery.currentGitBranch(project.path)
-        return LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 125), spacing: 10)],
-            spacing: 10
-        ) {
-            projectMetricCard(
-                title: "Git 仓库",
-                assetName: "GitLogo",
-                value: isGitRepository ? "已检测到" : "未检测到",
-                detail: gitBranch.map { "当前分支：\($0)" }
-                    ?? (isGitRepository ? "当前分支：游离 HEAD" : "未发现 Git 仓库"),
-                tint: isGitRepository ? .secondary : .orange
-            )
-            projectMetricCard(
-                title: "项目清单",
-                symbol: "doc.text",
-                value: "\(manifests.count) 个清单文件",
-                detail: manifests.isEmpty ? "未发现支持的清单" : manifests.prefix(2).joined(separator: "、"),
-                tint: .secondary
-            )
-            projectMetricCard(
-                title: "环境要求",
-                symbol: "viewfinder",
-                value: "\(requirements.count) 项",
-                detail: capabilities.isEmpty ? "未声明要求" : capabilities.prefix(3).joined(separator: "、"),
-                tint: .secondary
-            )
-            projectMetricCard(
-                title: "匹配结果",
-                symbol: projectSummarySymbol(projectsModel.summary(for: project)),
-                value: projectsModel.summary(for: project).map(projectSummaryTitle) ?? "待刷新",
-                detail: projectsModel.staleProjectIDs.contains(project.id) ? "上次结果已过期" : "未满足 \(unsatisfiedCount) 项",
-                tint: projectSummaryColor(projectsModel.summary(for: project))
-            )
-        }
-    }
-
-    private func projectMetricCard(
-        title: String,
-        symbol: String? = nil,
-        assetName: String? = nil,
-        value: String,
-        detail: String,
-        tint: Color
-    ) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Group {
-                if assetName == "GitLogo" {
-                    gitLogo(size: 22)
-                } else if let symbol {
-                    Image(systemName: symbol)
-                        .font(.system(size: 15, weight: .medium))
-                }
-            }
-            .foregroundStyle(assetName == nil ? tint : .orange)
-            .frame(width: 22, height: 22)
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.callout)
-                    .lineLimit(1)
-                Text(value)
-                    .font(.caption)
-                    .foregroundStyle(tint)
-                    .lineLimit(1)
-                Text(detail)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 72, alignment: .topLeading)
-        .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(.separator.opacity(0.65), lineWidth: 1)
-        }
-    }
-
-    @ViewBuilder
-    private func projectAnalysisDetail(_ analysis: ProjectRequirementsAnalysis) -> some View {
-        let requirements = analysis.requirements
-        if analysis.components.isEmpty || requirements.isEmpty {
-            Label("未声明受支持的 Project Requirements", systemImage: "doc.text")
-                .foregroundStyle(.secondary)
-        } else {
-            VStack(spacing: 12) {
-                ForEach(requirements) { requirement in
-                    projectRequirementDetail(requirement)
-                        .background(AppTheme.innerCard.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
-                }
-            }
-            .onAppear {
-                expandedProjectRequirementID = expandedProjectRequirementID ?? requirements.first?.id
-            }
-        }
-    }
-
-    private func projectRequirementDetail(_ requirement: ProjectCapabilityRequirement) -> some View {
-        let isExpanded = expandedProjectRequirementID == requirement.id
-        return VStack(spacing: 0) {
-            Button {
-                expandedProjectRequirementID = isExpanded ? nil : requirement.id
-            } label: {
-                HStack(spacing: 14) {
-                    projectCapabilityIcon(requirement.capability)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(projectCapabilityTitle(requirement.capability))
-                            .font(.headline)
-                        Text("要求：\(requirement.expression)（\(requirement.declarations.count) 个声明）")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Label(
-                        projectRequirementStateTitle(requirement.satisfaction),
-                        systemImage: projectRequirementStateSymbol(requirement.satisfaction)
-                    )
-                    .foregroundStyle(projectRequirementStateColor(requirement.satisfaction))
-                    Image(systemName: "chevron.down")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                }
-                .contentShape(Rectangle())
-                .padding(.horizontal, 18)
-                .padding(.vertical, 15)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(
-                "\(projectCapabilityTitle(requirement.capability))，要求 \(requirement.expression)，"
-                    + "\(requirement.declarations.count) 个声明，"
-                    + "\(projectRequirementStateTitle(requirement.satisfaction))，"
-                    + (isExpanded ? "收起详情" : "展开详情")
-            )
-
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("声明来源（\(requirement.declarations.count)）")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    ForEach(requirement.declarations) { declaration in
-                        HStack(spacing: 12) {
-                            Text(declaration.expression)
-                                .font(.headline)
-                            Text("\(declaration.relativePath) · \(declaration.field)")
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
-                    }
-                    Text("匹配环境（\(requirement.matches.count)）")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if requirement.matches.isEmpty {
-                        Label(
-                            requirement.evidence.first ?? projectRequirementEvidenceFallback(requirement.satisfaction),
-                            systemImage: projectRequirementStateSymbol(requirement.satisfaction)
-                        )
-                        .font(.callout)
-                        .foregroundStyle(projectRequirementStateColor(requirement.satisfaction))
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
-                    } else {
-                        ForEach(requirement.matches, id: \.path) { match in
-                            HStack(spacing: 12) {
-                                Image(systemName: "checkmark.circle")
-                                    .foregroundStyle(.green)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 8) {
-                                        Text(match.version)
-                                            .font(.headline)
-                                        if let source = match.source {
-                                            Text(source)
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 3)
-                                                .background(.secondary.opacity(0.1), in: Capsule())
-                                        }
-                                    }
-                                    Text(match.path)
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 3) {
-                                    Text("\(projectCapabilityTitle(requirement.capability)) \(match.version)")
-                                    if let listeningState = match.listeningState {
-                                        let listening = databaseListeningStyle(listeningState)
-                                        Label(listening.title, systemImage: listening.symbol)
-                                            .foregroundStyle(listening.color)
-                                            .accessibilityLabel("Database Listening State：\(listening.title)")
-                                    } else {
-                                        Text("优先级：\(match.isEffective ? "高" : "中")")
-                                    }
-                                }
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 11)
-                            .background(.background.opacity(0.72), in: RoundedRectangle(cornerRadius: 9))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 9)
-                                    .stroke(.separator.opacity(0.55), lineWidth: 1)
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-                .background(.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
-                .padding(.leading, 16)
-                .padding(.trailing, 18)
-                .padding(.bottom, 16)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func projectCapabilityIcon(_ capability: String) -> some View {
-        if let brand = runtimeBrand(capability) {
-            runtimeLogo(brand)
-        } else if ["bun", "npm", "pnpm", "yarn", "uv", "homebrew"].contains(capability) {
-            packageManagerLogo(capability, size: 48)
-        } else if capability == "mysql-compatible" {
-            HStack(spacing: 4) {
-                databaseLogo("mysql", size: 22, padding: 4)
-                databaseLogo("mariadb", size: 22, padding: 4)
-            }
-            .frame(width: 48, height: 48)
-        } else if ["postgresql", "mysql", "mariadb", "mongodb", "redis"].contains(capability) {
-            databaseLogo(capability, size: 48, padding: 8)
-        } else {
-            Image(systemName: capability == "docker-compose" ? "shippingbox.fill" : "terminal.fill")
-                .font(.system(size: 21, weight: .medium))
-                .foregroundStyle(.blue)
-                .frame(width: 48, height: 48)
-        }
-    }
-
-    private func projectCapabilityTitle(_ capability: String) -> String {
-        switch capability {
-        case "node": "Node.js"
-        case "python": "Python"
-        case "docker-compose": "Docker Compose"
-        case "go": "Go"
-        case "java": "Java"
-        case "rust": "Rust"
-        case "ruby": "Ruby"
-        case "lua": "Lua"
-        case "postgresql": "PostgreSQL"
-        case "mysql": "MySQL"
-        case "mariadb": "MariaDB"
-        case "mongodb": "MongoDB"
-        case "redis": "Redis"
-        case "mysql-compatible": "MySQL 兼容数据库要求"
-        default: capability
-        }
-    }
-
-    private func projectBoundaryTitle(_ boundary: ProjectRootBoundary) -> String {
-        switch boundary {
-        case .git: "Git 根目录"
-        case .manifest: "项目清单"
-        case .explicit: "手动添加"
-        }
-    }
-
-    private func projectSummaryTitle(_ summary: ProjectRequirementsSummary) -> String {
-        switch summary {
-        case .satisfied: "已满足"
-        case .unsatisfied: "未满足"
-        case .undetermined: "无法判断"
-        case .declarationConflict: "声明冲突"
-        case .undeclared: "未声明要求"
-        case .unavailable: "不可用"
-        }
-    }
-
-    private func projectRequirementStateTitle(_ state: ProjectRequirementSatisfactionState) -> String {
-        switch state {
-        case .satisfied: "已满足"
-        case .unsatisfied: "未满足"
-        case .undetermined: "无法判断"
-        case .declarationConflict: "声明冲突"
-        }
-    }
-
-    private func projectSummarySymbol(_ summary: ProjectRequirementsSummary?) -> String {
-        switch summary {
-        case .satisfied: "checkmark.circle"
-        case .unsatisfied: "xmark.circle"
-        case .undetermined: "questionmark.circle"
-        case .declarationConflict: "exclamationmark.triangle"
-        case .undeclared: "doc.text"
-        case .unavailable: "folder.badge.questionmark"
-        case nil: "clock"
-        }
-    }
-
-    private func projectSummaryColor(_ summary: ProjectRequirementsSummary?) -> Color {
-        switch summary {
-        case .satisfied: .green
-        case .unsatisfied: .red
-        case .undetermined, .undeclared, .unavailable, nil: .secondary
-        case .declarationConflict: .orange
-        }
-    }
-
-    private func projectRequirementStateSymbol(_ state: ProjectRequirementSatisfactionState) -> String {
-        switch state {
-        case .satisfied: "checkmark.circle"
-        case .unsatisfied: "xmark.circle"
-        case .undetermined: "questionmark.circle"
-        case .declarationConflict: "exclamationmark.triangle"
-        }
-    }
-
-    private func projectRequirementStateColor(_ state: ProjectRequirementSatisfactionState) -> Color {
-        switch state {
-        case .satisfied: .green
-        case .unsatisfied: .red
-        case .undetermined: .secondary
-        case .declarationConflict: .orange
-        }
-    }
-
-    private func projectRequirementEvidenceFallback(_ state: ProjectRequirementSatisfactionState) -> String {
-        switch state {
-        case .satisfied: "Machine Snapshot 已满足该声明"
-        case .unsatisfied: "未找到满足声明的可用安装"
-        case .undetermined: "Machine Environment 证据不足，无法判断"
-        case .declarationConflict: "项目中的声明无法由单个安装同时满足"
-        }
-    }
-
     private func selectFirstProjectIfNeeded() {
         if let selectedProjectID, visibleProjects.contains(where: { $0.id == selectedProjectID }) {
             return
@@ -5623,23 +5034,17 @@ struct ContentView: View {
         selectedProjectID = visibleProjects.first?.id
     }
 
-    private func chooseProjectDirectories(forBatchScan: Bool) {
+    private func chooseProjectDirectories() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
         panel.canCreateDirectories = false
-        panel.prompt = forBatchScan ? "扫描" : "添加"
-        panel.message = forBatchScan
-            ? "选择一个或多个临时 Project Search Root；所选扫描目录不会持久化。"
-            : "选择一个或多个目录作为明确的 Project Root。"
+        panel.prompt = "添加"
+        panel.message = "选择一个或多个项目目录作为工作区目录锚点。"
         panel.begin { response in
             guard response == .OK else { return }
-            if forBatchScan {
-                projectsModel.scan(panel.urls)
-            } else {
-                projectsModel.addDirect(panel.urls)
-            }
+            projectsModel.addDirect(panel.urls)
         }
     }
 
@@ -6217,7 +5622,7 @@ struct ContentView: View {
     }
 
     private func overviewHeader(_ snapshot: MachineSnapshot, now: Date) -> some View {
-        let isRefreshing = model.isBusy || projectsModel.isScanning || projectsModel.isRefreshingProjects
+        let isRefreshing = model.isBusy || projectsModel.isRefreshingProjects
         let dynamicUpdatedAt = model.dynamicStatusRefreshedAt ?? snapshot.scannedAt
         let isStale = now.timeIntervalSince(dynamicUpdatedAt) > 60
             || now.timeIntervalSince(snapshot.scannedAt) > 24 * 60 * 60
@@ -6556,7 +5961,7 @@ struct ContentView: View {
     }
 
     private func runConfigurationBrand(_ configuration: ProjectRunConfiguration) -> (assetName: String, color: Color)? {
-        devEnvRunConfigurationBrand(configuration, projectsModel: projectsModel)
+        devEnvRunConfigurationBrand(configuration)
     }
 
     private func overviewAttentionRow(_ item: OverviewAttentionItem) -> some View {
@@ -6591,10 +5996,8 @@ struct ContentView: View {
     }
 
     private func overviewEnvironmentSummary(_ snapshot: MachineSnapshot) -> some View {
-        let projectSummaries = projectsModel.records.compactMap { projectsModel.summary(for: $0) }
-        let satisfiedProjects = projectSummaries.count { $0 == .satisfied }
-        let unsatisfiedProjects = projectSummaries.count { $0 == .unsatisfied }
-        let otherProjects = projectsModel.records.count - satisfiedProjects - unsatisfiedProjects
+        let projectCount = projectsModel.records.count
+        let workspaceCount = projectsModel.document.workspaces.count
         let discoveredRuntimes = snapshot.runtimes.filter { runtime in
             runtime.installations.contains { $0.state == .discovered }
         }
@@ -6620,9 +6023,9 @@ struct ContentView: View {
                 .font(.headline)
             HStack(spacing: 10) {
                 overviewSummaryCard(
-                    title: "项目要求状态",
-                    value: "\(satisfiedProjects) 个项目满足",
-                    detail: "\(unsatisfiedProjects) 个不满足 · \(otherProjects) 个待判断",
+                    title: "项目记录",
+                    value: "\(projectCount) 个项目",
+                    detail: "分布在 \(workspaceCount) 个工作区",
                     systemImage: "folder",
                     tint: AppTheme.accent
                 ) { selectPage(.projects) }
@@ -6857,9 +6260,6 @@ struct ContentView: View {
         return OverviewAttention.project(OverviewAttentionInput(
             snapshot: snapshot,
             runs: runs,
-            analyses: projectsModel.analyses,
-            staleProjectIDs: projectsModel.staleProjectIDs,
-            refreshingProjectIDs: projectsModel.refreshingProjectIDs,
             scanError: model.scanError,
             dynamicRefreshError: model.dynamicRefreshError,
             dynamicStatusRefreshedAt: model.dynamicStatusRefreshedAt
@@ -6884,14 +6284,12 @@ struct ContentView: View {
             selectedRunConfigurationID = configurationID
             isRunDetailVisible = true
             selectPage(.runs)
-        case let .project(projectID, capability):
+        case let .project(projectID, _):
             if let project = projectsModel.records.first(where: { $0.id == projectID }) {
                 guard projectsModel.selectWorkspace(project.workspaceID) else { return }
             }
             clearProjectFilters()
-            projectDetailTab = "详情"
             selectedProjectID = projectID
-            if let capability { expandedProjectRequirementID = capability }
             selectPage(.projects)
         case let .runtime(runtimeID):
             expandedRuntimeID = runtimeID
@@ -9832,16 +9230,247 @@ private struct ListenerExposureIcon: View {
     }
 }
 
-@MainActor
-func devEnvRunConfigurationBrand(_ configuration: ProjectRunConfiguration, projectsModel: ProjectsViewModel) -> (assetName: String, color: Color)? {
-        guard let project = configuration.associatedProject(in: projectsModel.records),
-              let analysis = projectsModel.analyses[project.id] else { return nil }
-        let componentCapabilities = analysis.components
-            .first { $0.relativePath == configuration.workingDirectory }?
-            .requirements.map(\.capability) ?? []
-        return (componentCapabilities + analysis.requirements.map(\.capability))
-            .lazy.compactMap(devEnvRuntimeBrand).first
+func devEnvRunConfigurationBrand(_ configuration: ProjectRunConfiguration) -> (assetName: String, color: Color)? {
+    devEnvRuntimeBrandID(forCommand: configuration.command).flatMap(devEnvRuntimeBrand)
+}
+
+func devEnvRuntimeBrandID(forCommand command: String) -> String? {
+    let segments = devEnvCommandSegments(command)
+    for tokens in segments {
+        guard let executable = devEnvSegmentExecutable(tokens) else { continue }
+        if let brandID = devEnvRuntimeBrandID(forExecutable: executable) {
+            return brandID
+        }
     }
+    return nil
+}
+
+private func devEnvCommandSegments(_ command: String) -> [[String]] {
+    var segments: [[String]] = []
+    var currentSegment: [String] = []
+    var currentToken = ""
+    var quote: Character?
+    var escaping = false
+
+    func flushToken() {
+        guard !currentToken.isEmpty else { return }
+        currentSegment.append(currentToken)
+        currentToken = ""
+    }
+
+    func flushSegment() {
+        flushToken()
+        guard !currentSegment.isEmpty else { return }
+        segments.append(currentSegment)
+        currentSegment = []
+    }
+
+    let chars = Array(command)
+    var index = 0
+    while index < chars.count {
+        let ch = chars[index]
+        if escaping {
+            currentToken.append(ch)
+            escaping = false
+            index += 1
+            continue
+        }
+        if let activeQuote = quote {
+            if ch == "\\" && activeQuote == "\"" {
+                escaping = true
+            } else if ch == activeQuote {
+                quote = nil
+            } else {
+                currentToken.append(ch)
+            }
+            index += 1
+            continue
+        }
+        if ch == "\\" {
+            escaping = true
+            index += 1
+            continue
+        }
+        if ch == "\"" || ch == "'" {
+            quote = ch
+            index += 1
+            continue
+        }
+        if ch == "\n" || ch == "\r" || ch == ";" || ch == "|" {
+            flushSegment()
+            if ch == "|", index + 1 < chars.count, chars[index + 1] == "|" {
+                index += 2
+            } else {
+                index += 1
+            }
+            continue
+        }
+        if ch == "&", index + 1 < chars.count, chars[index + 1] == "&" {
+            flushSegment()
+            index += 2
+            continue
+        }
+        if ch.isWhitespace {
+            flushToken()
+            index += 1
+            continue
+        }
+        currentToken.append(ch)
+        index += 1
+    }
+    flushSegment()
+    return segments
+}
+
+private func devEnvSegmentExecutable(_ tokens: [String]) -> String? {
+    let wrappers: Set<String> = [
+        "env", "nohup", "exec", "time", "command", "caffeinate", "sudo", "arch",
+    ]
+    let wrappersWithValueFlag: Set<String> = ["-u", "-C", "-S", "-g", "-p"]
+    let setupBuiltins: Set<String> = [
+        "source", ".", "export", "unset", "cd", "set", "eval", "alias",
+        "ulimit", "umask", "mkdir", "rm", "cp", "mv", "chmod", "true", "false",
+        "echo", "printf", "sleep", "nvm", "fnm", "mise", "asdf", "rbenv", "pyenv", "conda",
+    ]
+
+    var index = 0
+    while index < tokens.count {
+        let token = tokens[index]
+        if token == "--" {
+            index += 1
+            continue
+        }
+        if devEnvIsEnvAssignment(token) {
+            index += 1
+            continue
+        }
+        let base = URL(fileURLWithPath: token).lastPathComponent.lowercased()
+        if wrappers.contains(base) {
+            index += 1
+            while index < tokens.count {
+                let next = tokens[index]
+                if next == "--" {
+                    index += 1
+                    break
+                }
+                if devEnvIsEnvAssignment(next) {
+                    index += 1
+                    continue
+                }
+                if next.hasPrefix("-") {
+                    index += 1
+                    if wrappersWithValueFlag.contains(next), index < tokens.count {
+                        index += 1
+                    }
+                    continue
+                }
+                break
+            }
+            continue
+        }
+        if base == "dotenv" || base == "dotenvx" {
+            index += 1
+            while index < tokens.count {
+                let next = tokens[index]
+                if next == "--" {
+                    index += 1
+                    break
+                }
+                if next == "run" {
+                    index += 1
+                    continue
+                }
+                if next.hasPrefix("-") {
+                    index += 1
+                    if ["-e", "-f", "-p", "--env", "--env-file"].contains(next), index < tokens.count {
+                        index += 1
+                    }
+                    continue
+                }
+                break
+            }
+            continue
+        }
+        if setupBuiltins.contains(base) {
+            return nil
+        }
+        return base
+    }
+    return nil
+}
+
+private func devEnvIsEnvAssignment(_ token: String) -> Bool {
+    guard let equalIndex = token.firstIndex(of: "="), equalIndex > token.startIndex else { return false }
+    let key = token[..<equalIndex]
+    guard let first = key.first, first.isLetter || first == "_" else { return false }
+    return key.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+}
+
+private func devEnvRuntimeBrandID(forExecutable executable: String) -> String? {
+    let nodeExecutables: Set<String> = [
+        "node", "nodejs", "npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "bun", "bunx", "deno",
+        "vite", "next", "nuxt", "tsx", "ts-node", "nest", "webpack", "turbo", "esbuild", "rollup",
+        "parcel", "astro", "svelte-kit", "remix", "react-scripts", "ng", "vue-cli-service",
+        "nodemon", "pm2", "umi", "taro", "dumi", "storybook",
+    ]
+    if nodeExecutables.contains(executable) || devEnvMatchesVersionedBinary(executable, prefix: "node") {
+        return "node"
+    }
+
+    let pythonExecutables: Set<String> = [
+        "python", "python2", "python3", "pypy", "pypy3", "uv", "poetry", "pipenv", "pdm", "hatch",
+        "rye", "pip", "pip3", "uvicorn", "gunicorn", "hypercorn", "daphne", "fastapi", "flask",
+        "django-admin", "manage.py", "celery", "pytest", "streamlit", "gradio", "jupyter", "mkdocs",
+    ]
+    if pythonExecutables.contains(executable) || devEnvMatchesVersionedBinary(executable, prefix: "python") {
+        return "python"
+    }
+
+    let goExecutables: Set<String> = [
+        "go", "air", "golangci-lint", "gin", "realize", "templ", "dlv",
+    ]
+    if goExecutables.contains(executable) {
+        return "go"
+    }
+
+    let javaExecutables: Set<String> = [
+        "java", "javac", "mvn", "mvnw", "gradle", "gradlew", "sbt", "jbang", "spring", "quarkus",
+    ]
+    if javaExecutables.contains(executable) {
+        return "java"
+    }
+
+    let rustExecutables: Set<String> = [
+        "cargo", "rustc", "trunk", "dx", "bacon",
+    ]
+    if rustExecutables.contains(executable) {
+        return "rust"
+    }
+
+    let rubyExecutables: Set<String> = [
+        "ruby", "bundle", "bundler", "rails", "rake", "puma", "unicorn", "thin", "sidekiq",
+        "foreman", "jekyll", "rspec",
+    ]
+    if rubyExecutables.contains(executable) || devEnvMatchesVersionedBinary(executable, prefix: "ruby") {
+        return "ruby"
+    }
+
+    let luaExecutables: Set<String> = [
+        "lua", "luajit", "openresty", "resty", "luarocks", "lapis",
+    ]
+    if luaExecutables.contains(executable) || devEnvMatchesVersionedBinary(executable, prefix: "lua") {
+        return "lua"
+    }
+
+    return nil
+}
+
+private func devEnvMatchesVersionedBinary(_ executable: String, prefix: String) -> Bool {
+    guard executable.hasPrefix(prefix), executable.count > prefix.count else { return false }
+    let suffix = executable.dropFirst(prefix.count)
+    guard let first = suffix.first, first.isNumber else { return false }
+    return suffix.allSatisfy { $0.isNumber || $0 == "." }
+}
 
 func devEnvRuntimeBrand(_ id: String) -> (assetName: String, color: Color)? {
         switch id {

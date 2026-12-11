@@ -619,30 +619,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
     }
 
-    func testRunSuggestionSearchAndActiveFilterSummary() {
-        let suggestion = ProjectRunSuggestion(
-            projectID: "proj-1",
-            name: "Node.js · dev:h5",
-            command: "pnpm run dev:h5",
-            workingDirectory: "packages/mobile",
-            sourceIdentity: "packages/mobile/package.json#scripts.dev:h5",
-            sourceDescription: "package.json"
-        )
-
-        XCTAssertTrue(RunSearchMatcher.matchesSuggestion(suggestion, searchText: "", projectTitle: "jh_app"))
-        XCTAssertTrue(RunSearchMatcher.matchesSuggestion(suggestion, searchText: "pnpm h5", projectTitle: "jh_app"))
-        XCTAssertTrue(RunSearchMatcher.matchesSuggestion(suggestion, searchText: "jh_app mobile", projectTitle: "jh_app"))
-        XCTAssertTrue(
-            RunSearchMatcher.matchesSuggestion(
-                suggestion,
-                searchText: "dev juhang",
-                projectTitle: "jh_app",
-                projectPath: "/Users/dev/juhang/jh_app"
-            )
-        )
-        XCTAssertFalse(RunSearchMatcher.matchesSuggestion(suggestion, searchText: "flask", projectTitle: "jh_app"))
-        XCTAssertFalse(RunSearchMatcher.matchesSuggestion(suggestion, searchText: "pnpm backend", projectTitle: "jh_app"))
-
+    func testActiveFilterSummaryFormatsSearchStatusAndProject() {
         XCTAssertEqual(
             RunSearchMatcher.activeFilterSummary(
                 searchText: "  巨航 前端 ",
@@ -719,7 +696,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === thirdTerminal, "无文本输入冲突且允许自动聚焦时应聚焦终端")
     }
 
-    func testAddingParentPreservesChildRunsAndDetachedDirectoriesAcrossReload() throws {
+    func testRemovingChildPreservesRunsAndDetachedDirectoriesAcrossReloadAndAddingParentKeepsChild() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             .resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -727,15 +704,14 @@ final class ProjectRunSessionsTests: XCTestCase {
         let child = parent.appendingPathComponent("child")
         let scripts = child.appendingPathComponent("scripts")
         try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
-        let manifest = child.appendingPathComponent("package.json")
-        try Data("{}".utf8).write(to: manifest)
+        let markerFile = child.appendingPathComponent("README.md")
+        try Data("keep".utf8).write(to: markerFile)
         let fixture = try ProjectRunTestFixture(directory: directory, configurations: [], projectRoots: [child])
         let coordinator = fixture.coordinator
         let cases = [("", child.path), ("scripts", scripts.path), ("..", parent.path), (directory.path, directory.path)]
         let configurations = try cases.enumerated().map { index, entry in
             try XCTUnwrap(coordinator.createRunConfiguration(
-                projectID: child.path, name: "运行 \(index)", command: "pwd", workingDirectory: entry.0,
-                sourceIdentity: "source-\(index)", sourceProjectID: child.path
+                projectID: child.path, name: "运行 \(index)", command: "pwd", workingDirectory: entry.0
             ))
         }
         XCTAssertEqual(coordinator.run(configurations[0]), .started)
@@ -751,9 +727,14 @@ final class ProjectRunSessionsTests: XCTestCase {
         try FileManager.default.removeItem(at: recordsFile)
         try fixture.store.save(before)
 
+        // Adding parent keeps child project intact.
         fixture.projectsModel.addDirect([parent])
+        XCTAssertTrue(fixture.projectsModel.records.contains { $0.id == child.path })
+        XCTAssertTrue(fixture.projectsModel.records.contains { $0.path == parent.path })
+
+        // Removing child preserves its run configurations and freezes relative directories.
+        XCTAssertEqual(coordinator.removeProjects(projectIDs: [child.path]), ProjectRemovalSummary(projectCount: 1))
         XCTAssertFalse(fixture.projectsModel.records.contains { $0.id == child.path })
-        XCTAssertTrue(fixture.projectsModel.ignoredProjects.isEmpty)
         XCTAssertEqual(coordinator.session(for: configurations[0].id)?.activeExecution, execution)
         let reloaded = ProjectsViewModel(store: fixture.store)
         let factory = FakeProjectRunEngineFactory()
@@ -766,8 +747,6 @@ final class ProjectRunSessionsTests: XCTestCase {
             XCTAssertEqual(retained.deletedProjectTitle, "child")
             XCTAssertEqual(retained.deletedProjectPath, child.path)
             XCTAssertEqual(retained.workingDirectory, entry.1)
-            XCTAssertEqual(retained.sourceIdentity, configuration.sourceIdentity)
-            XCTAssertEqual(retained.sourceProjectID, configuration.sourceProjectID)
             XCTAssertEqual(restoredCoordinator.run(retained), .rejected(ProjectRunConfigurationError.projectNotFound.localizedDescription))
             retained.projectID = nil
             XCTAssertTrue(restoredCoordinator.updateRunConfiguration(
@@ -778,7 +757,7 @@ final class ProjectRunSessionsTests: XCTestCase {
             XCTAssertEqual(restoredCoordinator.session(for: detached.id)?.activeExecution?.workingDirectory, entry.1)
             XCTAssertEqual(factory.engines.last?.launches.last?.workingDirectory, entry.1)
         }
-        XCTAssertEqual(try Data(contentsOf: manifest), Data("{}".utf8))
+        XCTAssertEqual(try Data(contentsOf: markerFile), Data("keep".utf8))
     }
 
     func testProjectRemovalCannotInterruptAnAlreadyStoppingConfigurationDeletion() throws {
@@ -965,8 +944,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         let coordinator = fixture.coordinator
         XCTAssertTrue(model.renameProject(root.path, title: "旧 API"))
         let run = try XCTUnwrap(coordinator.createRunConfiguration(
-            projectID: root.path, name: "API", command: "sleep 30", workingDirectory: "",
-            sourceIdentity: "package.json#scripts.dev"
+            projectID: root.path, name: "API", command: "sleep 30", workingDirectory: ""
         ))
         XCTAssertEqual(coordinator.run(run), .started)
         let session = try XCTUnwrap(coordinator.session(for: run.id))
@@ -995,28 +973,6 @@ final class ProjectRunSessionsTests: XCTestCase {
         XCTAssertEqual(session.activeExecution, execution)
         XCTAssertEqual(session.state, .running)
         XCTAssertTrue(fixture.factory.engines[0].signals.isEmpty)
-        XCTAssertEqual(try fixture.store.load().runConfigurations.first?.sourceProjectID, run.sourceProjectID)
-    }
-
-    func testDetachingConfigurationKeepsItsOriginalSuggestionSource() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try Data(#"{"packageManager":"npm@10","scripts":{"dev":"serve"}}"#.utf8).write(to: root.appendingPathComponent("package.json"))
-        let fixture = try ProjectRunTestFixture(directory: root, configurations: [], projectRoots: [root])
-        fixture.projectsModel.refreshProjects()
-        for _ in 0 ..< 100 where fixture.projectsModel.isRefreshingProjects {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let coordinator = fixture.coordinator
-        let suggestion = try XCTUnwrap(coordinator.runSuggestions().first)
-        var configuration = try XCTUnwrap(coordinator.adoptSuggestion(suggestion))
-        configuration.projectID = nil
-        XCTAssertTrue(coordinator.updateRunConfiguration(configuration, name: configuration.name, command: configuration.command, workingDirectory: root.path))
-        let detached = try XCTUnwrap(coordinator.runConfigurations().first)
-        XCTAssertTrue(coordinator.isSuggestionSourceAvailable(detached))
-        XCTAssertTrue(coordinator.runSuggestions().isEmpty)
-        XCTAssertEqual(try fixture.store.load().runConfigurations.first, detached)
     }
 
     func testIndependentConfigurationPersistsAndUsesFreshDefaultDirectoryOnEachExecution() throws {
@@ -1059,13 +1015,12 @@ final class ProjectRunSessionsTests: XCTestCase {
         let model = fixture.projectsModel
         let coordinator = fixture.coordinator
         let configuration = try XCTUnwrap(coordinator.createRunConfiguration(
-            name: "来源配置", command: "pwd", workingDirectory: "", sourceIdentity: "package.json#scripts.dev"
+            name: "来源配置", command: "pwd", workingDirectory: ""
         ))
         var linked = configuration
         linked.projectID = projectRoot.path
         XCTAssertTrue(coordinator.updateRunConfiguration(linked, name: linked.name, command: linked.command, workingDirectory: ""))
         linked = try XCTUnwrap(coordinator.runConfigurations().first)
-        XCTAssertEqual(linked.sourceIdentity, configuration.sourceIdentity)
         XCTAssertEqual(coordinator.run(linked), .started)
         XCTAssertEqual(coordinator.session(for: linked.id)?.activeExecution?.workingDirectory, projectRoot.path)
         fixture.factory.engines[0].finish(exitCode: 0)
@@ -1457,7 +1412,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: [first, second])
-        document.records = [firstRoot.path, secondRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [firstRoot.path, secondRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         projectsModel.refreshProjects()
@@ -1579,7 +1534,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: [configuration])
-        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         projectsModel.refreshProjects()
@@ -1642,7 +1597,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: [first, second])
-        document.records = [firstRoot.path, secondRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [firstRoot.path, secondRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         let factory = FakeProjectRunEngineFactory()
@@ -1696,7 +1651,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         try FileManager.default.createDirectory(at: projectRoot, withIntermediateDirectories: true)
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument()
-        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         let coordinator = ProjectRunCoordinator(
@@ -2010,7 +1965,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         let storageDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: storageDirectory) }
         let factory = FakeProjectRunEngineFactory()
-        var project = ProjectRecord(path: "/Volumes/Missing/project", discoveredAt: Date())
+        var project = ProjectRecord(path: "/Volumes/Missing/project")
         project.availability = .unavailable("项目根目录不存在")
         let configuration = ProjectRunConfiguration(
             id: "run",
@@ -2042,7 +1997,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         let storageDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: storageDirectory) }
         let factory = FakeProjectRunEngineFactory()
-        let project = ProjectRecord(path: storageDirectory.appendingPathComponent("project").path, discoveredAt: Date())
+        let project = ProjectRecord(path: storageDirectory.appendingPathComponent("project").path)
         let configuration = ProjectRunConfiguration(
             id: "unknown-run",
             projectID: project.id,
@@ -2076,7 +2031,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         try FileManager.default.createDirectory(at: projectRoot, withIntermediateDirectories: true)
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument()
-        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         let configuration = try XCTUnwrap(projectsModel.createRunConfiguration(
@@ -2192,7 +2147,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         var document = ProjectRecordDocument(runConfigurations: [
             included, outside, disabled, active, unavailable,
         ])
-        document.records = [includedRoot.path, outsideRoot.path, activeRoot.path, missingRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [includedRoot.path, outsideRoot.path, activeRoot.path, missingRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         projectsModel.refreshProjects()
@@ -2261,7 +2216,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: [included, outside, inactive])
-        document.records = [includedRoot.path, outsideRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [includedRoot.path, outsideRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         let factory = FakeProjectRunEngineFactory()
@@ -2516,7 +2471,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         ]
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: configurations)
-        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         let factory = FakeProjectRunEngineFactory()
@@ -2690,7 +2645,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: [drafted, disabledAfterReview])
-        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         projectsModel.refreshProjects()
@@ -2812,7 +2767,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: [changed, sibling])
-        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         projectsModel.refreshProjects()
@@ -2866,7 +2821,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: [removed, surviving])
-        document.records = [removedRoot.path, survivingRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [removedRoot.path, survivingRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         projectsModel.refreshProjects()
@@ -2916,7 +2871,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: [failed, successful])
-        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         projectsModel.refreshProjects()
@@ -2968,7 +2923,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         try FileManager.default.createDirectory(at: projectRoot, withIntermediateDirectories: true)
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument()
-        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         let configuration = try XCTUnwrap(projectsModel.createRunConfiguration(
@@ -3251,7 +3206,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
         let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: [first, second])
-        document.records = [firstRoot.path, secondRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [firstRoot.path, secondRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         let factory = FakeProjectRunEngineFactory()
@@ -3273,7 +3228,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         let executionID = session.activeExecution?.id
         let summary = coordinator.removeProjects(projectIDs: [firstRoot.path])
 
-        XCTAssertEqual(summary, ProjectRemovalSummary(projectCount: 1, ignoredProjectCount: 0))
+        XCTAssertEqual(summary, ProjectRemovalSummary(projectCount: 1))
         XCTAssertTrue(factory.engines[0].signals.isEmpty)
         XCTAssertTrue(factory.engines[1].signals.isEmpty)
         XCTAssertTrue(coordinator.session(for: first.id) === session)
@@ -3331,7 +3286,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         )
         let store = ProjectRecordStore(fileURL: storageDirectory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: [configuration])
-        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         let factory = FakeProjectRunEngineFactory()
@@ -3425,7 +3380,7 @@ final class ProjectRunSessionsTests: XCTestCase {
             workingDirectory: "."
         )
         var document = ProjectRecordDocument(runConfigurations: [configuration])
-        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) }
+        document.records = [projectRoot.path].map { ProjectRecord(id: $0, path: $0) }
         try store.save(document)
         let projectsModel = ProjectsViewModel(store: store)
         let factory = FakeProjectRunEngineFactory()
@@ -4777,7 +4732,7 @@ final class ProjectRunSessionsTests: XCTestCase {
 private func storedRunModel(store: ProjectRecordStore, configurations: [ProjectRunConfiguration]) throws -> ProjectsViewModel {
     let roots = Set(configurations.compactMap(\.projectID))
     let document = ProjectRecordDocument(
-        records: roots.sorted().map { ProjectRecord(id: $0, path: $0, discoveredAt: Date()) },
+        records: roots.sorted().map { ProjectRecord(id: $0, path: $0) },
         runConfigurations: configurations
     )
     try store.save(document)
@@ -4802,7 +4757,7 @@ private struct ProjectRunTestFixture {
         store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
         var document = ProjectRecordDocument(runConfigurations: configurations)
         document.records = projectRoots.map { root in
-            var record = ProjectRecord(id: root.path, path: root.path, discoveredAt: Date())
+            var record = ProjectRecord(id: root.path, path: root.path)
             record.environmentInjectionCommand = projectEnvironmentInjections[root]
             return record
         }

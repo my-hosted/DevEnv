@@ -72,7 +72,7 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertTrue(response.ok)
         XCTAssertEqual(response.data?.ping?.appVersion, "0.2.10")
         XCTAssertEqual(response.data?.ping?.appBuild, "16")
-        XCTAssertEqual(response.data?.ping?.schemaVersion, 10)
+        XCTAssertEqual(response.data?.ping?.schemaVersion, 11)
 
         server.stop()
         XCTAssertFalse(FileManager.default.fileExists(atPath: socketURL.path))
@@ -1162,7 +1162,7 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertEqual(ping.status, 0, ping.stderr)
         let pingResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(ping.stdout.utf8))
         XCTAssertTrue(pingResp.ok)
-        XCTAssertEqual(pingResp.data?.ping?.schemaVersion, 10)
+        XCTAssertEqual(pingResp.data?.ping?.schemaVersion, 11)
 
         // 2. workspace create + config create + port find
         let ws = try await runCLI(["workspace", "create", "--name", "E2E Workspace", "--json"])

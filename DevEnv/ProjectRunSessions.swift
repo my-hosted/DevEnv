@@ -1418,10 +1418,6 @@ final class ProjectRunCoordinator: ObservableObject {
         }
     }
 
-    func runSuggestions(projectID: String? = nil, workspaceID: String? = nil) -> [ProjectRunSuggestion] {
-        projectsModel.runSuggestions(projectID: projectID, workspaceID: workspaceID)
-    }
-
     var isRefreshingProjects: Bool {
         projectsModel.isRefreshingProjects
     }
@@ -1429,15 +1425,6 @@ final class ProjectRunCoordinator: ObservableObject {
     func refreshProjects() {
         projectsModel.refreshProjects()
         objectWillChange.send()
-    }
-
-    func isSuggestionSourceAvailable(_ configuration: ProjectRunConfiguration) -> Bool {
-        projectsModel.isSuggestionSourceAvailable(configuration)
-    }
-
-    @discardableResult
-    func adoptSuggestion(_ suggestion: ProjectRunSuggestion) -> ProjectRunConfiguration? {
-        projectsModel.adoptSuggestion(suggestion)
     }
 
     @discardableResult
@@ -1448,9 +1435,7 @@ final class ProjectRunCoordinator: ObservableObject {
         workingDirectory: String,
         webURL: String? = nil,
         autoOpenWeb: Bool = false,
-        autoOpenWebDelaySeconds: Int = 2,
-        sourceIdentity: String? = nil,
-        sourceProjectID: String? = nil
+        autoOpenWebDelaySeconds: Int = 2
     ) -> ProjectRunConfiguration? {
         projectsModel.createRunConfiguration(
             projectID: projectID,
@@ -1459,9 +1444,7 @@ final class ProjectRunCoordinator: ObservableObject {
             workingDirectory: workingDirectory,
             webURL: webURL,
             autoOpenWeb: autoOpenWeb,
-            autoOpenWebDelaySeconds: autoOpenWebDelaySeconds,
-            sourceIdentity: sourceIdentity,
-            sourceProjectID: sourceProjectID
+            autoOpenWebDelaySeconds: autoOpenWebDelaySeconds
         )
     }
 
@@ -1743,11 +1726,6 @@ final class ProjectRunCoordinator: ObservableObject {
             sessions.removeValue(forKey: id)
             commandDrafts.removeValue(forKey: id)
         }
-    }
-
-    func refreshRequirements(machineSnapshot: MachineSnapshot?) {
-        projectsModel.refreshRequirements(machineSnapshot: machineSnapshot)
-        objectWillChange.send()
     }
 
     func hasCommandDraft(configurationID: String) -> Bool {

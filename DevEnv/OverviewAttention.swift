@@ -43,9 +43,6 @@ struct OverviewAttentionRunInput: Sendable {
 struct OverviewAttentionInput: Sendable {
     let snapshot: MachineSnapshot
     let runs: [OverviewAttentionRunInput]
-    let analyses: [String: ProjectRequirementsAnalysis]
-    let staleProjectIDs: Set<String>
-    let refreshingProjectIDs: Set<String>
     let scanError: String?
     let dynamicRefreshError: String?
     let dynamicStatusRefreshedAt: Date?
@@ -83,8 +80,6 @@ struct OverviewAttentionResult: Sendable {
 }
 
 enum OverviewAttention {
-    private static let runtimeCapabilities: Set<String> = ["node", "python", "go", "java", "rust", "ruby", "lua"]
-    private static let databaseCapabilities: Set<String> = ["postgresql", "mysql", "mariadb", "mongodb", "redis", "mysql-compatible"]
     private static let runStatusFreshness: TimeInterval = 60
     private static let environmentFreshness: TimeInterval = 24 * 60 * 60
     private static let lowDiskBytes: UInt64 = 20 * 1_024 * 1_024 * 1_024
@@ -159,73 +154,6 @@ enum OverviewAttention {
             add("environment-snapshot-stale", "环境扫描结果已过期", "超过 24 小时没有完成一次环境扫描", .warning, .refresh, input.snapshot.scannedAt, .environmentRefresh)
         }
 
-        let activeProjects = Dictionary(grouping: runs.filter { $0.state.isLive }.compactMap(\.project), by: \.id)
-            .values.compactMap(\.first).sorted { $0.id < $1.id }
-        let evidenceProjects = Dictionary(grouping: activeProjects, by: \.path)
-            .values.compactMap { group in
-                let projects = group.sorted { $0.id < $1.id }
-                return projects.first { input.analyses[$0.id] != nil && !input.staleProjectIDs.contains($0.id) }
-                    ?? projects.first { input.analyses[$0.id] != nil }
-                    ?? projects.first
-            }.sorted { $0.path < $1.path }
-        var requirementRiskIDs: Set<String> = []
-        for project in evidenceProjects {
-            let projectID = project.id
-            guard input.analyses[projectID] != nil else {
-                if !input.refreshingProjectIDs.contains(projectID) {
-                    add("project-requirements-unavailable:\(project.path)", "\(project.title) 项目要求证据不可用", "尚未取得 Project Requirements 分析结果", .warning, .projectRequirementsEvidence, nil, .project(projectID, capability: nil))
-                }
-                continue
-            }
-            if input.staleProjectIDs.contains(projectID) {
-                add("project-requirements-stale:\(project.path)", "\(project.title) 项目要求证据已过期", "当前显示上次成功分析结果，尚未取得最新证据", .warning, .projectRequirementsEvidence, nil, .project(projectID, capability: nil))
-            }
-        }
-        for project in activeProjects {
-            let projectID = project.id
-            guard let analysis = input.analyses[projectID] else { continue }
-            for requirement in analysis.requirements {
-                let itemID = "project-requirement:\(project.path):\(requirement.capability)"
-                if requirement.satisfaction == .unsatisfied, databaseCapabilities.contains(requirement.capability) {
-                    requirementRiskIDs.insert(itemID)
-                    add(itemID, "\(project.title) 缺少 \(capabilityTitle(requirement.capability))", "未发现满足项目要求的数据库安装", .critical, .projectRequirement, nil, .database(databaseID(for: requirement.capability)))
-                    continue
-                }
-                if requirement.satisfaction == .unsatisfied || requirement.satisfaction == .declarationConflict {
-                    requirementRiskIDs.insert(itemID)
-                    let detail = requirement.satisfaction == .declarationConflict ? "项目内存在无法同时满足的版本声明" : "要求 \(requirement.expression)"
-                    add(itemID, "\(project.title) 的 \(capabilityTitle(requirement.capability)) 要求未满足", detail, .critical, .projectRequirement, nil, .project(projectID, capability: requirement.capability))
-                    continue
-                }
-                if requirement.satisfaction == .undetermined {
-                    requirementRiskIDs.insert(itemID)
-                    add(itemID, "\(project.title) 的 \(capabilityTitle(requirement.capability)) 要求证据不足", "无法确认本机是否满足要求 \(requirement.expression)", .warning, .projectRequirement, nil, .project(projectID, capability: requirement.capability))
-                    continue
-                }
-                guard databaseCapabilities.contains(requirement.capability), !requirement.matches.isEmpty else { continue }
-                let listeningStates = requirement.matches.map { $0.listeningState ?? .unknown }
-                if listeningStates.contains(.listening) { continue }
-                let target = OverviewAttentionTarget.database(databaseID(for: requirement.capability))
-                if listeningStates.allSatisfy({ $0 == .notListening }) {
-                    add(itemID, "\(capabilityTitle(requirement.capability)) 当前未监听", "\(project.title) 的数据库要求已匹配安装，但没有 TCP Listener Binding", .critical, .projectRequirement, nil, target)
-                } else {
-                    add(itemID, "\(capabilityTitle(requirement.capability)) 监听证据不足", "\(project.title) 的数据库安装缺少明确的监听结果", .warning, .projectRequirement, nil, target)
-                }
-            }
-        }
-
-        for project in activeProjects {
-            guard let analysis = input.analyses[project.id] else { continue }
-            for requirement in analysis.requirements where runtimeCapabilities.contains(requirement.capability) {
-                let requirementID = "project-requirement:\(project.path):\(requirement.capability)"
-                guard !requirementRiskIDs.contains(requirementID),
-                      let runtime = input.snapshot.runtimes.first(where: { $0.id == requirement.capability }),
-                      runtime.hasPathVersionConflict else { continue }
-                let effectiveVersion = runtime.installations.first(where: \.isEffective)?.version ?? "未知"
-                add("path-conflict:\(project.path):\(requirement.capability)", "\(capabilityTitle(requirement.capability)) PATH 版本冲突", "\(project.title)：要求 \(requirement.expression) · 当前生效 \(effectiveVersion)", .warning, .pathConflict, nil, .runtime(requirement.capability))
-            }
-        }
-
         for run in runs {
             let exposed = (run.bindings ?? []).filter { !$0.isLoopback }.sorted { $0.port == $1.port ? $0.address < $1.address : $0.port < $1.port }
             guard !exposed.isEmpty else { continue }
@@ -259,14 +187,6 @@ enum OverviewAttention {
         case .pathConflict: 6
         case .disk: 7
         }
-    }
-
-    private static func capabilityTitle(_ capability: String) -> String {
-        ["node": "Node.js", "python": "Python", "docker-compose": "Docker Compose", "go": "Go", "java": "Java", "rust": "Rust", "ruby": "Ruby", "lua": "Lua", "postgresql": "PostgreSQL", "mysql": "MySQL", "mariadb": "MariaDB", "mongodb": "MongoDB", "redis": "Redis", "mysql-compatible": "MySQL 兼容数据库要求"][capability] ?? capability
-    }
-
-    private static func databaseID(for capability: String) -> String {
-        capability == "mysql-compatible" ? "mysql" : capability
     }
 
     private static func bindingText(_ binding: ListenerBinding) -> String {
