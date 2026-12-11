@@ -45,6 +45,7 @@ final class PortScannerTests: XCTestCase {
         var physicalMemoryBytes: UInt64?
         var onShellState: ((Bool, Int32?) -> Void)?
         var onUserInterrupt: (() -> Void)?
+        var interruptCompletesImmediately = true
         private(set) var isShellReady = false
 
         func startShell(executable _: String, workingDirectory _: String) throws {
@@ -57,8 +58,10 @@ final class PortScannerTests: XCTestCase {
         }
 
         func interrupt() -> Bool {
-            isShellReady = true
-            onShellState?(true, 0)
+            if interruptCompletesImmediately {
+                isShellReady = true
+                onShellState?(true, 0)
+            }
             return true
         }
 
@@ -856,8 +859,98 @@ final class PortScannerTests: XCTestCase {
         XCTAssertEqual(devEnvRuntimeBrandForProcessName("lua")?.assetName, "RuntimeLuaLogo")
         XCTAssertEqual(devEnvRuntimeBrandForProcessName("go")?.assetName, "RuntimeGoLogo")
         XCTAssertEqual(devEnvRuntimeBrandForProcessName("cargo")?.assetName, "RuntimeRustLogo")
+        XCTAssertNil(devEnvRuntimeBrandForProcessName(""))
+        XCTAssertNil(devEnvRuntimeBrandForProcessName("   "))
+        XCTAssertNil(devEnvRuntimeBrandForProcessName("mongodb"))
+        XCTAssertNil(devEnvRuntimeBrandForProcessName("google"))
+        XCTAssertNil(devEnvRuntimeBrandForProcessName("rustdesk"))
+        XCTAssertNil(devEnvRuntimeBrandForProcessName("nodemcu"))
         XCTAssertNil(devEnvRuntimeBrandForProcessName("postgres"))
         XCTAssertNil(devEnvRuntimeBrandForProcessName("redis-server"))
+    }
+
+    @MainActor
+    func testOwnedConfigurationByPIDExcludesNonLiveSessionsAndPrioritizesLiveSessionsDeterministically() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("devenv-owned-pid-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectRecordStore(fileURL: tempDir.appendingPathComponent("project-records.json"))
+        let projectsModel = ProjectsViewModel(store: store)
+
+        let exitedEngine = PortTestEngine()
+        exitedEngine.ownedProcessIDs = [7001, 7002]
+        let stoppedEngine = PortTestEngine()
+        stoppedEngine.interruptCompletesImmediately = false
+        stoppedEngine.ownedProcessIDs = [7003]
+        let runningEngine = PortTestEngine()
+        runningEngine.ownedProcessIDs = [7002, 7004]
+        let readyEngine = PortTestEngine()
+        readyEngine.ownedProcessIDs = [7004]
+
+        let engines = [exitedEngine, stoppedEngine, runningEngine, readyEngine]
+        var engineIndex = 0
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: projectsModel,
+            makeEngine: {
+                defer { engineIndex += 1 }
+                return engines[engineIndex]
+            },
+            shellProvider: StaticShellProvider(),
+            scheduler: ImmediateScheduler(),
+            scanListeningPorts: { .success([]) },
+            autoRefreshPortsOnLifecycleChanges: false
+        )
+
+        let exitedConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Exited",
+            command: "node exited.js",
+            workingDirectory: tempDir.path
+        ))
+        let stoppedConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Stopped",
+            command: "node stopped.js",
+            workingDirectory: tempDir.path
+        ))
+        let runningConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Running",
+            command: "node running.js",
+            workingDirectory: tempDir.path
+        ))
+        let readyConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Ready",
+            command: "node ready.js",
+            workingDirectory: tempDir.path
+        ))
+
+        // Start & exit exitedConfig while leaving stale ownedProcessIDs behind.
+        XCTAssertEqual(coordinator.run(exitedConfig, projectRoot: nil), .started)
+        exitedEngine.onExit?(1)
+        exitedEngine.ownedProcessIDs = [7001, 7002]
+        XCTAssertEqual(coordinator.session(for: exitedConfig.id)?.state, .exited(1))
+
+        // Start & stop stoppedConfig while simulating a stale residual PID on the engine.
+        XCTAssertEqual(coordinator.run(stoppedConfig, projectRoot: nil), .started)
+        coordinator.stop(configurationID: stoppedConfig.id)
+        stoppedEngine.onExit?(0)
+        stoppedEngine.ownedProcessIDs = [7003]
+        XCTAssertEqual(coordinator.session(for: stoppedConfig.id)?.state, .stopped(0))
+
+        // Start runningConfig (active .running) and open readyConfig (active .ready).
+        XCTAssertEqual(coordinator.run(runningConfig, projectRoot: nil), .started)
+        coordinator.openTerminal(readyConfig)
+        XCTAssertEqual(coordinator.session(for: runningConfig.id)?.state, .running)
+        XCTAssertEqual(coordinator.session(for: readyConfig.id)?.state, .ready)
+
+        let owners = coordinator.ownedConfigurationByPID()
+
+        // Stale PIDs from .exited / .stopped sessions must NOT be attributed as DevEnv-managed.
+        XCTAssertNil(owners[7001])
+        XCTAssertNil(owners[7003])
+        // Recycled PID 7002 must map to the live .running session, never overwritten by .exited.
+        XCTAssertEqual(owners[7002]?.id, runningConfig.id)
+        // Shared PID 7004 between .running and .ready must deterministically prefer .running.
+        XCTAssertEqual(owners[7004]?.id, runningConfig.id)
     }
 
     @MainActor

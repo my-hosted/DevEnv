@@ -1338,14 +1338,37 @@ final class ProjectRunCoordinator: ObservableObject {
         return Set(bindings.map { Int($0.port) }).sorted()
     }
 
+    private static func pidOwnershipPriority(for state: ProjectRunSessionState) -> Int {
+        switch state {
+        case .running: 0
+        case .starting, .restarting: 1
+        case .ready: 2
+        case .stopping, .stopFailed, .restartFailed: 3
+        case .inactive, .stopped, .exited, .launchFailed: 4
+        }
+    }
+
     func ownedConfigurationByPID() -> [Int32: ProjectRunConfiguration] {
         let configByID = Dictionary(uniqueKeysWithValues: projectsModel.document.runConfigurations.map { ($0.id, $0) })
+        let liveEntries = sessions
+            .compactMap { configID, session -> (config: ProjectRunConfiguration, session: ProjectRunSession, pids: Set<Int32>)? in
+                guard session.state.isLive,
+                      let config = configByID[configID],
+                      let pids = session.ownedProcessIDs,
+                      !pids.isEmpty else { return nil }
+                return (config, session, pids)
+            }
+            .sorted { lhs, rhs in
+                let lhsRank = Self.pidOwnershipPriority(for: lhs.session.state)
+                let rhsRank = Self.pidOwnershipPriority(for: rhs.session.state)
+                if lhsRank != rhsRank { return lhsRank < rhsRank }
+                return lhs.config.id < rhs.config.id
+            }
+
         var owners: [Int32: ProjectRunConfiguration] = [:]
-        for (configID, session) in sessions {
-            guard let config = configByID[configID],
-                  let pids = session.ownedProcessIDs else { continue }
-            for pid in pids {
-                owners[pid] = config
+        for entry in liveEntries {
+            for pid in entry.pids where owners[pid] == nil {
+                owners[pid] = entry.config
             }
         }
         return owners

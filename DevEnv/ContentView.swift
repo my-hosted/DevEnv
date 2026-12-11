@@ -438,14 +438,6 @@ private extension View {
                 }
         }
     }
-
-    func overviewListItemCard(cornerRadius: CGFloat = 9) -> some View {
-        background(Color.primary.opacity(0.018), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Color.primary.opacity(0.09))
-            }
-    }
 }
 
 func listenerBindingText(_ binding: ListenerBinding) -> String {
@@ -889,10 +881,8 @@ struct ContentView: View {
                   let action = DevEnvStatusBarAction(rawValue: rawAction) else { return }
             switch action {
             case .open:
-                if let configurationID = notification.userInfo?["configurationID"] as? String {
-                    selectWorkspaceForRun(configurationID)
-                    runProjectFilterID = nil
-                    runSearchText = ""
+                if let configurationID = notification.userInfo?["configurationID"] as? String,
+                   selectWorkspaceForRun(configurationID) {
                     selectedRunConfigurationID = configurationID
                     isRunDetailVisible = true
                     runDetailTab = notification.userInfo?["detailTab"] as? String ?? "终端"
@@ -5280,41 +5270,21 @@ struct ContentView: View {
                     .foregroundStyle(.red)
                 Spacer()
             }
-            ForEach(failedItems) { item in
-                Button {
-                    openActiveRun(item)
-                } label: {
-                    HStack(spacing: 10) {
-                        Text(item.configuration.name)
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(item.workspaceName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
-                        Text(item.session.failureMessage ?? projectRunStateTitle(item.session.state))
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        Text("查看")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.tertiary)
+            if failedItems.count > 3 {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(failedItems) { item in
+                            activeRunsFailureBannerRow(item)
+                        }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(AppTheme.cardSurface.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("查看异常运行 \(item.configuration.name)")
+                .frame(maxHeight: 132)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(failedItems) { item in
+                        activeRunsFailureBannerRow(item)
+                    }
+                }
             }
         }
         .padding(12)
@@ -5323,6 +5293,43 @@ struct ContentView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(Color.red.opacity(0.24))
         }
+    }
+
+    private func activeRunsFailureBannerRow(_ item: ActiveRunMonitorItem) -> some View {
+        Button {
+            openActiveRun(item)
+        } label: {
+            HStack(spacing: 10) {
+                Text(item.configuration.name)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(item.workspaceName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                Text(item.session.failureMessage ?? projectRunStateTitle(item.session.state))
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text("查看")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(AppTheme.cardSurface.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("查看异常运行 \(item.configuration.name)")
     }
 
     private func activeRunsCard(_ runs: [ActiveRunMonitorItem], now: Date) -> some View {
@@ -5590,7 +5597,7 @@ struct ContentView: View {
     }
 
     private func openManagedRun(_ configuration: ProjectRunConfiguration) {
-        selectWorkspaceForRun(configuration.id)
+        guard selectWorkspaceForRun(configuration.id) else { return }
         selectedRunConfigurationID = configuration.id
         isRunDetailVisible = true
         runDetailTab = "终端"
@@ -5955,12 +5962,18 @@ struct ContentView: View {
 
     // MARK: - 通用辅助
 
-    private func selectWorkspaceForRun(_ configurationID: String) {
-        guard let configuration = runCoordinator.runConfigurations().first(where: { $0.id == configurationID }) else { return }
-        guard projectsModel.selectWorkspace(configuration.workspaceID) else { return }
+    @discardableResult
+    private func selectWorkspaceForRun(_ configurationID: String) -> Bool {
+        guard let configuration = runCoordinator.runConfigurations().first(where: { $0.id == configurationID }) else {
+            return false
+        }
+        guard projectsModel.selectWorkspace(configuration.workspaceID) else {
+            return false
+        }
         runProjectFilterID = nil
         runSearchText = ""
         runStatusFilter = .all
+        return true
     }
 
     private func runConfigurationBrand(_ configuration: ProjectRunConfiguration) -> (assetName: String, color: Color)? {
@@ -6142,7 +6155,10 @@ private struct ListenerExposureIcon: View {
 }
 
 func devEnvRuntimeBrandForProcessName(_ processName: String) -> (assetName: String, color: Color)? {
-    let executable = URL(fileURLWithPath: processName).lastPathComponent.lowercased()
+    let trimmed = processName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let executable = URL(fileURLWithPath: trimmed).lastPathComponent.lowercased()
+    guard !executable.isEmpty else { return nil }
     return devEnvRuntimeBrandID(forExecutable: executable).flatMap(devEnvRuntimeBrand)
 }
 
