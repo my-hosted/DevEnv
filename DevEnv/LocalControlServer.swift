@@ -81,7 +81,7 @@ enum DevEnvPortInspector {
     }
 
     static func inspectPorts(
-        liveServices: [LocalServiceSnapshot],
+        liveListeners: [PortListenerProcess],
         configurations: [ProjectRunConfiguration],
         workspaces: [Workspace],
         ownedProcessIDsByConfig: [String: Set<pid_t>]
@@ -98,18 +98,18 @@ enum DevEnvPortInspector {
         }
 
         var liveItems: [LocalControlLivePortItem] = []
-        for service in liveServices {
-            let owner = ownerByPID[service.pid]
-            for binding in service.bindings {
+        for listener in liveListeners {
+            let owner = ownerByPID[listener.pid]
+            for binding in listener.bindings {
                 liveItems.append(LocalControlLivePortItem(
                     port: binding.port,
                     address: binding.address,
                     family: binding.family.rawValue,
                     isLoopback: binding.isLoopback,
-                    pid: service.pid,
-                    processName: service.processName,
-                    attributionName: service.attribution?.name,
-                    attributionPath: service.attribution?.path,
+                    pid: listener.pid,
+                    processName: listener.processName,
+                    attributionName: nil,
+                    attributionPath: nil,
                     ownedByConfigurationID: owner?.id,
                     ownedByConfigurationName: owner?.name
                 ))
@@ -358,7 +358,7 @@ enum DevEnvConfigCreationGuard {
 final class LocalControlRequestHandler {
     private let projectsModel: ProjectsViewModel
     private let runCoordinator: ProjectRunCoordinator
-    private let scanLocalServices: @Sendable () -> [LocalServiceSnapshot]
+    private let scanListeningPorts: @Sendable () -> [PortListenerProcess]
     private let canBindPort: @Sendable (UInt16) -> Bool
     private let socketPathProvider: () -> String
     private let allowAccountCredentialsProvider: () -> Bool
@@ -368,7 +368,7 @@ final class LocalControlRequestHandler {
     init(
         projectsModel: ProjectsViewModel,
         runCoordinator: ProjectRunCoordinator,
-        scanLocalServices: @escaping @Sendable () -> [LocalServiceSnapshot] = { EnvironmentScanner().scanCurrentLocalServices() },
+        scanListeningPorts: @escaping @Sendable () -> [PortListenerProcess] = { PortScanner().scanProcesses() },
         canBindPort: @escaping @Sendable (UInt16) -> Bool = { DevEnvPortInspector.isLoopbackPortBindable($0) },
         socketPathProvider: @escaping () -> String = { LocalControlConfiguration.defaultSocketURL().path },
         allowAccountCredentialsProvider: @escaping () -> Bool = { LocalControlConfiguration.defaultAllowAccountCredentials },
@@ -377,7 +377,7 @@ final class LocalControlRequestHandler {
     ) {
         self.projectsModel = projectsModel
         self.runCoordinator = runCoordinator
-        self.scanLocalServices = scanLocalServices
+        self.scanListeningPorts = scanListeningPorts
         self.canBindPort = canBindPort
         self.socketPathProvider = socketPathProvider
         self.allowAccountCredentialsProvider = allowAccountCredentialsProvider
@@ -451,7 +451,7 @@ final class LocalControlRequestHandler {
     // MARK: - Action Implementations
 
     private func handleStatusOrList(_ request: LocalControlRequest) async -> LocalControlResponse {
-        let liveServices = await fetchLiveServices()
+        let liveListeners = await fetchLiveListeners()
         let workspaceFilterID = resolveWorkspaceID(id: request.workspaceID, name: request.workspaceName)
         if (request.workspaceID != nil || request.workspaceName != nil), workspaceFilterID == nil {
             return .failure(id: request.id, code: "workspace_not_found", message: "未找到匹配的工作区")
@@ -497,7 +497,7 @@ final class LocalControlRequestHandler {
                 }
                 return true
             }
-            .map { makeConfigurationItem($0, liveServices: liveServices) }
+            .map { makeConfigurationItem($0, liveListeners: liveListeners) }
 
         if let configID = request.configurationID, configurations.isEmpty {
             return .failure(id: request.id, code: "configuration_not_found", message: "未找到运行配置：\(configID)")
@@ -653,7 +653,7 @@ final class LocalControlRequestHandler {
             return .success(
                 id: request.id,
                 data: LocalControlResponsePayload(configurationMutation: LocalControlConfigurationMutationPayload(
-                    configuration: makeConfigurationItem(existing, liveServices: []),
+                    configuration: makeConfigurationItem(existing, liveListeners: []),
                     created: false
                 ))
             )
@@ -694,7 +694,7 @@ final class LocalControlRequestHandler {
         return .success(
             id: request.id,
             data: LocalControlResponsePayload(configurationMutation: LocalControlConfigurationMutationPayload(
-                configuration: makeConfigurationItem(created, liveServices: []),
+                configuration: makeConfigurationItem(created, liveListeners: []),
                 created: true,
                 warnings: warnings
             ))
@@ -729,7 +729,7 @@ final class LocalControlRequestHandler {
         return .success(
             id: request.id,
             data: LocalControlResponsePayload(configurationMutation: LocalControlConfigurationMutationPayload(
-                configuration: makeConfigurationItem(updated, liveServices: []),
+                configuration: makeConfigurationItem(updated, liveListeners: []),
                 created: false
             ))
         )
@@ -974,8 +974,8 @@ final class LocalControlRequestHandler {
             }
         }
 
-        let liveServices = await fetchLiveServices()
-        let item = makeConfigurationItem(config, liveServices: liveServices)
+        let liveListeners = await fetchLiveListeners()
+        let item = makeConfigurationItem(config, liveListeners: liveListeners)
         let recent = tailText(runCoordinator.session(for: config.id)?.recentOutputText ?? "", maxLines: 40)
         return .success(
             id: request.id,
@@ -995,8 +995,8 @@ final class LocalControlRequestHandler {
         }
         runCoordinator.stop(configurationID: config.id)
         try? await Task.sleep(for: .milliseconds(150))
-        let liveServices = await fetchLiveServices()
-        let item = makeConfigurationItem(config, liveServices: liveServices)
+        let liveListeners = await fetchLiveListeners()
+        let item = makeConfigurationItem(config, liveListeners: liveListeners)
         return .success(
             id: request.id,
             data: LocalControlResponsePayload(runAction: LocalControlRunActionPayload(
@@ -1069,22 +1069,22 @@ final class LocalControlRequestHandler {
     // MARK: - Helpers
 
     private func buildPortsPayload() async -> LocalControlPortsPayload {
-        let liveServices = await fetchLiveServices()
+        let liveListeners = await fetchLiveListeners()
         let ownedByConfig = runCoordinator.sessions.reduce(into: [String: Set<pid_t>]()) { result, entry in
             if let pids = entry.value.ownedProcessIDs {
                 result[entry.key] = pids
             }
         }
         return DevEnvPortInspector.inspectPorts(
-            liveServices: liveServices,
+            liveListeners: liveListeners,
             configurations: projectsModel.document.runConfigurations,
             workspaces: projectsModel.document.workspaces,
             ownedProcessIDsByConfig: ownedByConfig
         )
     }
 
-    private func fetchLiveServices() async -> [LocalServiceSnapshot] {
-        let scanner = scanLocalServices
+    private func fetchLiveListeners() async -> [PortListenerProcess] {
+        let scanner = scanListeningPorts
         return await Task.detached(priority: .utility) {
             scanner()
         }.value
@@ -1156,7 +1156,7 @@ final class LocalControlRequestHandler {
 
     private func makeConfigurationItem(
         _ configuration: ProjectRunConfiguration,
-        liveServices: [LocalServiceSnapshot]
+        liveListeners: [PortListenerProcess]
     ) -> LocalControlConfigurationItem {
         let workspaceName = projectsModel.document.workspaces.first { $0.id == configuration.workspaceID }?.name
             ?? configuration.workspaceID
@@ -1167,8 +1167,8 @@ final class LocalControlRequestHandler {
 
         var listeners: [LocalControlListenerItem] = []
         if let ownedPIDs, !ownedPIDs.isEmpty {
-            for service in liveServices where ownedPIDs.contains(service.pid) {
-                for binding in service.bindings {
+            for process in liveListeners where ownedPIDs.contains(process.pid) {
+                for binding in process.bindings {
                     listeners.append(LocalControlListenerItem(
                         address: binding.address,
                         port: binding.port,
@@ -1573,7 +1573,7 @@ final class LocalControlController: ObservableObject {
         runCoordinator: ProjectRunCoordinator,
         socketURL: URL = LocalControlConfiguration.defaultSocketURL(),
         defaults: UserDefaults = .standard,
-        scanLocalServices: @escaping @Sendable () -> [LocalServiceSnapshot] = { EnvironmentScanner().scanCurrentLocalServices() }
+        scanListeningPorts: @escaping @Sendable () -> [PortListenerProcess] = { PortScanner().scanProcesses() }
     ) {
         self.socketURL = socketURL
         self.defaults = defaults
@@ -1584,7 +1584,7 @@ final class LocalControlController: ObservableObject {
         self.handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: runCoordinator,
-            scanLocalServices: scanLocalServices,
+            scanListeningPorts: scanListeningPorts,
             socketPathProvider: { socketURL.path },
             allowAccountCredentialsProvider: {
                 (defaults.object(forKey: LocalControlConfiguration.allowAccountCredentialsDefaultsKey) as? Bool)

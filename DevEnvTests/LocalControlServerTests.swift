@@ -42,7 +42,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] },
+            scanListeningPorts: { [] },
             socketPathProvider: { socketURL.path },
             appVersion: "0.2.10",
             appBuild: "16"
@@ -72,7 +72,7 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertTrue(response.ok)
         XCTAssertEqual(response.data?.ping?.appVersion, "0.2.10")
         XCTAssertEqual(response.data?.ping?.appBuild, "16")
-        XCTAssertEqual(response.data?.ping?.schemaVersion, 10)
+        XCTAssertEqual(response.data?.ping?.schemaVersion, 11)
 
         server.stop()
         XCTAssertFalse(FileManager.default.fileExists(atPath: socketURL.path))
@@ -129,7 +129,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] },
+            scanListeningPorts: { [] },
             socketPathProvider: { socketURL.path }
         )
         let server = LocalControlUnixSocketServer(
@@ -212,7 +212,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] },
+            scanListeningPorts: { [] },
             socketPathProvider: { socketURL.path }
         )
         let server = LocalControlUnixSocketServer(socketURL: socketURL) { request in
@@ -278,7 +278,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] }
+            scanListeningPorts: { [] }
         )
 
         for action in [
@@ -314,7 +314,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] }
+            scanListeningPorts: { [] }
         )
 
         let ws1 = await handler.handle(LocalControlRequest(
@@ -421,7 +421,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] }
+            scanListeningPorts: { [] }
         )
 
         let wsResp = await handler.handle(LocalControlRequest(
@@ -493,7 +493,7 @@ final class LocalControlServerTests: XCTestCase {
         try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
 
         let (projectsModel, coordinator, engineBox) = makeModels(in: tempDir)
-        let fakeListener = LocalServiceSnapshot(
+        let fakeListener = PortListenerProcess(
             processName: "node",
             pid: 42420,
             bindings: [ListenerBinding(address: "127.0.0.1", port: 8081, family: .ipv4)]
@@ -501,7 +501,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [fakeListener] }
+            scanListeningPorts: { [fakeListener] }
         )
 
         let projResp = await handler.handle(LocalControlRequest(
@@ -595,7 +595,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] },
+            scanListeningPorts: { [] },
             canBindPort: { _ in
                 flag.lock.lock()
                 flag.sawBackgroundThread = !Thread.isMainThread
@@ -706,7 +706,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] },
+            scanListeningPorts: { [] },
             allowAccountCredentialsProvider: { allowCredentials }
         )
 
@@ -881,7 +881,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] },
+            scanListeningPorts: { [] },
             allowAccountCredentialsProvider: { true }
         )
 
@@ -939,7 +939,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] },
+            scanListeningPorts: { [] },
             allowAccountCredentialsProvider: { true }
         )
 
@@ -1003,13 +1003,13 @@ final class LocalControlServerTests: XCTestCase {
             workingDirectory: "/tmp",
             workspaceID: ws.id
         )
-        let liveServices = [
-            LocalServiceSnapshot(
+        let liveListeners = [
+            PortListenerProcess(
                 processName: "python3",
                 pid: 9001,
                 bindings: [ListenerBinding(address: "127.0.0.1", port: 3002, family: .ipv4)]
             ),
-            LocalServiceSnapshot(
+            PortListenerProcess(
                 processName: "node",
                 pid: 9002,
                 bindings: [ListenerBinding(address: "127.0.0.1", port: 3000, family: .ipv4)]
@@ -1017,7 +1017,7 @@ final class LocalControlServerTests: XCTestCase {
         ]
 
         let ports = DevEnvPortInspector.inspectPorts(
-            liveServices: liveServices,
+            liveListeners: liveListeners,
             configurations: [cfg1, cfg2],
             workspaces: [ws],
             ownedProcessIDsByConfig: ["cfg-1": [9002]]
@@ -1076,7 +1076,7 @@ final class LocalControlServerTests: XCTestCase {
             runCoordinator: coordinator,
             socketURL: socketURL,
             defaults: defaults,
-            scanLocalServices: { [] }
+            scanListeningPorts: { [] }
         )
         XCTAssertTrue(controller.isEnabled)
         XCTAssertTrue(controller.allowAccountCredentials, "允许 AI 读取账号凭证开关应默认开启")
@@ -1120,7 +1120,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] },
+            scanListeningPorts: { [] },
             canBindPort: { _ in true },
             socketPathProvider: { socketURL.path }
         )
@@ -1162,7 +1162,7 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertEqual(ping.status, 0, ping.stderr)
         let pingResp = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(ping.stdout.utf8))
         XCTAssertTrue(pingResp.ok)
-        XCTAssertEqual(pingResp.data?.ping?.schemaVersion, 10)
+        XCTAssertEqual(pingResp.data?.ping?.schemaVersion, 11)
 
         // 2. workspace create + config create + port find
         let ws = try await runCLI(["workspace", "create", "--name", "E2E Workspace", "--json"])
@@ -1407,7 +1407,7 @@ final class LocalControlServerTests: XCTestCase {
             runCoordinator: coordinator,
             socketURL: socketURL,
             defaults: defaults,
-            scanLocalServices: { [] }
+            scanListeningPorts: { [] }
         )
         controller.startIfEnabled()
         defer { controller.stop() }
@@ -1550,7 +1550,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] }
+            scanListeningPorts: { [] }
         )
 
         let rejected = await handler.handle(LocalControlRequest(
@@ -1582,7 +1582,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] }
+            scanListeningPorts: { [] }
         )
         let limit = DevEnvConfigCreationGuard.maxConfigurationsPerWorkspaceViaCLI
 
@@ -1633,7 +1633,7 @@ final class LocalControlServerTests: XCTestCase {
         let handler = LocalControlRequestHandler(
             projectsModel: projectsModel,
             runCoordinator: coordinator,
-            scanLocalServices: { [] }
+            scanListeningPorts: { [] }
         )
 
         let dockerRM = await handler.handle(LocalControlRequest(

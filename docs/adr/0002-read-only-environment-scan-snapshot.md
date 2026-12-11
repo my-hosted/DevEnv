@@ -1,4 +1,11 @@
+---
+status: superseded
+superseded-by: 0020-focus-on-local-service-hosting.md
+---
+
 # 只读扫描并持久化最新环境快照
+
+> **已取代（Superseded）**：本决策已由 [ADR-0020：聚焦本地常驻开发服务托管核心定位](0020-focus-on-local-service-hosting.md) 取代。全机环境扫描与 `machine-snapshot.json` 持久化已整体移除，应用启动直达工作区，TCP 监听观察改由轻量 `PortScanner` 按需执行。
 
 > “不加载 Shell 配置”的限制已由 [ADR-0013](0013-initialize-machine-tool-search-path-from-login-shell.md) 在取得 Machine Tool Search PATH 的固定、限时调用范围内取代；快照的最小持久化边界仍然有效。
 

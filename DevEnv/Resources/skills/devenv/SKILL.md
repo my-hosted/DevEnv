@@ -64,7 +64,7 @@ devenv logs <config-id> --tail 80 --json
      ```bash
      devenv workspace create --name "<产品或项目名>" --json
      ```
-2. **添加并关联 Project Record**（便于复用项目需求检查与环境变量注入）：
+2. **添加并关联 Project Record**（便于 `--project` 路径匹配与复用项目级环境变量注入）：
    ```bash
    devenv project add --workspace <ws-id> --path "<项目根目录绝对路径>" --json
    ```

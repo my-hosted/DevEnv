@@ -6,6 +6,7 @@ extension Notification.Name {
     static let devEnvStatusBarAction = Notification.Name("DevEnv.statusBarAction")
     static let devEnvCheckForUpdates = Notification.Name("DevEnv.checkForUpdates")
     static let devEnvFocusSearch = Notification.Name("DevEnv.focusSearch")
+    static let devEnvRefresh = Notification.Name("DevEnv.refresh")
 }
 
 enum DevEnvStatusBarAction: String {
@@ -597,7 +598,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
             if showsStatus {
                 Circle().fill(Color(nsColor: statusColor(for: state))).frame(width: 8, height: 8)
             }
-            if let brand = devEnvRunConfigurationBrand(configuration, projectsModel: projectsModel) {
+            if let brand = devEnvRunConfigurationBrand(configuration) {
                 devEnvRuntimeLogo(brand, size: 26, padding: 26 * 7 / 40, cornerRadius: 26 * 9 / 40)
             } else {
                 Image(systemName: "terminal")
@@ -753,6 +754,10 @@ struct DevEnvApp: App {
                     NotificationCenter.default.post(name: .devEnvFocusSearch, object: nil)
                 }
                 .keyboardShortcut("f", modifiers: .command)
+                Button("刷新") {
+                    NotificationCenter.default.post(name: .devEnvRefresh, object: nil)
+                }
+                .keyboardShortcut("r", modifiers: .command)
             }
         }
     }

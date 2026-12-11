@@ -2,18 +2,15 @@
 
 > AI 协同开发时代的 macOS 本地服务统一托管台。
 
-本机所有**长期常驻的本地开发服务**（dev server、前端、后端 API、worker、watcher 等），都应由 **DevEnv** 统一托管。当你用 Claude Code、Codex、Antigravity、Cursor 等 AI 工具改完功能、准备做 E2E 测试或接口验证时，AI 不再盲目用 `nohup` 或散落的后台终端重新拉起一套服务，而是通过内置 **`devenv` SKILL** 与原生 **`devenv` CLI** 自动发现已在运行的对应服务并直接复用现成端口与地址；未运行或尚无配置时，再按需拉起、组织工作区、注入开发环境并分配无冲突端口。**DevEnv 不用于运行一次性配置**——一次性测试、探测、诊断、健康检查或 `docker run --rm` 短生命周期命令应直接在前台终端执行，不要创建 DevEnv 运行配置。
+本机所有**长期常驻的本地开发服务**（dev server、前端、后端 API、worker、watcher 等），都应由 **DevEnv** 统一托管。当你用 Claude Code、Codex、Antigravity、Cursor 等 AI 工具改完功能、准备做 E2E 测试或接口验证时，AI 不再盲目用 `nohup` 或散落的后台终端重新拉起一套服务，而是通过内置 **`devenv` SKILL** 与原生 **`devenv` CLI** 自动发现已在运行的对应服务并直接复用现成端口与地址；未运行或尚无配置时，再按需拉起、组织工作区、注入开发环境、查询工作区关联测试账号并分配无冲突端口。**DevEnv 不用于运行一次性配置**——一次性测试、探测、诊断、健康检查或 `docker run --rm` 短生命周期命令应直接在前台终端执行，不要创建 DevEnv 运行配置。
 
 | 常见场景 | 传统散落终端 / 临时后台启动 | DevEnv 统一托管 + AI 自发现 |
 | --- | --- | --- |
 | AI 改完代码做 E2E 验证 | 找不到已有服务，重复起一套或直接连错端口 | 先查项目运行状态，已在运行即直接复用现成监听端口与 URL |
 | 多项目并行开发端口冲突 | 直接撞端口报错，甚至误杀正在运行的外部进程 | 双源查重（实时 TCP 监听 + DevEnv 已保存配置），自动避让且绝不强杀外部进程 |
 | 开发环境配置与 `.env` | 漏掉前置环境变量，或误用生产配置启动服务 | 关联项目级环境变量注入，SKILL 强约束默认以开发环境启动 |
+| 页面未登录与多角色测试账号 | 前后端分仓账号分散，AI 每次中断向人索要密码 | 工作区统一维护多角色关联账号，AI 按需显式定位只读查询登录 |
 | 排错与人机协同接管 | 后台进程黑盒难看日志，关窗就丢上下文 | 所有服务实时同步到 GUI 工作台与菜单栏，AI 读日志、人可随时接管交互终端 |
-
-![DevEnv 运行工作台：运行配置列表、启动与停止操作、内置终端及端口信息](docs/images/readme/run-workspace.png)
-
-*AI 启动或创建的运行配置会实时出现在工作台与菜单栏中；底部展示运行时长、内存占用与可归属的监听端口，开发者可随时接管终端。*
 
 ## AI 改完代码做 E2E 验证时发生了什么
 
@@ -61,13 +58,18 @@ devenv config create \
   --web-url "http://localhost:<PORT>" \
   --json
 devenv start <config-id> --wait 3 --json
+
+# 4. 页面未登录时：显式定位工作区按需查询关联账号完成登录
+devenv accounts --project "/Users/you/Projects/web-app" --json
+devenv accounts --workspace <ws-id> --account "管理员" --reveal --json
 ```
 
 ### 关键保障机制
 
 - **严格区分 `running` 与 `ready`**：`sessionState == "ready"` 仅表示交互 Shell 空闲等待输入，不代表服务在运行；只有 `running` 且确认 `listeners` / 日志正常时才直接复用，避免 E2E 请求打空。
 - **默认运行开发环境**：`devenv` SKILL 强制约束 AI 在用户未明确指定其他环境时，一律选用开发启动入口（如 `npm/pnpm/yarn/bun run dev`、`uvicorn --reload`、`go run`、`cargo run`）与开发环境配置（如 `.env.development` / `.env.local`），严禁擅自修改生产配置。
-- **双源端口查重，绝不强杀外部进程**：`devenv ports` 与 `devenv port find` 同时检查本机实时 TCP 监听（含 IPv4/IPv6 loopback bind 探测，自动避开 `3306 / 5000 / 5432 / 6379 / 7000 / 11211 / 27017` 等常见保留端口）和 DevEnv 全部已保存配置中声明的端口；当首选端口被非 DevEnv 外部进程占用（`preferredPortConflict.hasExternalProcess == true`）时，自动改用 `recommendedPort` 并告知用户，**绝不强杀外部进程**。
+- **双源端口查重，绝不强杀外部进程**：`devenv ports` 与 `devenv port find` 同时检查本机实时 TCP 监听（通过固定 `/usr/sbin/lsof` 轻量采集，并含 IPv4/IPv6 loopback bind 探测，自动避开 `3306 / 5000 / 5432 / 6379 / 7000 / 11211 / 27017` 等常见保留端口）和 DevEnv 全部已保存配置中声明的端口；当首选端口被非 DevEnv 外部进程占用（`preferredPortConflict.hasExternalProcess == true`）时，自动改用 `recommendedPort` 并告知用户，**绝不强杀外部进程**。
+- **最小暴露的工作区账号查询**：`status` / `list` 仅返回工作区账号脱敏摘要（不含明文密码）；`devenv accounts` 强制要求显式指定 `--workspace` / `--project` / `--config` 定位目标工作区（fail-closed，绝不隐式依赖当前界面选中的工作区），仅显式传入 `--reveal` 且设置页开启允许开关时才返回明文密码。
 - **后台静默拉起，不打断开发**：若调用 CLI 时 `DevEnv.app` 尚未运行，CLI 会通过 `open -g -j -a DevEnv --args --background` 后台静默拉起宿主 App（不弹窗、不抢焦点、抑制启动自动更新弹窗），待只读 `ping` 确认控制服务就绪后再单次发送真实业务请求。
 
 ## 开箱即用：零配置接入 AI Agent 与 `devenv` CLI
@@ -104,38 +106,38 @@ devenv start <config-id> --wait 3 --json
 | 查看工作区关联账号（需显式定位，默认脱敏） | `devenv accounts (<workspace-id\|name> \| --workspace <id\|name> \| --project <path> \| --config <config-id>) [--account <id\|label>] [--reveal] [--json]` |
 | 检查、同步或卸载 `devenv` SKILL | `devenv skill <status\|install\|uninstall> [--force] --json` |
 
+## 图形工作台与运行监控
+
+除了面向 AI Agent 的本地控制面，DevEnv 同样是一个即开即用、零冷启动扫描阻塞的原生 macOS 图形工作台，侧边栏精简为**工作区**（默认首页）、**运行监控**（「全部运行中」「端口占用」）与**设置**：
+
+- **工作区与持续交互终端**：按工作区统一组织「运行配置」「项目」「关联账号」三大同级 Tab，支持跨工作区移动；运行配置支持列表与平铺终端视图、7 字段多词搜索筛选、一键批量启停（超过 5 个时二次确认并分批拉起）及多选批量清理与启禁用，按启动命令关键词自动识别 Node.js、Python、Go、Java、Rust、Ruby、Lua 品牌图标。每条配置在内置交互终端中运行（支持默认登录 Shell 为 `zsh`、`bash`、`fish` 或 `sh`），命令结束后仍可继续手动输入命令，且不会改写已保存配置。
+- **项目目录锚点与环境变量注入**：项目页聚焦轻量目录路径锚点（供 AI `--project` 精确匹配）、实时 `.git/HEAD` 分支展示、项目级前置环境注入命令（如 `source .env.development`，在关联配置每次启动前于解析出的工作目录内自动执行）与关联运行配置管理，单页直出详情；运行配置可保存关联网页地址并支持启动后延时自动打开浏览器。
+- **工作区关联账号**：在工作区统一维护多角色登录账号（角色标签、用户名、可选密码、专属登录页、备注与唯一默认项），界面默认掩码并支持单条显隐与一键复制，供同工作区多个前后端服务共用。
+- **运行监控（「全部运行中」与「端口占用」）**：
+  - **全部运行中**：跨工作区聚合全部活动会话与运行失败记录；出现失败时顶部按需展示紧凑红色提示条并支持一键跳转定位，行内同步展示错误摘要。
+  - **端口占用**：通过轻量 `PortScanner` 实时展示本机 TCP 监听进程，基于进程树归属区分「DevEnv 托管」与「外部进程」，支持筛选与多词搜索，按托管优先 + 最低端口升序排列；外部进程严格只读，绝不提供强杀入口。
+- **状态栏常驻保活**：切换工作区或关闭主窗口都不会结束运行中的服务，菜单栏提供跨工作区会话状态汇总与快捷操作；仅在完全退出 App 时结束 DevEnv 持有的全部会话。
+- **精简设置页**：集中管理外观（浅色 / 深色 / 跟随系统）、AI 技能与本地控制（含「允许 AI 读取工作区账号凭证」独立开关）、端口刷新设置（仅在存在活动会话或查看端口占用页时轮询，空闲零 `lsof`）与检查更新。
+
 ## 下载与安装
 
-可下载的预览版本为 [`v0.4.1` Private Preview（Build 19）](https://github.com/my-hosted/DevEnv/releases/tag/v0.4.1)，面向受邀测试者，尚不属于稳定正式版。
+当前可下载的预览版本为 [`v0.5.0` Private Preview（Build 20）](https://github.com/my-hosted/DevEnv/releases/tag/v0.5.0)，面向受邀测试者，尚不属于稳定正式版。
 
 发布版要求 **macOS 15.0 及以上、Apple Silicon（arm64）**，不包含 Intel 构建。
 
-1. 从 [v0.4.1 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.4.1) 下载 `DevEnv-0.4.1-arm64.dmg` 和 `DevEnv-0.4.1-arm64.dmg.sha256`。
+1. 从 [v0.5.0 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.5.0) 下载 `DevEnv-0.5.0-arm64.dmg` 和 `DevEnv-0.5.0-arm64.dmg.sha256`。
 2. 将两个文件放在同一目录，在该目录打开终端并执行：
 
    ```bash
-   shasum -a 256 -c DevEnv-0.4.1-arm64.dmg.sha256
+   shasum -a 256 -c DevEnv-0.5.0-arm64.dmg.sha256
    ```
 
-   确认输出 `DevEnv-0.4.1-arm64.dmg: OK` 后再安装。
+   确认输出 `DevEnv-0.5.0-arm64.dmg: OK` 后再安装。
 3. 完全退出旧版 DevEnv，打开 DMG，将 `DevEnv.app` 拖入 `Applications`，然后启动。
 
 发布版使用 ad-hoc 签名，未使用 Developer ID 签名，也未经 Apple 公证。首次打开若被 Gatekeeper 阻止，请先尝试打开，再到“系统设置 → 隐私与安全性”确认打开；不要全局关闭 Gatekeeper 或递归移除隔离属性。
 
-DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可在菜单栏或应用菜单中点击「检查更新…」。发现新的预览版后，可在应用内直接下载 DMG 并校验 SHA-256，再打开安装包手动完成更新；DevEnv 不会自动替换已安装的 App。升级前建议备份 App 数据，并结束需要保留的工作后完全退出旧版；运行会话和终端输出不会跨 App 进程恢复。版本变更与已知限制见 [v0.4.1 Release Notes](docs/releases/v0.4.1.md)。
-
-## 图形工作台与本机环境检查
-
-除了面向 AI Agent 的本地控制面，DevEnv 同样是一个原生 macOS 图形工作台，让开发者随时直观查看和接管所有托管服务：
-
-- **人机协同与持续交互终端**：按工作区组织项目与运行配置，支持筛选、搜索及按当前筛选结果批量启停/重启；每条配置在内置交互终端中运行（支持默认登录 Shell 为 zsh、bash、fish 或 sh），命令结束后仍可继续手动输入命令，且不会改写已保存配置。
-- **项目级环境变量与关联网页**：可为项目统一配置前置环境注入命令（如 `source .env.development`），在关联配置每次启动前于解析出的工作目录内自动执行；运行配置也可保存关联网页地址，支持启动后延时自动打开浏览器。
-- **状态栏常驻保活**：切换工作区或关闭主窗口都不会结束运行中的服务，菜单栏提供跨工作区会话状态汇总与快捷操作；仅在完全退出 App 时结束 DevEnv 持有的全部会话。
-- **项目要求与本机环境对照**：添加项目或批量扫描目录后，DevEnv 静态读取项目清单与版本文件，对照当前 Mac 上的 Node.js、Python、Go、Java、Rust、Ruby、Lua 及 uv、Bun、npm、pnpm、Yarn、数据库与 Compose 服务声明，标注“已满足 / 未满足 / 无法判断 / 声明冲突”和声明来源，并提供可采纳的运行建议（不自动安装依赖或自动执行）。左侧“系统信息”和“本地服务”同时展示本机工具、Git、Shell、数据库监听与 TCP 监听，并支持在确认具体命令后启停/重启当前用户可管理的 Homebrew 服务。
-
-![项目要求与本机环境对照：项目整体未满足，展开的 Node.js 要求已满足，并展示声明来源](docs/images/readme/project-requirements.png)
-
-*每项要求分别匹配：某项运行时已满足，并不表示整个项目的所有条件都已满足。*
+DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可在菜单栏、应用菜单或设置页中点击「检查更新…」。发现新的预览版后，可在应用内直接下载 DMG 并校验 SHA-256，再打开安装包手动完成更新；DevEnv 不会自动替换已安装的 App。升级前建议备份 App 数据，并结束需要保留的工作后完全退出旧版；运行会话和终端输出不会跨 App 进程恢复。版本变更与已知限制见 [v0.5.0 Release Notes](docs/releases/v0.5.0.md)。
 
 ## 安全与使用边界
 
@@ -143,16 +145,16 @@ DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可
 
 - **仅限本机同用户访问**：本地控制服务通过当前用户私有 Unix Domain Socket 提供访问（默认路径 `~/Library/Application Support/DevEnv/run/control.sock`），目录权限严格校验为 `0700`、Socket 文件权限为 `0600`，每次连接通过 `getpeereid` 校验对端有效用户 ID。
 - **仅托管长期常驻服务与防滥建护栏**：DevEnv 定位为长期常驻本地开发服务工作台，不用于运行一次性测试/探测/诊断命令；本地控制面对 CLI 新建配置实施防滥建保护，硬拒绝明显带随机哈希/UUID/时间戳后缀的名称，单工作区通过 CLI 最多保存 30 个配置（命中已有配置复用不受影响），并对疑似一次性命令附带提醒。
-- **非破坏性接口约束**：仅开放查询、幂等创建/更新及启停/重启/读日志，**明确不开放删除工作区、删除项目记录或删除运行配置等破坏性操作**，且**绝不强杀非 DevEnv 托管的外部进程**；需要批量清理配置时请在 DevEnv 运行页使用「多选」操作。
+- **非破坏性接口约束**：仅开放查询、幂等创建/更新及启停/重启/读日志，**明确不开放删除工作区、删除项目记录或删除运行配置等破坏性操作**，不开放通过控制接口增删改关联账号，且**绝不强杀非 DevEnv 托管的外部进程**；需要批量清理配置时请在 DevEnv 运行页使用「多选」操作。
 - **随时一键停用**：本地控制服务默认开启，可在「设置 → AI 技能与本地控制」中随时关闭并立即移除 Socket 文件。设计决策见 [ADR-0018](docs/adr/0018-expose-local-control-api-and-sync-agent-skill.md)。
 
-### 应用运行与扫描边界
+### 应用运行与监听边界
 
-- DevEnv 当前不启用 App Sandbox；通过图形界面或本地控制面启动的命令均以当前用户权限运行。
-- 项目分析静态读取声明，不执行项目代码；环境扫描为获取工具搜索路径会加载用户登录 Shell 初始化文件，这些文件可能产生自身副作用，详见 [PATH 初始化说明](docs/adr/0013-initialize-machine-tool-search-path-from-login-shell.md)。
-- 停止操作相当于发送 Ctrl+C，不强制杀死无响应的命令；必要时可显式关闭终端。进程操作受归属核验与系统权限约束。
-- 端口只在能够可靠归属于会话时显示；没有端口信息不代表没有服务，数据库安装或 TCP 监听也不等于连接、鉴权和服务健康检查。
-- 工作区、项目记录、运行配置和最近一次成功的环境扫描结果保存在本机；会话状态、终端输出和退出码只存在于当前 App 进程，重新打开 App 后不会自动恢复执行。
+- DevEnv 当前不启用 App Sandbox；通过图形界面或本地控制面启动的命令均以当前用户权限在 PTY 中通过默认登录 Shell 执行。
+- DevEnv 不执行全机环境扫描或项目清单静态分析；端口监听仅在需要时调用固定 `/usr/sbin/lsof` 读取本机 TCP 监听进程与端口（不加载登录 Shell 初始化文件、不读取进程参数或做项目归属推断），空闲时零轮询。
+- 停止操作相当于发送 Ctrl+C，不强制杀死无响应的命令；必要时可显式关闭终端。进程清理受进程树归属核验与系统权限约束。
+- 运行配置卡片仅展示能够通过进程树确证归属于该活动会话的监听端口；「端口占用」页的外部进程严格只读。没有端口信息不代表没有服务，TCP 监听也不等于连接、鉴权和服务健康检查。
+- 工作区、项目记录、运行配置与工作区关联账号保存在本机私有文件 `~/Library/Application Support/DevEnv/project-records.json`（目录 `0700`、文件 `0600`，当前 `schemaVersion = 11`，自动无损迁移 `v1`–`v10` 并拒绝更高未知版本）；会话状态、终端输出和退出码只存在于当前 App 进程，重新打开 App 后不会自动恢复执行。
 
 ## 从源码运行与架构文档
 
@@ -165,12 +167,18 @@ git switch develop
 open DevEnv.xcodeproj
 ```
 
-在 Xcode 中等待 Swift Package Manager 解析依赖，选择 `DevEnv` scheme 和 `My Mac`，然后运行。源码构建使用本地开发签名，并同步构建内置原生 `arm64` `devenv` CLI。
+在 Xcode 中等待 Swift Package Manager 解析依赖，选择 `DevEnv` scheme 和 `My Mac`，然后运行。源码构建使用本地开发签名，并同步构建内置原生 `arm64` `devenv` CLI。运行完整 XCTest 测试套件可使用 `xcodebuild`：
 
-项目使用 Swift 6、SwiftUI、AppKit、Swift Concurrency、Combine 和 SwiftTerm 1.11.2，通过 macOS Process、PTY 与 Darwin process API 管理会话，使用本机 Application Support 保存数据。
+```bash
+xcodebuild test -project DevEnv.xcodeproj -scheme DevEnv -destination 'platform=macOS'
+```
+
+项目使用 Swift 6、SwiftUI、AppKit、Swift Concurrency、Combine 和 SwiftTerm 1.11.2，通过 macOS Process、PTY、Darwin process API 与轻量 `/usr/sbin/lsof` 端口采集管理本地服务，使用本机 Application Support 保存数据。
 
 领域术语与核心设计决策见 [CONTEXT.md](CONTEXT.md) 和 [ADR 目录](docs/adr/)，重点包括：
 
+- [ADR-0020：聚焦本地常驻开发服务托管核心定位](docs/adr/0020-focus-on-local-service-hosting.md)
+- [ADR-0019：工作区多关联账号与最小暴露查询](docs/adr/0019-associate-accounts-with-workspaces.md)
 - [ADR-0018：暴露受限本地控制服务并同步安装 AI Agent SKILL](docs/adr/0018-expose-local-control-api-and-sync-agent-skill.md)
 - [ADR-0016：运行命令前的项目级环境变量注入](docs/adr/0016-inject-project-environment-before-run-commands.md)
 - [ADR-0015：持续交互终端](docs/adr/0015-support-persistent-interactive-run-terminals.md)
@@ -181,6 +189,6 @@ open DevEnv.xcodeproj
 
 Bug、功能需求和设计讨论请提交到 [GitHub Issues](https://github.com/my-hosted/DevEnv/issues)，代码变更可通过 [Pull Requests](https://github.com/my-hosted/DevEnv/pulls) 提交。版本历史和后续计划以 Git 提交与 GitHub Issues 为准，构建与发布流程见 [发版流程](docs/releasing.md)。
 
-README 截图统一保存在 `docs/images/readme/`（当前引用 `run-workspace.png` 和 `project-requirements.png`），更新截图时沿用原文件名即可保持引用有效；截图中请隐去私人路径和敏感信息。
+README 截图统一保存在 `docs/images/readme/`；新增或更新界面截图时请确保与现行侧边栏及工作区界面一致，并隐去私人路径与敏感信息。
 
 本项目采用 [MIT License](LICENSE)，Copyright (c) 2026 西瓜树。第三方依赖和 Logo 仍遵循各自的许可证及品牌使用条款。

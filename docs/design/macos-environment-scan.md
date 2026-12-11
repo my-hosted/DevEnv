@@ -1,5 +1,7 @@
 # macOS 系统环境扫描
 
+> **已归档（Superseded by [ADR-0020](../adr/0020-focus-on-local-service-hosting.md)）**：全机环境扫描、`machine-snapshot.json` 持久化、数据库/包管理器/Homebrew 发现与项目要求比对模块已随 #134 产品聚焦重构整体移除。本文仅作历史设计记录保留，不再代表当前代码行为。
+
 状态：v0.1 范围已冻结；Runtime 多版本发现、Package Manager Tool、TCP 监听服务、Git Tooling State、Terminal Application、Shell Installation 与总览界面已实现。
 
 ## 目标

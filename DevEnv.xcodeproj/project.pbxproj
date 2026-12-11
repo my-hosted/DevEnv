@@ -10,18 +10,11 @@
 		100000000000000000000001 /* DevEnvApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000011 /* DevEnvApp.swift */; };
 		100000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000012 /* ContentView.swift */; };
 		100000000000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000013 /* Assets.xcassets */; };
-		100000000000000000000004 /* EnvironmentScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000014 /* EnvironmentScanner.swift */; };
-		100000000000000000000005 /* EnvironmentScannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000015 /* EnvironmentScannerTests.swift */; };
-		100000000000000000000006 /* HomebrewServiceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000017 /* HomebrewServiceManager.swift */; };
 		100000000000000000000007 /* ProjectRecordsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000018 /* ProjectRecordsTests.swift */; };
 		100000000000000000000008 /* ProjectRecords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000019 /* ProjectRecords.swift */; };
-		100000000000000000000009 /* ProjectRequirements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000001A /* ProjectRequirements.swift */; };
-		10000000000000000000000A /* ProjectRequirementsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000001B /* ProjectRequirementsTests.swift */; };
 		10000000000000000000000B /* ProjectRunSessionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000001C /* ProjectRunSessionsTests.swift */; };
 		10000000000000000000000C /* ProjectRunSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000001D /* ProjectRunSessions.swift */; };
 		10000000000000000000000D /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 100000000000000000000095 /* SwiftTerm */; };
-		10000000000000000000000E /* OverviewAttention.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000001E /* OverviewAttention.swift */; };
-		10000000000000000000000F /* OverviewAttentionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000001F /* OverviewAttentionTests.swift */; };
 		1000000000000000000000A1 /* ProjectRunShellIntegration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000A2 /* ProjectRunShellIntegration.swift */; };
 		1000000000000000000000B1 /* UpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000B2 /* UpdateChecker.swift */; };
 		1000000000000000000000B3 /* UpdateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000B4 /* UpdateView.swift */; };
@@ -36,6 +29,8 @@
 		1000000000000000000000D8 /* SkillInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C2 /* SkillInstaller.swift */; };
 		1000000000000000000000D9 /* SkillInstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C7 /* SkillInstallerTests.swift */; };
 		1000000000000000000000DA /* LocalControlServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C8 /* LocalControlServerTests.swift */; };
+		1000000000000000000000F3 /* PortScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000F1 /* PortScanner.swift */; };
+		1000000000000000000000F4 /* PortScannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000F2 /* PortScannerTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -68,18 +63,11 @@
 		100000000000000000000011 /* DevEnvApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevEnvApp.swift; sourceTree = "<group>"; };
 		100000000000000000000012 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		100000000000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		100000000000000000000014 /* EnvironmentScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvironmentScanner.swift; sourceTree = "<group>"; };
-		100000000000000000000015 /* EnvironmentScannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvironmentScannerTests.swift; sourceTree = "<group>"; };
 		100000000000000000000016 /* DevEnvTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DevEnvTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		100000000000000000000017 /* HomebrewServiceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomebrewServiceManager.swift; sourceTree = "<group>"; };
 		100000000000000000000018 /* ProjectRecordsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectRecordsTests.swift; sourceTree = "<group>"; };
 		100000000000000000000019 /* ProjectRecords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectRecords.swift; sourceTree = "<group>"; };
-		10000000000000000000001A /* ProjectRequirements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectRequirements.swift; sourceTree = "<group>"; };
-		10000000000000000000001B /* ProjectRequirementsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectRequirementsTests.swift; sourceTree = "<group>"; };
 		10000000000000000000001C /* ProjectRunSessionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectRunSessionsTests.swift; sourceTree = "<group>"; };
 		10000000000000000000001D /* ProjectRunSessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectRunSessions.swift; sourceTree = "<group>"; };
-		10000000000000000000001E /* OverviewAttention.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewAttention.swift; sourceTree = "<group>"; };
-		10000000000000000000001F /* OverviewAttentionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewAttentionTests.swift; sourceTree = "<group>"; };
 		1000000000000000000000A2 /* ProjectRunShellIntegration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectRunShellIntegration.swift; sourceTree = "<group>"; };
 		1000000000000000000000B2 /* UpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChecker.swift; sourceTree = "<group>"; };
 		1000000000000000000000B4 /* UpdateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateView.swift; sourceTree = "<group>"; };
@@ -92,6 +80,8 @@
 		1000000000000000000000C6 /* devenv */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = devenv; sourceTree = BUILT_PRODUCTS_DIR; };
 		1000000000000000000000C7 /* SkillInstallerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillInstallerTests.swift; sourceTree = "<group>"; };
 		1000000000000000000000C8 /* LocalControlServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalControlServerTests.swift; sourceTree = "<group>"; };
+		1000000000000000000000F1 /* PortScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortScanner.swift; sourceTree = "<group>"; };
+		1000000000000000000000F2 /* PortScannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortScannerTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -135,15 +125,12 @@
 			children = (
 				100000000000000000000011 /* DevEnvApp.swift */,
 				100000000000000000000012 /* ContentView.swift */,
-				100000000000000000000014 /* EnvironmentScanner.swift */,
-				100000000000000000000017 /* HomebrewServiceManager.swift */,
+				1000000000000000000000F1 /* PortScanner.swift */,
 				100000000000000000000019 /* ProjectRecords.swift */,
-				10000000000000000000001A /* ProjectRequirements.swift */,
 				10000000000000000000001D /* ProjectRunSessions.swift */,
 				1000000000000000000000A2 /* ProjectRunShellIntegration.swift */,
 				1000000000000000000000B2 /* UpdateChecker.swift */,
 				1000000000000000000000B4 /* UpdateView.swift */,
-				10000000000000000000001E /* OverviewAttention.swift */,
 				1000000000000000000000C1 /* LocalControlProtocol.swift */,
 				1000000000000000000000C2 /* SkillInstaller.swift */,
 				1000000000000000000000C3 /* LocalControlServer.swift */,
@@ -174,14 +161,12 @@
 		100000000000000000000033 /* DevEnvTests */ = {
 			isa = PBXGroup;
 			children = (
-				100000000000000000000015 /* EnvironmentScannerTests.swift */,
 				100000000000000000000018 /* ProjectRecordsTests.swift */,
-				10000000000000000000001B /* ProjectRequirementsTests.swift */,
 				10000000000000000000001C /* ProjectRunSessionsTests.swift */,
-				10000000000000000000001F /* OverviewAttentionTests.swift */,
 				1000000000000000000000B6 /* UpdateCheckerTests.swift */,
 				1000000000000000000000C7 /* SkillInstallerTests.swift */,
 				1000000000000000000000C8 /* LocalControlServerTests.swift */,
+				1000000000000000000000F2 /* PortScannerTests.swift */,
 			);
 			path = DevEnvTests;
 			sourceTree = "<group>";
@@ -308,13 +293,10 @@
 			files = (
 				100000000000000000000001 /* DevEnvApp.swift in Sources */,
 				100000000000000000000002 /* ContentView.swift in Sources */,
-				100000000000000000000004 /* EnvironmentScanner.swift in Sources */,
-				100000000000000000000006 /* HomebrewServiceManager.swift in Sources */,
+				1000000000000000000000F3 /* PortScanner.swift in Sources */,
 				100000000000000000000008 /* ProjectRecords.swift in Sources */,
-				100000000000000000000009 /* ProjectRequirements.swift in Sources */,
 				10000000000000000000000C /* ProjectRunSessions.swift in Sources */,
 				1000000000000000000000A1 /* ProjectRunShellIntegration.swift in Sources */,
-				10000000000000000000000E /* OverviewAttention.swift in Sources */,
 				1000000000000000000000B1 /* UpdateChecker.swift in Sources */,
 				1000000000000000000000B3 /* UpdateView.swift in Sources */,
 				1000000000000000000000D1 /* LocalControlProtocol.swift in Sources */,
@@ -337,14 +319,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				100000000000000000000005 /* EnvironmentScannerTests.swift in Sources */,
 				100000000000000000000007 /* ProjectRecordsTests.swift in Sources */,
-				10000000000000000000000A /* ProjectRequirementsTests.swift in Sources */,
 				10000000000000000000000B /* ProjectRunSessionsTests.swift in Sources */,
-				10000000000000000000000F /* OverviewAttentionTests.swift in Sources */,
 				1000000000000000000000B5 /* UpdateCheckerTests.swift in Sources */,
 				1000000000000000000000D9 /* SkillInstallerTests.swift in Sources */,
 				1000000000000000000000DA /* LocalControlServerTests.swift in Sources */,
+				1000000000000000000000F4 /* PortScannerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -422,14 +402,14 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.4.1;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.zh826256645.DevEnv;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = macosx;
@@ -445,14 +425,14 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.4.1;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.zh826256645.DevEnv;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = macosx;

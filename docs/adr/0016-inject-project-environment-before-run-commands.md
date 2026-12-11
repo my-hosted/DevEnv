@@ -4,6 +4,8 @@ status: accepted
 
 # 在运行配置命令前注入项目级环境变量
 
+> **演进注记**：项目要求扫描、运行建议与 Machine Environment 相关表述已由 [ADR-0020](0020-focus-on-local-service-hosting.md) 移除，持久化 schema 已演进至 `schemaVersion = 11`；项目级前置环境变量注入模型与执行语义继续有效。
+
 同一 Project Record 下的多个 Run Configuration 常需要相同的前置环境初始化（例如 `source .env`、`direnv allow`、`nvm use` 或若干 `export`）。逐条配置重复书写既易漏也难维护，因此 DevEnv 允许项目保存一段可选的环境变量注入命令（Project Environment Injection），并在该项目关联的每次 Run Execution 中于配置命令前运行。
 
 ## 已确认的决定

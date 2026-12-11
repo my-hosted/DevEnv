@@ -1,5 +1,7 @@
 # 将可信 Project Run 与只读 Environment Scan 分离
 
+> **演进注记**：文中涉及的 `Environment Scan`、`Project Run Suggestion` 与 `Project Requirements` 已由 [ADR-0020](0020-focus-on-local-service-hosting.md) 移除，Project Trust 已由 [ADR-0014](0014-organize-independent-runs-in-workspaces.md) 移除；本决定关于 PTY 默认登录 Shell 执行、进程组归属核验清理及内存级会话生命周期的边界继续有效。
+
 > 终端生命周期及停止、重启语义已由 [ADR-0015](0015-support-persistent-interactive-run-terminals.md) 取代：配置命令结束后保留交互 Shell，停止仅发送 Ctrl+C，关闭终端才清理整个会话。
 
 > “Environment Scan 不加载 Shell 配置”的限制已由 [ADR-0013](0013-initialize-machine-tool-search-path-from-login-shell.md) 在取得 Machine Tool Search PATH 的固定、限时调用范围内取代；Project Run 的信任边界不变。

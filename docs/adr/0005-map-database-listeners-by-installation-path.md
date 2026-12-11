@@ -1,4 +1,11 @@
+---
+status: superseded
+superseded-by: 0020-focus-on-local-service-hosting.md
+---
+
 # 按安装路径映射数据库 TCP 监听状态
+
+> **已取代（Superseded）**：本决策已由 [ADR-0020：聚焦本地常驻开发服务托管核心定位](0020-focus-on-local-service-hosting.md) 取代。本机数据库安装发现与监听路径映射已整体移除，端口观察收敛为轻量 `PortScanner` 纯 TCP 监听与进程归属展示。
 
 Environment Scan 从 `PATH`、Homebrew 和已识别 Local Service 的真实可执行文件路径发现 Database Installation，按软链接实际目标去重；只有 Local Service 的真实可执行文件路径精确匹配时，才标记为 Listening Database Installation。不按进程名或端口推断，也不连接或查询数据库，以避免多版本安装误匹配并保持只读的本地观察边界。
 

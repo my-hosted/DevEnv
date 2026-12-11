@@ -115,12 +115,9 @@ if [[ -n "${DYLD_FRAMEWORK_PATH:-}" ]]; then
 fi
 
 TEST_CLASSES=(
-    EnvironmentScannerTests
-    HomebrewServiceManagerTests
     LocalControlServerTests
-    OverviewAttentionTests
+    PortScannerTests
     ProjectRecordsTests
-    ProjectRequirementsTests
     ProjectRunSessionsTests
     SkillInstallerTests
     UpdateCheckerTests
