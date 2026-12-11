@@ -6,6 +6,7 @@ extension Notification.Name {
     static let devEnvStatusBarAction = Notification.Name("DevEnv.statusBarAction")
     static let devEnvCheckForUpdates = Notification.Name("DevEnv.checkForUpdates")
     static let devEnvFocusSearch = Notification.Name("DevEnv.focusSearch")
+    static let devEnvRefresh = Notification.Name("DevEnv.refresh")
 }
 
 enum DevEnvStatusBarAction: String {
@@ -753,6 +754,10 @@ struct DevEnvApp: App {
                     NotificationCenter.default.post(name: .devEnvFocusSearch, object: nil)
                 }
                 .keyboardShortcut("f", modifiers: .command)
+                Button("刷新") {
+                    NotificationCenter.default.post(name: .devEnvRefresh, object: nil)
+                }
+                .keyboardShortcut("r", modifiers: .command)
             }
         }
     }

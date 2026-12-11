@@ -515,11 +515,73 @@ final class PortScannerTests: XCTestCase {
         XCTAssertEqual(coordinator.listeningPorts(for: config.id), [])
     }
 
+    func testAppAppearanceMapsAndDefaultsToSystem() throws {
+        XCTAssertEqual(AppAppearance.light.nsAppearance?.name, .aqua)
+        XCTAssertEqual(AppAppearance.dark.nsAppearance?.name, .darkAqua)
+        XCTAssertNil(AppAppearance.system.nsAppearance)
+
+        let suiteName = "AppAppearanceTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(AppAppearance.load(from: defaults), .system)
+        defaults.set("invalid", forKey: AppAppearance.storageKey)
+        XCTAssertEqual(AppAppearance.load(from: defaults), .system)
+        defaults.set(AppAppearance.dark.rawValue, forKey: AppAppearance.storageKey)
+        XCTAssertEqual(AppAppearance.load(from: defaults), .dark)
+    }
+
     @MainActor
-    func testEnvironmentViewModelDoesNotTriggerScanOnInit() {
-        let model = EnvironmentViewModel()
-        XCTAssertFalse(model.isScanning)
-        XCTAssertFalse(model.isBusy)
+    func testAppAppearanceAppliesToNativeAppearanceTarget() {
+        let window = NSWindow()
+
+        AppAppearance.dark.apply(to: window)
+        XCTAssertEqual(window.appearance?.name, .darkAqua)
+
+        AppAppearance.light.apply(to: window)
+        XCTAssertEqual(window.appearance?.name, .aqua)
+
+        AppAppearance.system.apply(to: window)
+        XCTAssertNil(window.appearance)
+    }
+
+    func testAutoRefreshSettingsDefaultsAndNormalizesIntervals() {
+        let defaults = AutoRefreshSettings()
+        XCTAssertTrue(defaults.isEnabled)
+        XCTAssertEqual(defaults.foregroundSeconds, 10)
+        XCTAssertEqual(defaults.backgroundSeconds, 60)
+        XCTAssertEqual(defaults.interval(isActive: true), 10)
+        XCTAssertEqual(defaults.interval(isActive: false), 60)
+
+        let normalized = AutoRefreshSettings(
+            isEnabled: false,
+            foregroundSeconds: 900,
+            backgroundSeconds: 20
+        )
+        XCTAssertFalse(normalized.isEnabled)
+        XCTAssertEqual(normalized.foregroundSeconds, 300)
+        XCTAssertEqual(normalized.backgroundSeconds, 300)
+
+        let upperBackground = AutoRefreshSettings(foregroundSeconds: 5, backgroundSeconds: 5_000)
+        XCTAssertEqual(upperBackground.foregroundSeconds, 5)
+        XCTAssertEqual(upperBackground.backgroundSeconds, 3_600)
+    }
+
+    func testAutoRefreshSettingsPersistAcrossLoads() throws {
+        let suiteName = "AutoRefreshSettingsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        AutoRefreshSettings(
+            isEnabled: false,
+            foregroundSeconds: 25,
+            backgroundSeconds: 90
+        ).save(to: defaults)
+
+        XCTAssertEqual(
+            AutoRefreshSettings.load(from: defaults),
+            AutoRefreshSettings(isEnabled: false, foregroundSeconds: 25, backgroundSeconds: 90)
+        )
     }
 
     func testLiveCommandRunnerKillsProcessIgnoringSIGTERMAndHandlesMissingExecutable() {
@@ -641,31 +703,230 @@ final class PortScannerTests: XCTestCase {
         XCTAssertEqual(coordinator.liveListeners?.first?.bindings.map(\.port), [4321])
     }
 
-    func testPortAutoRefreshPolicySkipsPollingOnIdlePagesWithoutSnapshot() {
-        // Idle on legacy overview / localServices without snapshot -> zero lsof polling.
+    func testPortAutoRefreshPolicyPollsOnlyWithActiveSessionsOrPortOccupancyPage() {
+        // Idle on workspace / settings / activeRuns -> zero lsof polling.
         XCTAssertFalse(PortAutoRefreshPolicy.shouldPoll(
             hasActivePortTrackingSessions: false,
-            hasMachineSnapshot: false,
-            isLegacyPortOrOverviewPage: true
+            isPortOccupancyPageVisible: false
         ))
-        // Idle on runs / settings even with a cached snapshot -> zero lsof polling.
-        XCTAssertFalse(PortAutoRefreshPolicy.shouldPoll(
+        // Viewing port occupancy page while idle -> polls ports.
+        XCTAssertTrue(PortAutoRefreshPolicy.shouldPoll(
             hasActivePortTrackingSessions: false,
-            hasMachineSnapshot: true,
-            isLegacyPortOrOverviewPage: false
+            isPortOccupancyPageVisible: true
         ))
-        // Active run sessions -> poll regardless of page or snapshot.
+        // Active run sessions on any page -> polls ports.
         XCTAssertTrue(PortAutoRefreshPolicy.shouldPoll(
             hasActivePortTrackingSessions: true,
-            hasMachineSnapshot: false,
-            isLegacyPortOrOverviewPage: false
+            isPortOccupancyPageVisible: false
         ))
-        // Legacy overview / localServices with a cached snapshot -> allow legacy dynamic refresh.
         XCTAssertTrue(PortAutoRefreshPolicy.shouldPoll(
-            hasActivePortTrackingSessions: false,
-            hasMachineSnapshot: true,
-            isLegacyPortOrOverviewPage: true
+            hasActivePortTrackingSessions: true,
+            isPortOccupancyPageVisible: true
         ))
+    }
+
+    func testPortOccupancyProjectionSortsManagedBeforeExternalThenByLowestPortAndGroupsIdenticalBindings() {
+        let workspaceA = Workspace(id: "ws-a", name: "后端")
+        let workspaceB = Workspace(id: "ws-b", name: "前端")
+        let configAPI = ProjectRunConfiguration(
+            id: "cfg-api",
+            projectID: nil,
+            name: "API Server",
+            command: "go run .",
+            workingDirectory: "/tmp/api",
+            workspaceID: workspaceA.id
+        )
+        let configWeb = ProjectRunConfiguration(
+            id: "cfg-web",
+            projectID: nil,
+            name: "Web Vite",
+            command: "pnpm dev",
+            workingDirectory: "/tmp/web",
+            workspaceID: workspaceB.id
+        )
+
+        let listeners = [
+            PortListenerProcess(
+                processName: "postgres",
+                pid: 200,
+                bindings: [ListenerBinding(address: "127.0.0.1", port: 5432, family: .ipv4)]
+            ),
+            PortListenerProcess(
+                processName: "nginx",
+                pid: 102,
+                bindings: [ListenerBinding(address: "*", port: 80, family: .ipv4)]
+            ),
+            PortListenerProcess(
+                processName: "nginx",
+                pid: 101,
+                bindings: [ListenerBinding(address: "*", port: 80, family: .ipv4)]
+            ),
+            PortListenerProcess(
+                processName: "node",
+                pid: 300,
+                bindings: [ListenerBinding(address: "127.0.0.1", port: 5173, family: .ipv4)]
+            ),
+            PortListenerProcess(
+                processName: "api-bin",
+                pid: 400,
+                bindings: [ListenerBinding(address: "0.0.0.0", port: 8080, family: .ipv4)]
+            ),
+        ]
+
+        let rows = PortOccupancyProjection.rows(
+            from: listeners,
+            ownedByPID: [300: configWeb, 400: configAPI],
+            workspaces: [workspaceA, workspaceB]
+        )
+
+        // DevEnv-managed rows always come first (sorted by lowest port: 5173 before 8080),
+        // followed by external processes (sorted by lowest port: 80 before 5432).
+        XCTAssertEqual(rows.map(\.displayName), ["Web Vite", "API Server", "nginx", "postgres"])
+        XCTAssertEqual(rows.map(\.isManaged), [true, true, false, false])
+        XCTAssertEqual(rows[0].workspaceName, "前端")
+        XCTAssertEqual(rows[1].workspaceName, "后端")
+        XCTAssertEqual(rows[2].pids, [101, 102])
+        XCTAssertTrue(rows[2].hasExposedBinding)
+        XCTAssertFalse(rows[3].hasExposedBinding)
+    }
+
+    func testPortOccupancyProjectionFiltersByScopeAndMultiTermSearchQuery() {
+        let workspace = Workspace(id: "ws-1", name: "核心服务")
+        let config = ProjectRunConfiguration(
+            id: "cfg-1",
+            projectID: nil,
+            name: "Gateway",
+            command: "python3 -m uvicorn app:app",
+            workingDirectory: "/tmp/gw",
+            workspaceID: workspace.id
+        )
+        let listeners = [
+            PortListenerProcess(
+                processName: "python3",
+                pid: 501,
+                bindings: [ListenerBinding(address: "127.0.0.1", port: 8000, family: .ipv4)]
+            ),
+            PortListenerProcess(
+                processName: "redis-server",
+                pid: 601,
+                bindings: [ListenerBinding(address: "127.0.0.1", port: 6379, family: .ipv4)]
+            ),
+        ]
+
+        let managedOnly = PortOccupancyProjection.rows(
+            from: listeners,
+            ownedByPID: [501: config],
+            workspaces: [workspace],
+            filter: .managed
+        )
+        XCTAssertEqual(managedOnly.map(\.displayName), ["Gateway"])
+
+        let externalOnly = PortOccupancyProjection.rows(
+            from: listeners,
+            ownedByPID: [501: config],
+            workspaces: [workspace],
+            filter: .external
+        )
+        XCTAssertEqual(externalOnly.map(\.displayName), ["redis-server"])
+
+        let searchedByPortAndWorkspace = PortOccupancyProjection.rows(
+            from: listeners,
+            ownedByPID: [501: config],
+            workspaces: [workspace],
+            filter: .all,
+            query: "核心 :8000"
+        )
+        XCTAssertEqual(searchedByPortAndWorkspace.map(\.displayName), ["Gateway"])
+
+        let searchedByPID = PortOccupancyProjection.rows(
+            from: listeners,
+            ownedByPID: [501: config],
+            workspaces: [workspace],
+            filter: .all,
+            query: "601"
+        )
+        XCTAssertEqual(searchedByPID.map(\.displayName), ["redis-server"])
+    }
+
+    func testExternalProcessBrandReusesExistingRuntimeAssets() {
+        XCTAssertEqual(devEnvRuntimeBrandForProcessName("node")?.assetName, "RuntimeNodeLogo")
+        XCTAssertEqual(devEnvRuntimeBrandForProcessName("python3.12")?.assetName, "RuntimePythonLogo")
+        XCTAssertEqual(devEnvRuntimeBrandForProcessName("java")?.assetName, "RuntimeJavaLogo")
+        XCTAssertEqual(devEnvRuntimeBrandForProcessName("ruby")?.assetName, "RuntimeRubyLogo")
+        XCTAssertEqual(devEnvRuntimeBrandForProcessName("lua")?.assetName, "RuntimeLuaLogo")
+        XCTAssertEqual(devEnvRuntimeBrandForProcessName("go")?.assetName, "RuntimeGoLogo")
+        XCTAssertEqual(devEnvRuntimeBrandForProcessName("cargo")?.assetName, "RuntimeRustLogo")
+        XCTAssertNil(devEnvRuntimeBrandForProcessName("postgres"))
+        XCTAssertNil(devEnvRuntimeBrandForProcessName("redis-server"))
+    }
+
+    @MainActor
+    func testActiveRunMonitorProjectionIncludesLiveAndFailedSessionsAndSurfacesFailuresFirst() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("devenv-active-monitor-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectRecordStore(fileURL: tempDir.appendingPathComponent("project-records.json"))
+        let projectsModel = ProjectsViewModel(store: store)
+        let runningEngine = PortTestEngine()
+        runningEngine.ownedProcessIDs = [901]
+        let failingEngine = PortTestEngine()
+        var engineIndex = 0
+
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: projectsModel,
+            makeEngine: {
+                defer { engineIndex += 1 }
+                return engineIndex == 0 ? runningEngine : failingEngine
+            },
+            shellProvider: StaticShellProvider(),
+            scheduler: ImmediateScheduler(),
+            scanListeningPorts: {
+                .success([
+                    PortListenerProcess(
+                        processName: "node",
+                        pid: 901,
+                        bindings: [ListenerBinding(address: "127.0.0.1", port: 3000, family: .ipv4)]
+                    ),
+                ])
+            },
+            autoRefreshPortsOnLifecycleChanges: false
+        )
+
+        let runningConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Web",
+            command: "npm run dev",
+            workingDirectory: tempDir.path
+        ))
+        let failedConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Broken",
+            command: "exit 1",
+            workingDirectory: tempDir.path
+        ))
+        let idleConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Idle",
+            command: "echo idle",
+            workingDirectory: tempDir.path
+        ))
+
+        XCTAssertEqual(coordinator.run(runningConfig, projectRoot: nil), .started)
+        XCTAssertEqual(coordinator.run(failedConfig, projectRoot: nil), .started)
+        failingEngine.onExit?(1)
+
+        let items = ActiveRunMonitorProjection.items(
+            configurations: [idleConfig, runningConfig, failedConfig],
+            sessionForID: { coordinator.session(for: $0) },
+            projectForConfig: { _ in nil },
+            workspaceNameForID: { _ in "默认" },
+            bindingsForConfig: { coordinator.listenerBindings(for: $0) },
+            repositoryStateForProject: { _ in .nonGit }
+        )
+
+        // Idle config is excluded; failed session appears before live session and in failedItems.
+        XCTAssertEqual(items.map(\.configuration.name), ["Broken", "Web"])
+        let failedItems = ActiveRunMonitorProjection.failedItems(from: items)
+        XCTAssertEqual(failedItems.map(\.configuration.name), ["Broken"])
+        XCTAssertNotNil(failedItems.first?.session.failureMessage)
     }
 
     @MainActor
