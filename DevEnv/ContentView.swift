@@ -519,12 +519,16 @@ struct ContentView: View {
     private var navigation: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             workspaceTreeSidebar
+                .ignoresSafeArea(.container, edges: .top)
+                .toolbar(removing: .sidebarToggle)
+                .navigationSplitViewColumnWidth(min: 224, ideal: 244, max: 280)
         } detail: {
             populatedRoute(selectedRoute)
+                .ignoresSafeArea(.container, edges: .top)
         }
+        .toolbarVisibility(.hidden, for: .windowToolbar)
         .navigationTitle("")
         .background(AppTheme.canvas)
-        .ignoresSafeArea(.container, edges: .top)
     }
 
     @ViewBuilder
@@ -576,23 +580,7 @@ struct ContentView: View {
         case .portOccupancy:
             portOccupancyPage
         case .settings:
-            VStack(spacing: 0) {
-                if columnVisibility == .detailOnly {
-                    collapsedSidebarTopBar(title: route.title)
-                }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        Text(route.title)
-                            .font(.largeTitle.bold())
-                        settingsPage
-                    }
-                    .frame(maxWidth: 900)
-                    .frame(maxWidth: .infinity)
-                    .padding(28)
-                }
-                .id(route)
-                .background(AppTheme.canvas)
-            }
+            settingsPageView
         }
     }
 
@@ -612,36 +600,59 @@ struct ContentView: View {
         }
     }
 
-    func collapsedSidebarTopBar(title: String) -> some View {
+    var sidebarExpandTopBarButton: some View {
+        Button {
+            toggleSidebar()
+        } label: {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .blocksWindowFillDoubleClick()
+        .help("展开侧边栏 (⌘\\)")
+        .accessibilityLabel("展开侧边栏")
+    }
+
+    var returnToTerminalTopBarButton: some View {
+        Button {
+            requestRoute(.terminalStage)
+        } label: {
+            Label("返回终端", systemImage: "terminal")
+                .font(.system(size: 11.5, weight: .semibold))
+                .padding(.horizontal, 9)
+                .frame(height: 27)
+                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
+        }
+        .buttonStyle(.plain)
+        .blocksWindowFillDoubleClick()
+        .help("返回终端舞台查看活跃会话")
+    }
+
+    /// 统一 46pt 管理页顶栏骨架（对齐方案 T1 终端舞台顶栏高度、发丝分隔线与折叠交通灯安全边距）。
+    func managementTopBar<Leading: View, Trailing: View>(
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
         HStack(spacing: 10) {
-            Button {
-                toggleSidebar()
-            } label: {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+            if columnVisibility == .detailOnly {
+                sidebarExpandTopBarButton
             }
-            .buttonStyle(.plain)
+            HStack(spacing: 8) {
+                leading()
+            }
             .blocksWindowFillDoubleClick()
-            .help("展开侧边栏 (⌘\\)")
-            .accessibilityLabel("展开侧边栏")
-            Text(title)
-                .font(.system(size: 13.5, weight: .bold))
-            Spacer()
-            Button {
-                requestRoute(.terminalStage)
-            } label: {
-                Label("返回终端", systemImage: "terminal")
-                    .font(.system(size: 11.5, weight: .semibold))
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                trailing()
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
             .blocksWindowFillDoubleClick()
         }
-        .padding(.leading, topBarLeadingPadding(base: 16))
-        .padding(.trailing, 16)
+        .padding(.leading, topBarLeadingPadding(base: 14))
+        .padding(.trailing, 14)
         .frame(height: 46)
         .background(AppTheme.toolbar)
         .overlay(alignment: .bottom) { Divider().opacity(0.45) }

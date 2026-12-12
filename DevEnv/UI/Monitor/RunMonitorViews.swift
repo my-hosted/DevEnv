@@ -20,51 +20,49 @@ extension ContentView {
             let liveCount = items.count { $0.session.state.isLive }
 
             VStack(spacing: 0) {
-                if columnVisibility == .detailOnly {
-                    collapsedSidebarTopBar(title: MainRoute.activeRuns.title)
-                }
-                VStack(alignment: .leading, spacing: 14) {
-                    activeRunsHeader(liveCount: liveCount, failedCount: failedItems.count)
+                activeRunsTopBar(liveCount: liveCount, failedCount: failedItems.count)
 
-                    if !failedItems.isEmpty {
-                        activeRunsFailureBanner(failedItems)
-                    }
-
-                    activeRunsCard(items, now: context.date)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                if !failedItems.isEmpty {
+                    activeRunsFailureBanner(failedItems)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
                 }
-                .frame(maxWidth: 1100, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 20)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                activeRunsTableContainer(items, now: context.date)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
         .background(AppTheme.canvas)
     }
 
-    func activeRunsHeader(liveCount: Int, failedCount: Int) -> some View {
+    func activeRunsTopBar(liveCount: Int, failedCount: Int) -> some View {
         let isRefreshing = projectsModel.isRefreshingProjects || runCoordinator.isRefreshingListeningPorts
-        return HStack(alignment: .bottom, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("全部运行中")
-                    .font(.system(size: 30, weight: .bold))
-                HStack(spacing: 8) {
-                    Text("\(liveCount) 个运行中")
-                    if failedCount > 0 {
-                        Text("· \(failedCount) 个运行失败")
-                            .foregroundStyle(.red)
-                    }
-                    if let lastPortScanAt = runCoordinator.lastPortScanAt {
-                        Text("· 端口刷新于 \(formatted(lastPortScanAt))")
-                    }
-                    if isRefreshing {
-                        Label("正在刷新", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                }
-                .font(.callout)
-                .foregroundStyle(.secondary)
+        return managementTopBar {
+            Text("全部运行中")
+                .font(.system(size: 13.5, weight: .bold))
+            if liveCount > 0 {
+                Text("\(liveCount) 运行中")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.statusRunning)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(AppTheme.statusRunning.opacity(0.14), in: Capsule())
             }
-            Spacer()
+            if failedCount > 0 {
+                Text("\(failedCount) 异常")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.statusError)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(AppTheme.statusError.opacity(0.14), in: Capsule())
+            }
+            if let lastPortScanAt = runCoordinator.lastPortScanAt {
+                Text("端口刷新于 \(formatted(lastPortScanAt))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        } trailing: {
             Picker("所属工作区", selection: $activeRunsWorkspaceFilterID) {
                 Text("全部工作区").tag(nil as String?)
                 ForEach(projectsModel.document.workspaces) { workspace in
@@ -73,8 +71,8 @@ extension ContentView {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(width: 152)
-            .controlSize(.large)
+            .frame(width: 136)
+            .controlSize(.small)
             .onChange(of: projectsModel.document.workspaces.map(\.id)) { _, ids in
                 if let selected = activeRunsWorkspaceFilterID, !ids.contains(selected) {
                     activeRunsWorkspaceFilterID = nil
@@ -87,24 +85,25 @@ extension ContentView {
                     runCoordinator.refreshListeningPorts(force: true)
                 }
             } label: {
-                if isRefreshing {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 34, height: 34)
-                        .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.10)))
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 15, weight: .medium))
-                        .frame(width: 34, height: 34)
-                        .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.10)))
+                Group {
+                    if isRefreshing {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(width: 27, height: 27)
+                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
             }
             .buttonStyle(.plain)
             .disabled(isRefreshing)
             .help("刷新运行会话与端口状态")
             .accessibilityLabel("刷新运行会话")
+
+            returnToTerminalTopBarButton
         }
     }
 
@@ -180,49 +179,24 @@ extension ContentView {
         .accessibilityLabel("查看异常运行 \(item.configuration.name)")
     }
 
-    func activeRunsCard(_ runs: [ActiveRunMonitorItem], now: Date) -> some View {
+    func activeRunsTableContainer(_ runs: [ActiveRunMonitorItem], now: Date) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text("运行会话")
-                            .font(.title3.bold())
-                        Text(runs.count.formatted())
-                            .font(.caption.bold())
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.primary.opacity(0.07), in: Capsule())
-                    }
-                    Text("跨工作区活动会话与运行失败记录")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 62)
-
-            Divider()
-
             if runs.isEmpty {
-                VStack(spacing: 10) {
-                    ContentUnavailableView {
-                        Label(
-                            activeRunsWorkspaceFilterID == nil ? "当前没有运行会话" : "此工作区没有运行会话",
-                            systemImage: "waveform.path.ecg"
-                        )
-                    } description: {
-                        Text("在工作区启动运行配置后，会在这里统一监控状态、端口与内存占用。")
-                    } actions: {
-                        Button("前往终端舞台") {
-                            if let workspaceID = activeRunsWorkspaceFilterID {
-                                _ = projectsModel.selectWorkspace(workspaceID)
-                            }
-                            selectRoute(.terminalStage)
+                ContentUnavailableView {
+                    Label(
+                        activeRunsWorkspaceFilterID == nil ? "当前没有运行会话" : "此工作区没有运行会话",
+                        systemImage: "waveform.path.ecg"
+                    )
+                } description: {
+                    Text("在工作区启动运行配置后，会在这里统一监控状态、端口与内存占用。")
+                } actions: {
+                    Button("前往终端舞台") {
+                        if let workspaceID = activeRunsWorkspaceFilterID {
+                            _ = projectsModel.selectWorkspace(workspaceID)
                         }
-                        .buttonStyle(.borderedProminent)
+                        selectRoute(.terminalStage)
                     }
+                    .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(24)
@@ -231,7 +205,7 @@ extension ContentView {
                     let columns = ActiveRunTableColumns(availableWidth: geometry.size.width)
                     VStack(spacing: 0) {
                         activeRunTableHeader(columns)
-                        Divider()
+                        Divider().opacity(0.45)
                         ScrollView {
                             LazyVStack(spacing: 0) {
                                 ForEach(runs) { run in
@@ -243,8 +217,7 @@ extension ContentView {
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overviewCard(cornerRadius: 12)
+        .background(AppTheme.cardSurface)
     }
 
     func activeRunTableHeader(_ columns: ActiveRunTableColumns) -> some View {
@@ -314,15 +287,23 @@ extension ContentView {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .frame(width: columns.duration)
-                    TimelineView(.periodic(from: .now, by: 2)) { _ in
-                        Text(activeRunMemoryText(run))
+                    if run.session.state.isLive {
+                        TimelineView(.periodic(from: .now, by: 2)) { _ in
+                            Text(activeRunMemoryText(run))
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .frame(width: columns.memory)
+                        }
+                    } else {
+                        Text("—")
                             .font(.callout.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .frame(width: columns.memory)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 68)
+                .frame(maxWidth: .infinity, minHeight: 58)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -364,10 +345,10 @@ extension ContentView {
             .frame(width: columns.actions)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, run.hasFailure ? 6 : 0)
-        .frame(maxWidth: .infinity, minHeight: 68)
-        .background(run.hasFailure ? Color.red.opacity(0.03) : Color.primary.opacity(0.012))
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.vertical, run.hasFailure ? 5 : 0)
+        .frame(maxWidth: .infinity, minHeight: 58)
+        .background(run.hasFailure ? AppTheme.statusError.opacity(0.05) : Color.clear)
+        .overlay(alignment: .bottom) { Divider().opacity(0.45) }
     }
 
     func activeRunProjectCell(_ run: ActiveRunMonitorItem) -> some View {
@@ -471,169 +452,171 @@ extension ContentView {
         )
 
         return VStack(spacing: 0) {
-            if columnVisibility == .detailOnly {
-                collapsedSidebarTopBar(title: MainRoute.portOccupancy.title)
+            portOccupancyTopBar(
+                totalCount: allRows.count,
+                managedCount: managedCount,
+                externalCount: externalCount
+            )
+
+            portOccupancyToolbar(
+                totalCount: allRows.count,
+                managedCount: managedCount,
+                externalCount: externalCount
+            )
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(AppTheme.cardSurface)
+            .overlay(alignment: .bottom) { Divider().opacity(0.45) }
+
+            if let error = runCoordinator.portScanError {
+                portScanErrorBanner(error)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
             }
-            VStack(alignment: .leading, spacing: 14) {
-                portOccupancyHeader(
-                    totalCount: allRows.count,
-                    managedCount: managedCount,
-                    externalCount: externalCount
-                )
 
-                if let error = runCoordinator.portScanError {
-                    portScanErrorBanner(error)
-                }
-
-                portOccupancyToolbar(
-                    totalCount: allRows.count,
-                    managedCount: managedCount,
-                    externalCount: externalCount
-                )
-
-                Group {
-                    if runCoordinator.liveListeners == nil && runCoordinator.isRefreshingListeningPorts {
-                        VStack {
-                            ProgressView("正在扫描端口监听…")
+            Group {
+                if runCoordinator.liveListeners == nil && runCoordinator.isRefreshingListeningPorts {
+                    VStack {
+                        ProgressView("正在扫描端口监听…")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if runCoordinator.liveListeners == nil {
+                    ContentUnavailableView {
+                        Label("尚未读取端口占用", systemImage: "network")
+                    } description: {
+                        Text("点击立即扫描当前本机 TCP 监听端口。")
+                    } actions: {
+                        Button("立即扫描") {
+                            runCoordinator.refreshListeningPorts(force: true)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if runCoordinator.liveListeners == nil {
-                        ContentUnavailableView {
-                            Label("尚未读取端口占用", systemImage: "network")
-                        } description: {
-                            Text("点击立即扫描当前本机 TCP 监听端口。")
-                        } actions: {
-                            Button("立即扫描") {
-                                runCoordinator.refreshListeningPorts(force: true)
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if visibleRows.isEmpty {
+                    let hasFilter = portOccupancyFilter != .all
+                        || !portSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ContentUnavailableView {
+                        Label(
+                            hasFilter ? "没有匹配的监听端口" : "当前没有可见的 TCP 监听端口",
+                            systemImage: hasFilter ? "magnifyingglass" : "network.slash"
+                        )
+                    } description: {
+                        Text(hasFilter ? "尝试调整筛选条件或清空搜索关键词。" : "启动本地服务后，端口占用会实时显示在这里。")
+                    } actions: {
+                        if hasFilter {
+                            Button("重置筛选") {
+                                portOccupancyFilter = .all
+                                portSearchText = ""
                             }
-                            .buttonStyle(.borderedProminent)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if visibleRows.isEmpty {
-                        let hasFilter = portOccupancyFilter != .all
-                            || !portSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ContentUnavailableView {
-                            Label(
-                                hasFilter ? "没有匹配的监听端口" : "当前没有可见的 TCP 监听端口",
-                                systemImage: hasFilter ? "magnifyingglass" : "network.slash"
-                            )
-                        } description: {
-                            Text(hasFilter ? "尝试调整筛选条件或清空搜索关键词。" : "启动本地服务后，端口占用会实时显示在这里。")
-                        } actions: {
-                            if hasFilter {
-                                Button("重置筛选") {
-                                    portOccupancyFilter = .all
-                                    portSearchText = ""
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 10) {
-                                ForEach(visibleRows) { row in
-                                    portOccupancyRow(row)
-                                }
-                            }
-                            .padding(.bottom, 12)
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(visibleRows) { row in
+                                portOccupancyRow(row)
+                            }
+                        }
+                    }
+                    .background(AppTheme.cardSurface)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .frame(maxWidth: 1100, maxHeight: .infinity, alignment: .topLeading)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .background(AppTheme.canvas)
     }
 
-    func portOccupancyHeader(totalCount: Int, managedCount: Int, externalCount: Int) -> some View {
-        HStack(alignment: .bottom, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("端口占用")
-                    .font(.system(size: 30, weight: .bold))
-                HStack(spacing: 8) {
-                    Text(runCoordinator.lastPortScanAt.map { "最近刷新：\(formatted($0))" } ?? "尚未刷新")
-                    if runCoordinator.liveListeners != nil {
-                        Text("· 共 \(totalCount) 项（\(managedCount) 个 DevEnv 托管 · \(externalCount) 个外部进程）")
-                    }
-                    if runCoordinator.isRefreshingListeningPorts {
-                        Label("正在扫描", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                }
-                .font(.callout)
-                .foregroundStyle(.secondary)
+    func portOccupancyTopBar(totalCount: Int, managedCount: Int, externalCount: Int) -> some View {
+        managementTopBar {
+            Text("端口占用")
+                .font(.system(size: 13.5, weight: .bold))
+            if runCoordinator.liveListeners != nil {
+                Text("\(managedCount) 托管 · \(externalCount) 外部")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(AppTheme.innerCard, in: Capsule())
             }
-            Spacer()
+            Text(runCoordinator.lastPortScanAt.map { "刷新于 \(formatted($0))" } ?? "尚未刷新")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        } trailing: {
             Button {
                 runCoordinator.refreshListeningPorts(force: true)
             } label: {
-                if runCoordinator.isRefreshingListeningPorts {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 34, height: 34)
-                        .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.10)))
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 15, weight: .medium))
-                        .frame(width: 34, height: 34)
-                        .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.10)))
+                Group {
+                    if runCoordinator.isRefreshingListeningPorts {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(width: 27, height: 27)
+                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
             }
             .buttonStyle(.plain)
             .disabled(runCoordinator.isRefreshingListeningPorts)
             .help("刷新 TCP 监听端口")
             .accessibilityLabel("刷新端口占用")
+
+            returnToTerminalTopBarButton
         }
     }
 
     func portScanErrorBanner(_ error: String) -> some View {
-        GroupBox {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(runCoordinator.liveListeners != nil ? "端口扫描失败，继续显示上次结果" : "端口扫描失败")
-                        .fontWeight(.semibold)
-                    Text(error)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("重试") {
-                    runCoordinator.refreshListeningPorts(force: true)
-                }
-                .disabled(runCoordinator.isRefreshingListeningPorts)
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(AppTheme.statusWarning)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(runCoordinator.liveListeners != nil ? "端口扫描失败，继续显示上次结果" : "端口扫描失败")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(error)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer()
+            Button("重试") {
+                runCoordinator.refreshListeningPorts(force: true)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(runCoordinator.isRefreshingListeningPorts)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(AppTheme.statusWarning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.statusWarning.opacity(0.24)))
     }
 
     func portOccupancyToolbar(totalCount: Int, managedCount: Int, externalCount: Int) -> some View {
         HStack(spacing: 12) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 portFilterButton(.all, count: totalCount)
                 portFilterButton(.managed, count: managedCount)
                 portFilterButton(.external, count: externalCount)
             }
-            .padding(4)
-            .background(AppTheme.cardSubtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .padding(3)
+            .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(Color.primary.opacity(0.09))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(AppTheme.border)
             }
 
             Spacer(minLength: 8)
 
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                 TextField("搜索端口、进程名、PID 或运行配置…", text: $portSearchText)
                     .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
                     .focused($portSearchIsFocused)
                 if !portSearchText.isEmpty {
                     Button {
@@ -647,11 +630,11 @@ extension ContentView {
                 }
             }
             .padding(.horizontal, 10)
-            .frame(width: 280, height: 34)
-            .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .frame(width: 280, height: 30)
+            .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color.primary.opacity(0.10))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(AppTheme.border)
             }
         }
     }
@@ -779,15 +762,14 @@ extension ContentView {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(AppTheme.cardSurface)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(row.isManaged ? AppTheme.accent.opacity(0.20) : Color.primary.opacity(0.09))
-                }
+        .padding(.vertical, 10)
+        .background(row.isManaged ? AppTheme.accent.opacity(0.03) : Color.clear)
+        .overlay(alignment: .leading) {
+            if row.isManaged {
+                Rectangle().fill(AppTheme.accent).frame(width: 2.5)
+            }
         }
+        .overlay(alignment: .bottom) { Divider().opacity(0.45) }
     }
 
     @ViewBuilder

@@ -100,22 +100,6 @@ extension ContentView {
 
     var workspaceAccountsPage: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                workspaceTabs
-                Spacer(minLength: 0)
-                Button {
-                    beginAddingWorkspaceAccount()
-                } label: {
-                    Label("添加账号", systemImage: "plus")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
-                .padding(.trailing, 4)
-            }
-            .padding(.horizontal, 14).padding(.top, 10)
-            Divider().opacity(0.6)
-
             if let storageError = projectsModel.storageError {
                 runStorageErrorView(storageError)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -126,21 +110,22 @@ extension ContentView {
                             Image(systemName: "info.circle")
                                 .foregroundStyle(AppTheme.accent)
                             Text("工作区「\(projectsModel.currentWorkspace.name)」的关联账号可供本工作区所有服务共用，用于日常复制与 AI 在未登录时按需查询。")
-                                .font(.callout)
+                                .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(12)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppTheme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(AppTheme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(AppTheme.accent.opacity(0.14))
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(AppTheme.accent.opacity(0.16))
                         }
 
                         if let error = projectsModel.operationError, !isEditingWorkspaceAccountForm {
                             Label(error, systemImage: "exclamationmark.triangle.fill")
                                 .font(.callout)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(AppTheme.statusWarning)
                         }
 
                         if isEditingWorkspaceAccountForm {
@@ -159,21 +144,32 @@ extension ContentView {
                                     .disabled(projectsModel.mutationsArePaused)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 48)
+                            .padding(.vertical, 52)
                         } else {
-                            VStack(alignment: .leading, spacing: 10) {
+                            VStack(spacing: 0) {
                                 ForEach(accounts) { account in
                                     workspaceAccountCard(account)
+                                    if account.id != accounts.last?.id {
+                                        Divider().opacity(0.45)
+                                    }
                                 }
+                            }
+                            .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(AppTheme.border)
                             }
                         }
                     }
-                    .padding(18)
+                    .frame(maxWidth: 860, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 18)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            Divider().opacity(0.6)
+            Divider().opacity(0.45)
             HStack {
                 Text("共 \(projectsModel.currentWorkspaceAccounts.count) 个关联账号")
                 Spacer()
@@ -181,13 +177,12 @@ extension ContentView {
                     Text("默认优先：\(preferred.displayTitle)")
                 }
             }
-            .font(.caption).foregroundStyle(.secondary)
-            .padding(18)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+            .frame(height: 32)
+            .background(AppTheme.toolbar.opacity(0.65))
         }
-        .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.10)))
-        .padding(.horizontal, 24)
-        .padding(.bottom, 24)
         .background(AppTheme.canvas)
         .onDisappear {
             revealedWorkspaceAccountIDs.removeAll()
@@ -363,13 +358,9 @@ extension ContentView {
                 }
             }
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.primary.opacity(0.08))
-        }
     }
 
     var workspaceAccountEditorForm: some View {

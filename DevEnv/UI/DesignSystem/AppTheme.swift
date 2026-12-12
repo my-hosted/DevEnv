@@ -58,10 +58,6 @@ enum AppTheme {
         light: NSColor(red: 0.980, green: 0.984, blue: 0.992, alpha: 1),
         dark: NSColor(red: 0.071, green: 0.098, blue: 0.145, alpha: 1)
     )
-    static let cardSubtle = adaptive(
-        light: NSColor(white: 1, alpha: 0.72),
-        dark: NSColor(red: 0.078, green: 0.110, blue: 0.165, alpha: 0.85)
-    )
     static let cardSurface = adaptive(
         light: NSColor(white: 1, alpha: 0.94),
         dark: NSColor(red: 0.075, green: 0.106, blue: 0.161, alpha: 0.96)
@@ -77,10 +73,6 @@ enum AppTheme {
     static let border = adaptive(
         light: NSColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 0.10),
         dark: NSColor(red: 0.58, green: 0.64, blue: 0.72, alpha: 0.16)
-    )
-    static let borderStrong = adaptive(
-        light: NSColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 0.16),
-        dark: NSColor(red: 0.58, green: 0.64, blue: 0.72, alpha: 0.26)
     )
 
     // 深炭高对比终端画布（浅色与深色模式下均保持高可读深炭质感）
@@ -126,19 +118,6 @@ enum AppTheme {
         Color(nsColor: NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
         })
-    }
-}
-
-extension View {
-    func overviewCard(cornerRadius: CGFloat = 12) -> some View {
-        background {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(AppTheme.cardSurface)
-                .overlay {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .stroke(AppTheme.border)
-                }
-        }
     }
 }
 

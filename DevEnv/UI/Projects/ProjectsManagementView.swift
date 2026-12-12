@@ -3,62 +3,65 @@ import SwiftUI
 
 extension ContentView {
     var projectsPage: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 0) {
             if let storageError = projectsModel.storageError {
-                GroupBox {
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: "externaldrive.badge.exclamationmark")
-                            .foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("项目记录存储已暂停")
-                                .fontWeight(.semibold)
-                            Text(storageError)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("重新创建存储…") { isConfirmingProjectStoreReset = true }
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "externaldrive.badge.exclamationmark")
+                        .foregroundStyle(AppTheme.statusWarning)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("项目记录存储已暂停")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(storageError)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Spacer()
+                    Button("重新创建存储…") { isConfirmingProjectStoreReset = true }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
-                .padding(14)
-                .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.10)))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(AppTheme.statusWarning.opacity(0.08))
+                .overlay(alignment: .bottom) { Divider().opacity(0.45) }
             }
 
             if let error = projectsModel.operationError {
-                GroupBox {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .accessibilityLabel("项目操作失败，\(error)")
-                .padding(14)
-                .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.10)))
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(AppTheme.statusWarning)
+                    .accessibilityLabel("项目操作失败，\(error)")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(AppTheme.statusWarning.opacity(0.08))
+                    .overlay(alignment: .bottom) { Divider().opacity(0.45) }
             } else if let message = projectsModel.resultMessage {
                 Label(message, systemImage: "checkmark.circle")
-                    .font(.callout)
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .accessibilityLabel(message)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.10)))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(AppTheme.accent.opacity(0.06))
+                    .overlay(alignment: .bottom) { Divider().opacity(0.45) }
             }
 
             GeometryReader { geometry in
-                HStack(alignment: .top, spacing: 14) {
+                HStack(alignment: .top, spacing: 0) {
                     projectList
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Rectangle()
+                        .fill(AppTheme.border)
+                        .frame(width: 1)
+                        .frame(maxHeight: .infinity)
                     projectDetail
-                        .frame(width: min(max(geometry.size.width * 0.45, 420), 680))
+                        .frame(width: min(max(geometry.size.width * 0.44, 400), 640))
                         .frame(maxHeight: .infinity)
                 }
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 24)
         .background(AppTheme.canvas)
         .onAppear(perform: selectFirstProjectIfNeeded)
         .onChange(of: visibleProjectRecordIDs) { _, ids in
@@ -74,20 +77,10 @@ extension ContentView {
 
     var projectList: some View {
         VStack(spacing: 0) {
-            HStack {
-                workspaceTabs
-                Spacer(minLength: 0)
-                Button(action: runCoordinator.refreshProjects) {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .disabled(projectsModel.isRefreshingProjects)
-                .help("刷新项目状态").accessibilityLabel("刷新项目状态")
-                .padding(.trailing, 14)
-            }
-            .padding(.horizontal, 14).padding(.top, 10)
-            Divider().opacity(0.6)
-            projectListFilters.padding(14)
+            projectListFilters
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            Divider().opacity(0.45)
             if isSelectingProjects {
                 HStack {
                     Button("全选") { selectedProjectIDs = visibleProjectRecordIDs }
@@ -99,7 +92,11 @@ extension ContentView {
                     }
                     .disabled(selectedProjectIDs.isEmpty || projectsModel.mutationsArePaused)
                 }
-                .font(.caption).padding(.horizontal, 18).padding(.bottom, 12)
+                .font(.caption)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(AppTheme.innerCard.opacity(0.6))
+                .overlay(alignment: .bottom) { Divider().opacity(0.45) }
             }
             if visibleProjects.isEmpty {
                 ContentUnavailableView {
@@ -122,6 +119,7 @@ extension ContentView {
                     let detailColumnCount = [320.0, 440.0].filter { availableWidth >= $0 }.count
                     VStack(spacing: 0) {
                         projectTableHeader(detailColumnCount: detailColumnCount)
+                        Divider().opacity(0.45)
                         ScrollView(.vertical) {
                             LazyVStack(spacing: 0) {
                                 ForEach(visibleProjects) { project in
@@ -131,37 +129,45 @@ extension ContentView {
                         }
                     }
                 }
-                .padding(.horizontal, 14)
             }
+            Divider().opacity(0.45)
             HStack {
                 Text("共 \(visibleProjects.count) 个项目")
                 Spacer()
                 Text("已选择 \(isSelectingProjects ? selectedProjectIDs.count : (selectedProject == nil ? 0 : 1)) 项")
             }
-            .font(.caption).foregroundStyle(.secondary).padding(18)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+            .background(AppTheme.toolbar.opacity(0.65))
         }
-        .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.10)))
+        .background(AppTheme.cardSurface)
     }
 
     var projectListFilters: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                projectSearchField.frame(minWidth: 150)
-                projectListActions
+        HStack(spacing: 8) {
+            projectSearchField
+            Button(isSelectingProjects ? "取消多选" : "多选") {
+                selectedProjectIDs.removeAll()
+                isSelectingProjects.toggle()
             }
-            VStack(spacing: 10) {
-                projectSearchField
-                HStack { projectListActions; Spacer(minLength: 0) }
-            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(projectsModel.mutationsArePaused)
         }
     }
 
     var projectSearchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
             TextField("搜索项目名称、路径…", text: $projectSearchText)
-                .textFieldStyle(.plain).focused($projectSearchIsFocused)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .focused($projectSearchIsFocused)
                 .accessibilityLabel("搜索项目标题或路径")
             if !projectSearchText.isEmpty {
                 Button { projectSearchText = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -169,25 +175,10 @@ extension ContentView {
                     .accessibilityLabel("清除项目搜索")
             }
         }
-        .padding(.horizontal, 10).frame(height: 34)
-        .background(AppTheme.innerCard.opacity(0.45), in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(0.08)))
-    }
-
-    var projectListActions: some View {
-        HStack(spacing: 8) {
-            Button { chooseProjectDirectories() } label: {
-                Label("添加项目", systemImage: "plus")
-            }
-            .buttonStyle(.borderedProminent).focused($projectAddIsFocused)
-            Button(isSelectingProjects ? "取消多选" : "多选") {
-                selectedProjectIDs.removeAll()
-                isSelectingProjects.toggle()
-            }
-            .buttonStyle(.bordered)
-        }
-        .fixedSize().controlSize(.regular)
-        .disabled(projectsModel.mutationsArePaused)
+        .padding(.horizontal, 9)
+        .frame(height: 30)
+        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.border))
     }
 
     func projectTableHeader(detailColumnCount: Int) -> some View {
@@ -260,11 +251,11 @@ extension ContentView {
             projectActionsMenu(project).frame(width: 32)
         }
         .padding(.horizontal, 12)
-        .background(isSelected ? AppTheme.accent.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            if isSelected { RoundedRectangle(cornerRadius: 8).stroke(AppTheme.accent.opacity(0.75)) }
+        .background(isSelected ? AppTheme.accent.opacity(0.10) : Color.clear)
+        .overlay(alignment: .leading) {
+            if isSelected { Rectangle().fill(AppTheme.accent).frame(width: 2.5) }
         }
-        .overlay(alignment: .bottom) { if !isSelected { Divider().opacity(0.45) } }
+        .overlay(alignment: .bottom) { Divider().opacity(0.45) }
     }
 
     func projectUnavailableBadge(reason: String) -> some View {
@@ -484,33 +475,33 @@ extension ContentView {
     var projectDetail: some View {
         if let project = selectedProject {
             VStack(spacing: 0) {
-                VStack(spacing: 14) {
+                VStack(spacing: 12) {
                     projectDetailHeader(project)
                     projectGitCard(project)
                     if case let .unavailable(reason) = project.availability {
                         Label("项目目录不可用：\(reason)", systemImage: "folder.badge.questionmark")
                             .font(.callout)
-                            .foregroundStyle(.orange)
-                            .padding(12)
+                            .foregroundStyle(AppTheme.statusWarning)
+                            .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                            .background(AppTheme.statusWarning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.statusWarning.opacity(0.22)))
                     }
                     projectEnvironmentInjectionRow(project)
                 }
-                .padding(20)
-                Divider().opacity(0.6)
+                .padding(16)
+                Divider().opacity(0.45)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 12) {
                         projectRunConfigurations(project)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
+                    .padding(16)
                 }
-                Divider().opacity(0.6)
+                Divider().opacity(0.45)
                 projectStatusBar
             }
-            .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.10)))
+            .background(AppTheme.cardSurface)
             .id(project.id)
         } else {
             ContentUnavailableView {
@@ -519,8 +510,7 @@ extension ContentView {
                 Text("从列表中选择项目以查看目录路径、Git 分支、环境变量注入与关联运行配置。")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.10)))
+            .background(AppTheme.cardSurface)
         }
     }
 
@@ -593,7 +583,10 @@ extension ContentView {
                     ProgressView().controlSize(.mini)
                 }
             }
-            .font(.caption).padding(16)
+            .font(.caption)
+            .padding(.horizontal, 16)
+            .frame(height: 32)
+            .background(AppTheme.toolbar.opacity(0.65))
         }
     }
 
@@ -637,10 +630,12 @@ extension ContentView {
                     .accessibilityLabel("项目路径 \(project.path)")
             }
             Spacer(minLength: 0)
-            Button { openRuns(for: project) } label: { Label("运行", systemImage: "play.rectangle") }
-                .buttonStyle(.borderedProminent).fixedSize()
+            Button { openRuns(for: project) } label: { Label("查看配置", systemImage: "play.rectangle") }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
                 .accessibilityLabel("管理 \(project.title) 的运行配置")
-                .help("在运行页面管理此项目的运行配置")
+                .help("在运行配置页面筛选并管理此项目的运行配置")
             projectActionsMenu(project)
         }
         .accessibilityElement(children: .contain)

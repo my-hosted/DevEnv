@@ -1415,19 +1415,7 @@ extension ContentView {
     }
 
     private var collapsedSidebarExpandButton: some View {
-        Button {
-            toggleSidebar()
-        } label: {
-            Image(systemName: "sidebar.left")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 26, height: 26)
-                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
-        }
-        .buttonStyle(.plain)
-        .blocksWindowFillDoubleClick()
-        .help("展开侧边栏 (⌘\\)")
-        .accessibilityLabel("展开侧边栏")
+        sidebarExpandTopBarButton
     }
 
     @ViewBuilder
@@ -1475,6 +1463,8 @@ extension ContentView {
             } label: {
                 Label(state.stopActionTitle, systemImage: state.stopActionSymbol)
                     .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
                     .foregroundStyle(AppTheme.statusError)
                     .padding(.horizontal, 9)
                     .frame(height: 27)
@@ -1482,6 +1472,7 @@ extension ContentView {
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.statusError.opacity(0.24)))
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .disabled(!canStop)
             .help(state == .ready ? "关闭终端" : "发送 Ctrl+C 停止命令并保留交互终端")
         } else {
@@ -1490,12 +1481,15 @@ extension ContentView {
             } label: {
                 Label("启动", systemImage: "play.fill")
                     .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .frame(height: 27)
                     .background(AppTheme.accentProminent, in: RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .disabled(!canStart)
             .help("启动运行配置")
         }
@@ -1526,7 +1520,9 @@ extension ContentView {
                     .font(.system(size: 10.5, weight: .semibold))
                 Text(accounts.isEmpty ? "账号" : "账号 (\(accounts.count))")
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .lineLimit(1)
             }
+            .fixedSize()
             .foregroundStyle(isShowingAccountQuickPopover ? AppTheme.accent : .primary.opacity(0.85))
             .padding(.horizontal, 8)
             .frame(height: 27)
@@ -1614,7 +1610,9 @@ extension ContentView {
                     .font(.system(size: 10.5, weight: .semibold))
                 Text(title)
                     .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
             }
+            .fixedSize()
             .foregroundStyle(isActive ? tint : .primary.opacity(0.8))
             .padding(.horizontal, 8)
             .frame(height: 27)
@@ -1892,6 +1890,8 @@ extension ContentView {
                 } label: {
                     Label(mode.title, systemImage: mode.systemImage)
                         .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(isSelected ? .white : .secondary)
                         .padding(.horizontal, 7)
                         .frame(height: 23)
@@ -1908,6 +1908,7 @@ extension ContentView {
         .padding(2)
         .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(AppTheme.border))
+        .fixedSize()
     }
 
     private func stageHeaderIconButton(

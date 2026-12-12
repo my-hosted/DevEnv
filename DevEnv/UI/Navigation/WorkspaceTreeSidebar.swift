@@ -48,7 +48,7 @@ extension ContentView {
         )
 
         return VStack(spacing: 0) {
-            // 顶部留白避开系统交通灯，右侧提供折叠侧栏按钮 (⌘\)
+            // 顶部 46pt 留白避开系统交通灯并与右侧 46pt 顶栏水平对齐，右侧提供折叠侧栏按钮 (⌘\)
             HStack(spacing: 8) {
                 Spacer(minLength: 8)
                 Button {
@@ -57,7 +57,7 @@ extension ContentView {
                     Image(systemName: "sidebar.left")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 26, height: 26)
                         .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
                         .contentShape(Rectangle())
                 }
@@ -67,8 +67,7 @@ extension ContentView {
                 .accessibilityLabel("折叠侧边栏")
             }
             .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
+            .frame(height: 46)
 
             // 品牌头 + 极克制 AI 控制面状态徽标
             HStack(spacing: 8) {
@@ -79,8 +78,11 @@ extension ContentView {
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 Text("DevEnv")
                     .font(.system(size: 14, weight: .bold))
+                    .lineLimit(1)
+                    .fixedSize()
                 Spacer(minLength: 4)
                 aiControlBadgeButton(badge)
+                    .fixedSize()
             }
             .padding(.horizontal, 13)
             .padding(.bottom, 10)
@@ -294,7 +296,7 @@ extension ContentView {
             .background(AppTheme.innerCard.opacity(0.35))
             .blocksWindowFillDoubleClick()
         }
-        .navigationSplitViewColumnWidth(min: 214, ideal: 236, max: 280)
+        .frame(minWidth: 224)
         .background(AppTheme.sidebar)
     }
 

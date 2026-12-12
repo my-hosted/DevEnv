@@ -2,34 +2,57 @@ import AppKit
 import SwiftUI
 
 extension ContentView {
-    var settingsPage: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 12) {
-                Image(systemName: "circle.lefthalf.filled")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 36, height: 36)
-                    .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("外观")
-                        .font(.headline)
-                    Text("选择应用界面的显示模式")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+    var settingsPageView: some View {
+        let hasUnsavedDraft = settingsDraft != autoRefreshSettings
+        return VStack(spacing: 0) {
+            managementTopBar {
+                Text("设置")
+                    .font(.system(size: 13.5, weight: .bold))
+                if hasUnsavedDraft {
+                    Text("端口刷新设置未保存")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.statusWarning)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(AppTheme.statusWarning.opacity(0.14), in: Capsule())
                 }
+            } trailing: {
+                if hasUnsavedDraft {
+                    Button("放弃修改") {
+                        settingsDraft = autoRefreshSettings
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("保存设置") {
+                        saveSettings()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                returnToTerminalTopBarButton
             }
 
-            GroupBox {
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("主题模式")
-                            .fontWeight(.medium)
-                        Text("选择后立即生效")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
+            ScrollView {
+                settingsPage
+                    .frame(maxWidth: 720, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 20)
+            }
+            .id(MainRoute.settings)
+            .background(AppTheme.canvas)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    var settingsPage: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            settingsFormSection(title: "外观", subtitle: "选择应用界面的显示模式（浅色外框搭配深炭终端画布）") {
+                settingsFormRow(
+                    title: "主题模式",
+                    subtitle: "选择后立即生效"
+                ) {
                     Picker("主题模式", selection: $appAppearance) {
                         ForEach(AppAppearance.allCases, id: \.self) { appearance in
                             Text(appearance.title).tag(appearance)
@@ -37,128 +60,100 @@ extension ContentView {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 280)
-                }
-                .padding(10)
-            }
-
-            HStack(spacing: 12) {
-                Image(systemName: "terminal")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 36, height: 36)
-                    .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("AI 技能与本地控制")
-                        .font(.headline)
-                    Text("向本机 AI 工具暴露受限控制接口并自动同步 devenv SKILL")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    .frame(width: 248)
                 }
             }
 
-            GroupBox {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("启用本地控制服务")
-                                .fontWeight(.medium)
-                            Text(localControlStatusSubtitle)
-                                .font(.callout)
-                                .foregroundStyle(localControlController.lastError != nil ? .red : .secondary)
-                                .textSelection(.enabled)
-                        }
-                        Spacer()
+            settingsFormSection(
+                title: "AI 技能与本地控制",
+                subtitle: "向本机 AI 工具暴露受限控制接口并自动同步 devenv SKILL"
+            ) {
+                VStack(spacing: 0) {
+                    settingsFormRow(
+                        title: "启用本地控制服务",
+                        subtitle: localControlStatusSubtitle,
+                        subtitleColor: localControlController.lastError != nil ? AppTheme.statusError : .secondary,
+                        selectableSubtitle: true
+                    ) {
                         Toggle("启用本地控制服务", isOn: localControlEnabledBinding)
                             .labelsHidden()
                             .toggleStyle(.switch)
                     }
-                    .padding(.vertical, 6)
 
-                    Divider()
-                        .padding(.vertical, 14)
+                    Divider().opacity(0.45).padding(.leading, 14)
 
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("允许 AI 读取工作区账号凭证")
-                                .fontWeight(.medium)
-                            Text("允许本地控制接口在显式传参（--reveal）时返回工作区关联账号密码；关闭后仍可查询脱敏账号摘要")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                    settingsFormRow(
+                        title: "允许 AI 读取工作区账号凭证",
+                        subtitle: "允许本地控制接口在显式传参（--reveal）时返回工作区关联账号密码；关闭后仍可查询脱敏账号摘要"
+                    ) {
                         Toggle("允许 AI 读取工作区账号凭证", isOn: localControlAllowAccountCredentialsBinding)
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .disabled(!localControlController.isEnabled)
                     }
-                    .padding(.vertical, 6)
 
-                    Divider()
-                        .padding(.vertical, 14)
+                    Divider().opacity(0.45).padding(.leading, 14)
 
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("启动时自动同步 AI SKILL")
-                                .fontWeight(.medium)
-                            Text("将 devenv SKILL 同步到 ~/.agents/skills/devenv 并为已检测到的 Agent 工具建立软链")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                    settingsFormRow(
+                        title: "启动时自动同步 AI SKILL",
+                        subtitle: "将 devenv SKILL 同步到 ~/.agents/skills/devenv 并为已检测到的 Agent 工具建立软链"
+                    ) {
                         Toggle("启动时自动同步 AI SKILL", isOn: autoSyncSkillBinding)
                             .labelsHidden()
                             .toggleStyle(.switch)
                     }
-                    .padding(.vertical, 6)
 
-                    Divider()
-                        .padding(.vertical, 14)
+                    Divider().opacity(0.45).padding(.leading, 14)
 
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .top, spacing: 16) {
+                        HStack(alignment: .top, spacing: 14) {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 8) {
                                     Text("devenv SKILL")
-                                        .fontWeight(.medium)
+                                        .font(.system(size: 13, weight: .semibold))
                                     Text(skillController.report.primaryState.displayTitle)
-                                        .font(.caption.weight(.medium))
-                                        .padding(.horizontal, 8)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
                                         .background(skillStatusColor.opacity(0.14), in: Capsule())
                                         .foregroundStyle(skillStatusColor)
                                 }
                                 Text(skillVersionSummary)
-                                    .font(.callout)
+                                    .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
                                 Text(skillController.report.primaryPath)
-                                    .font(.caption.monospaced())
+                                    .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                     .textSelection(.enabled)
                             }
-                            Spacer()
-                            HStack(spacing: 8) {
+                            Spacer(minLength: 8)
+                            HStack(spacing: 6) {
                                 if skillController.report.hasAnyConflict {
                                     Button("覆盖更新") {
                                         skillController.sync(force: true)
                                     }
                                     .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
                                 } else if skillController.report.primaryState == .notInstalled
                                     || skillController.report.primaryState == .updateAvailable {
                                     Button(skillController.report.primaryState == .notInstalled ? "安装" : "更新") {
                                         skillController.sync(force: false)
                                     }
                                     .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
                                 } else {
                                     Button("重新安装") {
                                         skillController.sync(force: true)
                                     }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
                                 }
                                 if skillController.report.primaryState != .notInstalled {
                                     Button("卸载", role: .destructive) {
                                         skillController.uninstall(force: false)
                                     }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
                                     .disabled(skillController.report.primaryState.isConflict || skillController.isBusy)
                                 }
                             }
@@ -169,199 +164,211 @@ extension ContentView {
                            !message.isEmpty {
                             Text(message)
                                 .font(.caption)
-                                .foregroundStyle(skillController.lastError != nil ? .red : .secondary)
+                                .foregroundStyle(skillController.lastError != nil ? AppTheme.statusError : .secondary)
                         }
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                Text("CLI 软链")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                Text(skillController.report.cliLink.linkPath)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text(skillController.report.cliLink.state.displayTitle)
-                                    .font(.caption)
-                                    .foregroundStyle(linkStatusColor(skillController.report.cliLink.state))
-                            }
+                        VStack(alignment: .leading, spacing: 5) {
+                            settingsLinkStatusRow(
+                                label: "CLI 软链",
+                                path: skillController.report.cliLink.linkPath,
+                                statusTitle: skillController.report.cliLink.state.displayTitle,
+                                statusColor: linkStatusColor(skillController.report.cliLink.state)
+                            )
                             let detectedAgents = skillController.report.agentLinks.filter { $0.state != .notDetected }
-                            if !detectedAgents.isEmpty {
-                                ForEach(detectedAgents) { agent in
-                                    HStack(spacing: 8) {
-                                        Text(agent.displayName)
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(.secondary)
-                                        Text(agent.linkPath)
-                                            .font(.caption.monospaced())
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        Spacer()
-                                        Text(agent.state.displayTitle)
-                                            .font(.caption)
-                                            .foregroundStyle(linkStatusColor(agent.state))
-                                    }
-                                }
+                            ForEach(detectedAgents) { agent in
+                                settingsLinkStatusRow(
+                                    label: agent.displayName,
+                                    path: agent.linkPath,
+                                    statusTitle: agent.state.displayTitle,
+                                    statusColor: linkStatusColor(agent.state)
+                                )
                             }
                         }
-                        .padding(.top, 4)
+                        .padding(10)
+                        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
-                    .padding(.vertical, 6)
-                }
-                .padding(10)
-            }
-
-            HStack(spacing: 12) {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 36, height: 36)
-                    .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("端口刷新设置")
-                        .font(.headline)
-                    Text("在存在运行中服务或查看端口占用页时，定时更新 TCP 监听端口状态")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
                 }
             }
 
-            GroupBox {
+            settingsFormSection(
+                title: "端口刷新设置",
+                subtitle: "仅在存在运行中服务或查看端口占用页时定时更新 TCP 监听端口，空闲时零轮询"
+            ) {
                 VStack(spacing: 0) {
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("定时刷新")
-                                .fontWeight(.medium)
-                            Text("关闭后保留当前的刷新间隔；空闲时不会轮询端口")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                    settingsFormRow(
+                        title: "定时刷新",
+                        subtitle: "关闭后保留当前的刷新间隔；空闲时不会轮询端口"
+                    ) {
                         Toggle("定时刷新", isOn: $settingsDraft.isEnabled)
                             .labelsHidden()
                             .toggleStyle(.switch)
                     }
-                    .padding(.vertical, 6)
 
-                    Divider()
-                        .padding(.vertical, 14)
+                    Divider().opacity(0.45).padding(.leading, 14)
 
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("前台刷新间隔")
-                                .fontWeight(.medium)
-                            Text("应用处于活动状态时")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                    settingsFormRow(
+                        title: "前台刷新间隔",
+                        subtitle: "应用处于活动状态时"
+                    ) {
                         Stepper(value: foregroundSeconds, in: AutoRefreshSettings.foregroundRange) {
                             Text("\(settingsDraft.foregroundSeconds) 秒")
-                                .monospacedDigit()
-                                .frame(width: 64, alignment: .trailing)
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .frame(width: 58, alignment: .trailing)
                         }
                         .fixedSize()
                         .accessibilityLabel("前台刷新间隔")
                         .accessibilityValue("\(settingsDraft.foregroundSeconds) 秒")
                     }
                     .disabled(!settingsDraft.isEnabled)
+                    .opacity(settingsDraft.isEnabled ? 1 : 0.5)
 
-                    Divider()
-                        .padding(.vertical, 14)
+                    Divider().opacity(0.45).padding(.leading, 14)
 
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("后台刷新间隔")
-                                .fontWeight(.medium)
-                            Text("应用非活动、隐藏或最小化时")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                    settingsFormRow(
+                        title: "后台刷新间隔",
+                        subtitle: "应用非活动、隐藏或最小化时"
+                    ) {
                         Stepper(value: backgroundSeconds, in: AutoRefreshSettings.backgroundRange) {
                             Text("\(settingsDraft.backgroundSeconds) 秒")
-                                .monospacedDigit()
-                                .frame(width: 64, alignment: .trailing)
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .frame(width: 58, alignment: .trailing)
                         }
                         .fixedSize()
                         .accessibilityLabel("后台刷新间隔")
                         .accessibilityValue("\(settingsDraft.backgroundSeconds) 秒")
                     }
                     .disabled(!settingsDraft.isEnabled)
+                    .opacity(settingsDraft.isEnabled ? 1 : 0.5)
                 }
-                .padding(10)
             }
 
             if settingsDraft != autoRefreshSettings {
-                HStack {
-                    Text("端口刷新设置尚未保存")
-                        .font(.callout)
+                HStack(spacing: 10) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(AppTheme.statusWarning)
+                    Text("端口刷新设置尚未保存，点击保存后立即生效。")
+                        .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                     Spacer()
+                    Button("放弃") {
+                        settingsDraft = autoRefreshSettings
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                     Button("保存") {
                         saveSettings()
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(AppTheme.statusWarning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.statusWarning.opacity(0.24)))
             }
 
-            HStack(spacing: 12) {
-                Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 36, height: 36)
-                    .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("检查更新")
-                        .font(.headline)
-                    Text("从 GitHub Releases 检查并下载新版本")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            GroupBox {
+            settingsFormSection(title: "软件更新", subtitle: "从 GitHub Releases 检查并下载新版本") {
                 VStack(spacing: 0) {
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("自动检查更新")
-                                .fontWeight(.medium)
-                            Text("启动时检查一次，发现新版本时提示")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                    settingsFormRow(
+                        title: "自动检查更新",
+                        subtitle: "启动时检查一次，发现新版本时提示"
+                    ) {
                         Toggle("自动检查更新", isOn: $autoCheckForUpdates)
                             .labelsHidden()
                             .toggleStyle(.switch)
                     }
-                    .padding(.vertical, 6)
 
-                    Divider()
-                        .padding(.vertical, 14)
+                    Divider().opacity(0.45).padding(.leading, 14)
 
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("当前版本")
-                                .fontWeight(.medium)
-                            Text(appVersionDisplay)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                    settingsFormRow(
+                        title: "当前版本",
+                        subtitle: appVersionDisplay
+                    ) {
                         Button("立即检查更新…") {
                             NotificationCenter.default.post(name: .devEnvCheckForUpdates, object: nil)
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
-                    .padding(.vertical, 6)
                 }
-                .padding(10)
             }
         }
-        .frame(maxWidth: 640)
+    }
+
+    private func settingsFormSection<Content: View>(
+        title: String,
+        subtitle: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .bold))
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 2)
+
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AppTheme.border))
+        }
+    }
+
+    private func settingsFormRow<Trailing: View>(
+        title: String,
+        subtitle: String,
+        subtitleColor: Color = .secondary,
+        selectableSubtitle: Bool = false,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                if selectableSubtitle {
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(subtitleColor)
+                        .textSelection(.enabled)
+                } else {
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(subtitleColor)
+                }
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private func settingsLinkStatusRow(
+        label: String,
+        path: String,
+        statusTitle: String,
+        statusColor: Color
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 72, alignment: .leading)
+            Text(path)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            Text(statusTitle)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(statusColor)
+        }
     }
 
     var localControlEnabledBinding: Binding<Bool> {

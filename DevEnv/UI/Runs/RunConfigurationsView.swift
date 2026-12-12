@@ -4,56 +4,56 @@ import UniformTypeIdentifiers
 
 extension ContentView {
     var workspaceNavigation: some View {
-        HStack(spacing: 12) {
-            if columnVisibility == .detailOnly {
-                Button {
-                    toggleSidebar()
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 13, weight: .semibold))
+        managementTopBar {
+            workspaceSwitcher
+            workspaceSettingsMenu
+            Divider().frame(height: 16).opacity(0.45)
+            workspaceTabs
+        } trailing: {
+            switch selectedRoute {
+            case .configurations:
+                runBatchActions
+                runTiledToggleButton
+                if isRunTiled { runTiledColumnStepper }
+                Button(action: beginCreatingRunConfiguration) {
+                    Label("新建配置", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
+            case .projects:
+                Button(action: runCoordinator.refreshProjects) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 34, height: 34)
-                        .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.border))
+                        .frame(width: 27, height: 27)
+                        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
                 }
                 .buttonStyle(.plain)
-                .blocksWindowFillDoubleClick()
-                .help("展开侧边栏 (⌘\\)")
-                .accessibilityLabel("展开侧边栏")
-            }
-            HStack(spacing: 12) {
-                workspaceSwitcher
-                workspaceSettingsMenu
-            }
-            .blocksWindowFillDoubleClick()
-            Spacer(minLength: 0)
-            HStack(spacing: 8) {
-                Button {
-                    requestRoute(.terminalStage)
-                } label: {
-                    Label("返回终端", systemImage: "terminal")
+                .disabled(projectsModel.isRefreshingProjects)
+                .help("刷新项目状态")
+                .accessibilityLabel("刷新项目状态")
+
+                Button(action: chooseProjectDirectories) {
+                    Label("添加项目", systemImage: "plus")
                 }
-                .buttonStyle(.bordered)
-                .help("返回终端舞台查看活跃会话")
-                if selectedRoute == .configurations {
-                    runBatchActions
-                    Button(action: beginCreatingRunConfiguration) {
-                        Label("新建运行配置", systemImage: "plus")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
-                    runTiledToggleButton
-                    if isRunTiled { runTiledColumnStepper }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .focused($projectAddIsFocused)
+                .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
+            case .accounts:
+                Button(action: beginAddingWorkspaceAccount) {
+                    Label("添加账号", systemImage: "plus")
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
+            default:
+                EmptyView()
             }
-            .fixedSize()
-            .blocksWindowFillDoubleClick()
+            returnToTerminalTopBarButton
         }
-        .controlSize(.large)
-        .padding(.leading, topBarLeadingPadding(base: 24))
-        .padding(.trailing, 24)
-        .padding(.top, 22)
-        .padding(.bottom, 16)
     }
 
     var runTiledToggleButton: some View {
@@ -67,31 +67,28 @@ extension ContentView {
             Label(isRunTiled ? "列表" : "平铺", systemImage: isRunTiled ? "list.bullet" : "square.grid.2x2")
         }
         .buttonStyle(.bordered)
+        .controlSize(.small)
         .help(isRunTiled ? "恢复运行配置列表与详情" : "平铺所有运行配置（同时查看多个终端）")
         .accessibilityLabel(isRunTiled ? "恢复运行配置列表与详情" : "平铺所有运行配置")
     }
 
     var runTiledColumnStepper: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "square.grid.3x2")
-                .foregroundStyle(.secondary)
-            Text("每行").font(.callout).foregroundStyle(.secondary)
+        HStack(spacing: 4) {
+            Text("列").font(.caption).foregroundStyle(.secondary)
             Stepper(value: $runTiledCardsPerRow, in: runTiledMinimumCardsPerRow...runTiledMaximumCardsPerRow) {
                 Text("\(tiledColumnCount)")
-                    .font(.callout.monospacedDigit())
-                    .frame(minWidth: 14)
+                    .font(.caption.monospacedDigit())
+                    .frame(minWidth: 12)
             }
             .fixedSize()
-            Text("个").font(.callout).foregroundStyle(.secondary)
         }
-        .controlSize(.regular)
+        .controlSize(.small)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("每行显示 \(tiledColumnCount) 个运行配置")
     }
 
     var workspaceSwitcher: some View {
-        HStack(spacing: 8) {
-            runConfigurationIcon(size: 22)
+        HStack(spacing: 6) {
             Menu {
                 ForEach(projectsModel.document.workspaces) { workspace in
                     Button {
@@ -104,29 +101,28 @@ extension ContentView {
                 }
             } label: {
                 HStack(spacing: 5) {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(AppTheme.accent)
                     Text(projectsModel.document.workspaces.isEmpty ? "无工作区" : projectsModel.currentWorkspace.name)
-                        .fontWeight(.semibold).lineLimit(1)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(.secondary)
                 }
                 .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .frame(maxWidth: 180)
+            .frame(maxWidth: 160)
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("切换工作区")
-            if projectsModel.currentWorkspace.id == Workspace.defaultWorkspace.id {
-                Text("默认").font(.caption.weight(.medium))
-                    .foregroundStyle(AppTheme.accent)
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(AppTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-            }
         }
-        .padding(.horizontal, 12).frame(height: 44)
-        .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.accent.opacity(0.16)))
+        .padding(.horizontal, 9)
+        .frame(height: 27)
+        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
         .contentShape(Rectangle())
         .disabled(projectsModel.mutationsArePaused)
     }
@@ -156,44 +152,58 @@ extension ContentView {
             }
             .disabled(projectsModel.document.workspaces.isEmpty || runCoordinator.activeDeletion != nil)
         } label: {
-            Label("工作区设置", systemImage: "gearshape")
-                .fontWeight(.medium)
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 12).frame(height: 44)
-                .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.accent.opacity(0.16)))
+            Image(systemName: "gearshape")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 27, height: 27)
+                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        .help("工作区设置")
+        .accessibilityLabel("工作区设置")
         .disabled(projectsModel.mutationsArePaused)
     }
 
     var workspaceTabs: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             workspaceTab(.configurations, title: "运行配置", count: projectsModel.document.runConfigurations.filter {
                 $0.workspaceID == projectsModel.currentWorkspace.id
             }.count, symbol: "play")
             workspaceTab(.projects, title: "项目", count: projectsModel.workspaceRecords.count, symbol: "folder")
             workspaceTab(.accounts, title: "关联账号", count: projectsModel.currentWorkspaceAccounts.count, symbol: "person.2")
         }
+        .padding(2)
+        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(AppTheme.border))
     }
 
     func workspaceTab(_ route: MainRoute, title: String, count: Int, symbol: String) -> some View {
-        Button { requestRoute(route) } label: {
-            Label("\(title) (\(count))", systemImage: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(selectedRoute == route ? AppTheme.accent : Color.primary)
-                .padding(.horizontal, 18).frame(height: 40)
-                .background(selectedRoute == route ? AppTheme.cardRaised : Color.clear)
-                .overlay(alignment: .bottom) {
-                    if selectedRoute == route { Rectangle().fill(AppTheme.accent).frame(height: 2) }
-                }
-                .contentShape(Rectangle())
+        let isSelected = selectedRoute == route
+        return Button { requestRoute(route) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text("\(title)")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text("\(count)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
+            }
+            .foregroundStyle(isSelected ? .white : .primary.opacity(0.85))
+            .padding(.horizontal, 9)
+            .frame(height: 23)
+            .background(
+                isSelected ? AppTheme.accentProminent : Color.clear,
+                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(selectedRoute == route ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     var workspaceEditor: some View {
@@ -231,8 +241,6 @@ extension ContentView {
 
     var runsPage: some View {
         runsPageContent
-        .padding(.horizontal, 24)
-        .padding(.bottom, 24)
         .background(AppTheme.canvas)
         .onAppear {
             selectFirstRunConfigurationIfNeeded()
@@ -306,12 +314,11 @@ extension ContentView {
     @ViewBuilder
     var runsPageContent: some View {
         if let storageError = projectsModel.storageError {
-            VStack {
-                workspaceTabs
-                runStorageErrorView(storageError)
-            }
+            runStorageErrorView(storageError)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else if isRunTiled {
             runTiledContent
+                .padding(12)
         } else {
             GeometryReader { geometry in
                 let totalWidth = geometry.size.width
@@ -339,7 +346,7 @@ extension ContentView {
         runProjectFilterID == nil ? "在工作区保存名称、命令和工作目录；项目关联可选。" : "当前项目尚未保存运行配置。"
     }
 
-    var runSplitHandleWidth: CGFloat { 14 }
+    var runSplitHandleWidth: CGFloat { 6 }
     var runSplitMinimumDetailWidth: CGFloat { 380 }
     var runSplitMinimumListWidth: CGFloat { 360 }
 
@@ -356,12 +363,11 @@ extension ContentView {
     func runSplitHandle(totalWidth: CGFloat) -> some View {
         let isActive = isRunSplitterHovering || runResizeStartWidth != nil
         return ZStack {
-            Color.clear
-            Capsule()
-                .fill(isActive ? AppTheme.accent.opacity(0.55) : Color.primary.opacity(0.12))
-                .frame(width: isActive ? 3 : 1)
+            AppTheme.cardSurface
+            Rectangle()
+                .fill(isActive ? AppTheme.accent.opacity(0.65) : AppTheme.border)
+                .frame(width: isActive ? 2.5 : 1)
                 .frame(maxHeight: .infinity)
-                .padding(.vertical, 2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -552,9 +558,10 @@ extension ContentView {
                 autoFocus: !runSearchIsFocused && !sidebarSearchIsFocused
             )
         }
-        .background(AppTheme.cardRaised)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.12)))
+        .background(AppTheme.terminalCardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(AppTheme.terminalBorder))
+        .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onExitCommand { fullscreenRunConfigurationID = nil }
     }
@@ -589,11 +596,12 @@ extension ContentView {
         }
         .frame(maxWidth: .infinity)
         .frame(height: runTileCardHeight)
-        .background(AppTheme.cardRaised)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .background(AppTheme.terminalCardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.12))
+            RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(AppTheme.terminalBorder)
         }
+        .environment(\.colorScheme, .dark)
         .overlay(alignment: runTileDropAfter ? .trailing : .leading) {
             if isDropTarget {
                 Capsule()
@@ -877,9 +885,10 @@ extension ContentView {
             }
         }
         .frame(width: 300, height: 190)
-        .background(AppTheme.cardRaised)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.45), lineWidth: 1.5))
+        .background(AppTheme.terminalCardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(AppTheme.accent.opacity(0.45), lineWidth: 1.5))
+        .environment(\.colorScheme, .dark)
         .shadow(color: Color.black.opacity(0.28), radius: 14, x: 0, y: 8)
     }
 
@@ -997,13 +1006,10 @@ extension ContentView {
 
     var runConfigurationTable: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                workspaceTabs
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14).padding(.top, 10)
-            Divider().opacity(0.6)
-            runListFilters.padding(14)
+            runListFilters
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            Divider().opacity(0.45)
             if isSelectingRunConfigurations {
                 runSelectionActionBar
             }
@@ -1031,6 +1037,7 @@ extension ContentView {
                     let detailColumnCount = [444.0, 554, 604].filter { availableWidth >= $0 }.count
                     VStack(spacing: 0) {
                         runTableHeader(detailColumnCount: detailColumnCount)
+                        Divider().opacity(0.45)
                         ScrollView(.vertical) {
                             LazyVStack(spacing: 0) {
                                 ForEach(visibleRunConfigurations) { configuration in
@@ -1040,8 +1047,8 @@ extension ContentView {
                         }
                     }
                 }
-                .padding(.horizontal, 14)
             }
+            Divider().opacity(0.45)
             HStack {
                 Text("共 \(visibleRunConfigurations.count) 个运行配置")
                 Spacer()
@@ -1051,11 +1058,13 @@ extension ContentView {
                     Text("\(visibleRunConfigurations.filter { runCoordinator.session(for: $0.id)?.state.isLive == true }.count) 个活动会话")
                 }
             }
-            .font(.caption).foregroundStyle(.secondary)
-            .padding(18)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+            .background(AppTheme.toolbar.opacity(0.65))
         }
-        .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.10)))
+        .background(AppTheme.cardSurface)
     }
 
     var runListFilters: some View {
@@ -1203,7 +1212,9 @@ extension ContentView {
             .disabled(!runCoordinator.canStopBatch(in: visibleRunConfigurations))
             .help(closesTerminals ? "关闭当前筛选结果中的全部就绪终端" : "向当前筛选结果中的活动会话发送 Ctrl+C，保留终端会话")
         }
-        .buttonStyle(.bordered).fixedSize()
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
     }
 
     func runTableHeader(detailColumnCount: Int) -> some View {
@@ -1337,6 +1348,9 @@ extension ContentView {
         .font(.system(size: 12))
         .padding(.horizontal, 12)
         .background(isSelected ? AppTheme.accent.opacity(0.10) : Color.clear)
+        .overlay(alignment: .leading) {
+            if isSelected { Rectangle().fill(AppTheme.accent).frame(width: 2.5) }
+        }
         .overlay(alignment: .bottom) { Divider().opacity(0.45) }
         .contextMenu { runConfigurationMenu(configuration) }
     }
@@ -1378,8 +1392,7 @@ extension ContentView {
         } else {
             ContentUnavailableView("选择一个运行配置", systemImage: "play.rectangle", description: Text("在左侧查看配置，选择后显示详情。"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.10)))
+                .background(AppTheme.cardSurface)
         }
     }
 
@@ -1493,8 +1506,7 @@ extension ContentView {
                 .frame(maxHeight: .infinity)
             }
         }
-        .background(AppTheme.cardRaised, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accent.opacity(0.10)))
+        .background(AppTheme.cardSurface)
         .sheet(item: $expandedTerminalConfiguration) { expandedTerminalView($0) }
     }
 
@@ -1592,38 +1604,51 @@ extension ContentView {
                 Menu { runConfigurationMenu(configuration) } label: { Text("更多") }
                     .fixedSize()
             }
-            .buttonStyle(.bordered).controlSize(.large)
+            .buttonStyle(.bordered).controlSize(.regular)
         }
-        .padding(20)
+        .padding(16)
     }
 
+    @ViewBuilder
     func runSessionSummary(_ configuration: ProjectRunConfiguration) -> some View {
         let session = runCoordinator.session(for: configuration.id)
         let state = session?.state ?? .inactive
-        return TimelineView(.periodic(from: .now, by: 2)) { _ in
-            HStack(spacing: 8) {
-                Circle().fill(configuration.isEnabled ? overviewRunColor(state) : Color.secondary).frame(width: 7, height: 7)
-                if state == .running, let startedAt = session?.startedAt {
-                    Text("运行时间").foregroundStyle(.secondary)
-                    Text(startedAt, style: .timer).monospacedDigit().fixedSize()
-                } else {
-                    Text(configuration.isEnabled ? state.statusTitle : "已禁用").foregroundStyle(.secondary)
-                }
-                if let exitCode = session?.lastExitCode {
-                    Text("配置退出码 \(exitCode)").monospacedDigit().foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Divider().frame(height: 12)
-                Text("内存").foregroundStyle(.secondary)
-                Text(state.isLive ? session?.physicalMemoryBytes.map(byteCount) ?? "未知" : "—").monospacedDigit()
-                Divider().frame(height: 12)
-                Text("端口").foregroundStyle(.secondary)
-                Text(runPortsText(configuration)).monospacedDigit().lineLimit(1)
+        if state.isLive {
+            TimelineView(.periodic(from: .now, by: 2)) { _ in
+                runSessionSummaryBody(configuration: configuration, session: session, state: state)
             }
-            .font(.caption)
-            .padding(.top, 14)
-            .overlay(alignment: .top) { Divider().opacity(0.6) }
+        } else {
+            runSessionSummaryBody(configuration: configuration, session: session, state: state)
         }
+    }
+
+    private func runSessionSummaryBody(
+        configuration: ProjectRunConfiguration,
+        session: ProjectRunSession?,
+        state: ProjectRunSessionState
+    ) -> some View {
+        HStack(spacing: 8) {
+            Circle().fill(configuration.isEnabled ? overviewRunColor(state) : Color.secondary).frame(width: 7, height: 7)
+            if state == .running, let startedAt = session?.startedAt {
+                Text("运行时间").foregroundStyle(.secondary)
+                Text(startedAt, style: .timer).monospacedDigit().fixedSize()
+            } else {
+                Text(configuration.isEnabled ? state.statusTitle : "已禁用").foregroundStyle(.secondary)
+            }
+            if let exitCode = session?.lastExitCode {
+                Text("配置退出码 \(exitCode)").monospacedDigit().foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Divider().frame(height: 12)
+            Text("内存").foregroundStyle(.secondary)
+            Text(state.isLive ? session?.physicalMemoryBytes.map(byteCount) ?? "未知" : "—").monospacedDigit()
+            Divider().frame(height: 12)
+            Text("端口").foregroundStyle(.secondary)
+            Text(runPortsText(configuration)).monospacedDigit().lineLimit(1)
+        }
+        .font(.caption)
+        .padding(.top, 12)
+        .overlay(alignment: .top) { Divider().opacity(0.45) }
     }
 
     @ViewBuilder
@@ -1712,8 +1737,8 @@ extension ContentView {
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.white.opacity(0.75))
-            .padding(.horizontal, 16).frame(height: 42)
-            .background(Color(white: 0.18))
+            .padding(.horizontal, 14).frame(height: 38)
+            .background(AppTheme.terminalHeader)
             if let session, hasOutput, expandedTerminalConfiguration?.id != configuration.id {
                 ProjectTerminalView(terminalView: session.terminalView, autoFocus: !runSearchIsFocused && !sidebarSearchIsFocused)
                     .id(configuration.id)
@@ -1740,11 +1765,12 @@ extension ContentView {
                 .padding(24)
                 .frame(maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
                 .background(AppTheme.terminalCanvas)
-                .environment(\.colorScheme, .dark)
             }
         }
+        .background(AppTheme.terminalCanvas)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.terminalBorder))
+        .environment(\.colorScheme, .dark)
     }
 
     func expandedTerminalView(_ configuration: ProjectRunConfiguration) -> some View {
@@ -1760,7 +1786,9 @@ extension ContentView {
             if let session = runCoordinator.session(for: configuration.id), session.hasTerminal {
                 ProjectTerminalView(terminalView: session.terminalView)
                     .frame(minWidth: 780, minHeight: 480)
+                    .background(AppTheme.terminalCanvas)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .environment(\.colorScheme, .dark)
             } else {
                 ContentUnavailableView("终端会话不可用", systemImage: "terminal")
                     .frame(minWidth: 780, minHeight: 480)
