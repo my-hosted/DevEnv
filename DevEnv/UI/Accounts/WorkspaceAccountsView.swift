@@ -145,7 +145,7 @@ extension ContentView {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 52)
-                        } else {
+                        } else if !accounts.isEmpty {
                             VStack(spacing: 0) {
                                 ForEach(accounts) { account in
                                     workspaceAccountCard(account)

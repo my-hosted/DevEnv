@@ -98,12 +98,23 @@ extension ContentView {
         return runCoordinator.runConfigurations().first { $0.id == id }
     }
 
+    @ViewBuilder
+    private var terminalStageActiveDeletionBanner: some View {
+        if runCoordinator.activeDeletion != nil {
+            activeDeletionBanner
+        }
+    }
+
     var terminalStageView: some View {
         VStack(spacing: 0) {
-            if runCoordinator.activeDeletion != nil {
-                activeDeletionBanner
-            }
             if let storageError = projectsModel.storageError {
+                managementTopBar {
+                    Text("终端舞台")
+                        .font(.system(size: 13.5, weight: .bold))
+                } trailing: {
+                    EmptyView()
+                }
+                terminalStageActiveDeletionBanner
                 runStorageErrorView(storageError)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
@@ -287,6 +298,7 @@ extension ContentView {
             VStack(spacing: 0) {
                 terminalStageSingleHeader(configuration)
                 Divider().opacity(0.4)
+                terminalStageActiveDeletionBanner
 
                 // HStack 稳定包裹终端画布与右侧条件 Inspector 抽屉，展开/收起绝不卸载重建终端
                 HStack(spacing: 0) {
@@ -338,7 +350,7 @@ extension ContentView {
 
         return HStack(spacing: 8) {
             if columnVisibility == .detailOnly {
-                collapsedSidebarExpandButton
+                sidebarExpandTopBarButton
             }
 
             runConfigurationLogo(configuration, size: 24)
@@ -462,6 +474,7 @@ extension ContentView {
             VStack(spacing: 0) {
                 terminalStageSplitHeader(assignment: assignment, primary: primary, secondary: secondary)
                 Divider().opacity(0.4)
+                terminalStageActiveDeletionBanner
 
                 HStack(spacing: 0) {
                     if let fullscreenID = fullscreenRunConfigurationID,
@@ -548,7 +561,7 @@ extension ContentView {
         let activeConfig = activeStageConfiguration ?? primary
         return HStack(spacing: 8) {
             if columnVisibility == .detailOnly {
-                collapsedSidebarExpandButton
+                sidebarExpandTopBarButton
             }
             Text("双屏终端")
                 .font(.system(size: 13.5, weight: .bold))
@@ -767,6 +780,7 @@ extension ContentView {
             VStack(spacing: 0) {
                 terminalStageDirectorHeader(master: master, stackCount: stackConfigs.count)
                 Divider().opacity(0.4)
+                terminalStageActiveDeletionBanner
 
                 HStack(spacing: 0) {
                     GeometryReader { geometry in
@@ -813,7 +827,7 @@ extension ContentView {
 
         return HStack(spacing: 8) {
             if columnVisibility == .detailOnly {
-                collapsedSidebarExpandButton
+                sidebarExpandTopBarButton
             }
             Text("终端导播台")
                 .font(.system(size: 13.5, weight: .bold))
@@ -1065,6 +1079,7 @@ extension ContentView {
                 failedCount: failedCount
             )
             Divider().opacity(0.4)
+            terminalStageActiveDeletionBanner
 
             if let fullscreenConfig = fullscreenStageGridConfiguration(in: gridConfigs) {
                 stageGridFullscreenCard(fullscreenConfig)
@@ -1118,7 +1133,7 @@ extension ContentView {
 
         return HStack(spacing: 8) {
             if columnVisibility == .detailOnly {
-                collapsedSidebarExpandButton
+                sidebarExpandTopBarButton
             }
 
             Text("\(projectsModel.currentWorkspace.name) · 实时终端巡检")
@@ -1412,10 +1427,6 @@ extension ContentView {
             onNext: { performTerminalLogSearch(forward: true) },
             onClose: closeTerminalLogSearch
         )
-    }
-
-    private var collapsedSidebarExpandButton: some View {
-        sidebarExpandTopBarButton
     }
 
     @ViewBuilder
@@ -1950,7 +1961,7 @@ extension ContentView {
             if showsHeader {
                 HStack {
                     if columnVisibility == .detailOnly {
-                        collapsedSidebarExpandButton
+                        sidebarExpandTopBarButton
                     }
                     Text("终端舞台")
                         .font(.system(size: 13.5, weight: .bold))
@@ -1969,6 +1980,7 @@ extension ContentView {
                 .background(AppTheme.toolbar)
 
                 Divider().opacity(0.45)
+                terminalStageActiveDeletionBanner
             }
 
             ContentUnavailableView {

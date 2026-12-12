@@ -3,32 +3,38 @@ import SwiftUI
 
 extension ContentView {
     var activeRunsPage: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let workspaceNameByID = Dictionary(
-                uniqueKeysWithValues: projectsModel.document.workspaces.map { ($0.id, $0.name) }
-            )
-            let items = ActiveRunMonitorProjection.items(
-                configurations: runCoordinator.runConfigurations(),
-                sessionForID: { runCoordinator.session(for: $0) },
-                projectForConfig: { $0.associatedProject(in: projectsModel.records) },
-                workspaceNameForID: { workspaceNameByID[$0] ?? "未知工作区" },
-                bindingsForConfig: { runCoordinator.listenerBindings(for: $0) },
-                repositoryStateForProject: { projectsModel.repositoryState(for: $0) },
-                workspaceFilterID: activeRunsWorkspaceFilterID
-            )
-            let failedItems = ActiveRunMonitorProjection.failedItems(from: items)
-            let liveCount = items.count { $0.session.state.isLive }
+        let workspaceNameByID = Dictionary(
+            uniqueKeysWithValues: projectsModel.document.workspaces.map { ($0.id, $0.name) }
+        )
+        let items = ActiveRunMonitorProjection.items(
+            configurations: runCoordinator.runConfigurations(),
+            sessionForID: { runCoordinator.session(for: $0) },
+            projectForConfig: { $0.associatedProject(in: projectsModel.records) },
+            workspaceNameForID: { workspaceNameByID[$0] ?? "未知工作区" },
+            bindingsForConfig: { runCoordinator.listenerBindings(for: $0) },
+            repositoryStateForProject: { projectsModel.repositoryState(for: $0) },
+            workspaceFilterID: activeRunsWorkspaceFilterID
+        )
+        let failedItems = ActiveRunMonitorProjection.failedItems(from: items)
+        let liveCount = items.count { $0.session.state.isLive }
+        let hasRunningSessions = items.contains { $0.session.state == .running }
 
-            VStack(spacing: 0) {
-                activeRunsTopBar(liveCount: liveCount, failedCount: failedItems.count)
+        return VStack(spacing: 0) {
+            activeRunsTopBar(liveCount: liveCount, failedCount: failedItems.count)
 
-                if !failedItems.isEmpty {
-                    activeRunsFailureBanner(failedItems)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
+            if !failedItems.isEmpty {
+                activeRunsFailureBanner(failedItems)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+            }
+
+            if hasRunningSessions {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    activeRunsTableContainer(items, now: context.date)
                 }
-
-                activeRunsTableContainer(items, now: context.date)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                activeRunsTableContainer(items, now: .now)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }

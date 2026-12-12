@@ -338,6 +338,12 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertFalse(WindowFillToggle.shouldToggle(at: NSPoint(x: 100, y: 515), in: window))
         // 命中侧栏真正空白处：允许双击铺满还原
         XCTAssertTrue(WindowFillToggle.shouldToggle(at: NSPoint(x: 100, y: 200), in: window))
+        // 命中 46pt 顶栏下半区（yFromTop = 36，x > 88）空白处：即使隐藏系统 toolbar 仍支持双击铺满
+        XCTAssertTrue(WindowFillToggle.shouldToggle(at: NSPoint(x: 500, y: 700 - 36), in: window))
+        // 命中 46pt 顶栏内已标记交互区域：绝不误触发窗口缩放
+        let topBarButtonMarker = WindowFillInteractiveRegionView(frame: NSRect(x: 600, y: 700 - 44, width: 90, height: 32))
+        detail.addSubview(topBarButtonMarker)
+        XCTAssertFalse(WindowFillToggle.shouldToggle(at: NSPoint(x: 860, y: 700 - 36), in: window))
         // WindowFillInteractiveRegionView 自身不拦截点击事件
         XCTAssertNil(rowMarker.hitTest(NSPoint(x: 50, y: 15)))
     }

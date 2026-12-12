@@ -81,7 +81,7 @@ enum WindowFillToggle {
     @MainActor
     private static func isInEligibleRegion(_ point: NSPoint, in window: NSWindow, contentView: NSView) -> Bool {
         let yFromTop = contentView.isFlipped ? point.y : contentView.bounds.height - point.y
-        let titlebarHeight = max(contentView.safeAreaInsets.top, window.frame.height - window.contentLayoutRect.height)
+        let titlebarHeight = max(46, contentView.safeAreaInsets.top, window.frame.height - window.contentLayoutRect.height)
         if yFromTop <= titlebarHeight {
             // 顶部左端的窗口交通灯按钮交给系统处理，避免抢占。
             return point.x > 88

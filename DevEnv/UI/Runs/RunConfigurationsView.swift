@@ -189,10 +189,13 @@ extension ContentView {
                     .font(.system(size: 10.5, weight: .semibold))
                 Text("\(title)")
                     .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
                 Text("\(count)")
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
+                    .lineLimit(1)
             }
+            .fixedSize()
             .foregroundStyle(isSelected ? .white : .primary.opacity(0.85))
             .padding(.horizontal, 9)
             .frame(height: 23)
@@ -303,12 +306,30 @@ extension ContentView {
     }
 
     func runStorageErrorView(_ error: String) -> some View {
-        GroupBox {
-            Label("项目记录存储已暂停：\(error)", systemImage: "externaldrive.badge.exclamationmark")
-                .foregroundStyle(.orange)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .foregroundStyle(AppTheme.statusWarning)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("项目记录存储已暂停")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 8)
+            Button("重新创建存储…") {
+                isConfirmingProjectStoreReset = true
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
-        .padding(28)
+        .padding(14)
+        .frame(maxWidth: 720, alignment: .leading)
+        .background(AppTheme.statusWarning.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AppTheme.statusWarning.opacity(0.24)))
+        .padding(24)
     }
 
     @ViewBuilder

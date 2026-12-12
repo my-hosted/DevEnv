@@ -622,12 +622,15 @@ struct ContentView: View {
         } label: {
             Label("返回终端", systemImage: "terminal")
                 .font(.system(size: 11.5, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 9)
                 .frame(height: 27)
                 .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .blocksWindowFillDoubleClick()
         .help("返回终端舞台查看活跃会话")
     }
