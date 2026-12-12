@@ -649,11 +649,29 @@ extension ContentView {
         if configuration.workspaceID != projectsModel.currentWorkspace.id {
             _ = projectsModel.selectWorkspace(configuration.workspaceID)
         }
-        selectedRunConfigurationID = configuration.id
         fullscreenRunConfigurationID = nil
         if exitGridIfNeeded, terminalStageLayout == .grid {
             setTerminalStageLayout(.single)
         }
+        switch terminalStageLayout {
+        case .single, .grid:
+            selectedRunConfigurationID = configuration.id
+        case .split:
+            let current = currentSplitAssignment
+            let updated = TerminalStageSlots.assignSplitSlot(
+                activeSplitSlot,
+                configurationID: configuration.id,
+                current: current
+            )
+            selectedRunConfigurationID = updated.primaryID
+            secondarySplitConfigurationID = updated.secondaryID
+        case .director:
+            let current = currentDirectorAssignment
+            let updated = TerminalStageSlots.promoteToMaster(configuration.id, current: current)
+            selectedRunConfigurationID = updated.masterID
+            directorStackOrder = updated.stackIDs
+        }
+        clearTerminalLogSearchState()
         selectRoute(.terminalStage)
     }
 

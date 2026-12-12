@@ -39,9 +39,11 @@ enum MainRoute: Hashable, CaseIterable, Sendable {
     }
 }
 
-/// 终端舞台布局模式（阶段 1 提供单屏与网格，阶段 2 扩展双屏与导播台）。
+/// 终端舞台四态布局模式（DEC-011: A）：单屏 / 双屏 / 导播台(主+副) / 网格，默认单屏并持久化偏好。
 enum TerminalStageLayout: String, CaseIterable, Sendable {
     case single
+    case split
+    case director
     case grid
 
     static let storageKey = "terminalStageLayout"
@@ -49,6 +51,8 @@ enum TerminalStageLayout: String, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .single: "单屏"
+        case .split: "双屏"
+        case .director: "导播台"
         case .grid: "网格"
         }
     }
@@ -56,6 +60,8 @@ enum TerminalStageLayout: String, CaseIterable, Sendable {
     var systemImage: String {
         switch self {
         case .single: "rectangle"
+        case .split: "rectangle.split.2x1"
+        case .director: "rectangle.rightthird.inset.filled"
         case .grid: "square.grid.2x2"
         }
     }

@@ -53,6 +53,18 @@ struct ContentView: View {
     @State var columnVisibility: NavigationSplitViewVisibility = .all
     @State var isMainWindowFullScreen = false
 
+    // 阶段 2：四态槽位、Inspector 抽屉、账号速查与终端内日志搜索状态
+    @State var secondarySplitConfigurationID: String?
+    @State var activeSplitSlot: TerminalSplitSlot = .primary
+    @State var directorStackOrder: [String] = []
+    @State var isTerminalInspectorVisible = false
+    @State var isShowingAccountQuickPopover = false
+    @State var isTerminalSearchVisible = false
+    @State var terminalSearchQuery = ""
+    @State var terminalSearchCaseSensitive = false
+    @State var terminalSearchCurrentIndex = 0
+    @State var terminalSearchTotalMatches = 0
+
     // 通用与设置状态
     @State var copiedPath: String?
     @State var hoveredPath: String?
@@ -137,6 +149,7 @@ struct ContentView: View {
 
     // 聚焦保护状态（禁止终端抢走输入框与中文 IME 焦点）
     @FocusState var sidebarSearchIsFocused: Bool
+    @FocusState var terminalSearchIsFocused: Bool
     @FocusState var runSearchIsFocused: Bool
     @FocusState var focusedCopyPath: String?
     @FocusState var projectSearchIsFocused: Bool
@@ -162,13 +175,18 @@ struct ContentView: View {
     var body: some View {
         mainContent
             .onChange(of: projectsModel.document.runConfigurations.map(\.id)) { _, ids in
-                if let id = selectedRunConfigurationID, !ids.contains(id) {
+                let idSet = Set(ids)
+                if let id = selectedRunConfigurationID, !idSet.contains(id) {
                     selectedRunConfigurationID = focusedTerminalConfiguration?.id
                 }
-                if let configuration = expandedTerminalConfiguration, !ids.contains(configuration.id) {
+                if let secID = secondarySplitConfigurationID, !idSet.contains(secID) {
+                    secondarySplitConfigurationID = nil
+                }
+                directorStackOrder.removeAll { !idSet.contains($0) }
+                if let configuration = expandedTerminalConfiguration, !idSet.contains(configuration.id) {
                     expandedTerminalConfiguration = nil
                 }
-                if let configuration = editingRunConfiguration, !ids.contains(configuration.id) {
+                if let configuration = editingRunConfiguration, !idSet.contains(configuration.id) {
                     editingRunConfiguration = nil
                     runConfigurationEditorPresentation = nil
                 }
@@ -203,7 +221,7 @@ struct ContentView: View {
             }
     }
 
-    private var mainContent: some View {
+    private var mainContentWithLifecycle: some View {
         navigation
             .frame(minWidth: 1020, minHeight: 680)
             .sheet(isPresented: $isShowingWorkspaceEditor) { workspaceEditor }
@@ -283,75 +301,132 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                 updateRefreshActivity()
             }
-            .onReceive(NotificationCenter.default.publisher(for: .devEnvToggleSidebar)) { _ in
-                toggleSidebar()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .devEnvStatusBarAction)) { notification in
-                guard let rawAction = notification.userInfo?["action"] as? String,
-                      let action = DevEnvStatusBarAction(rawValue: rawAction) else { return }
-                switch action {
-                case .open:
-                    if let configurationID = notification.userInfo?["configurationID"] as? String,
-                       selectWorkspaceForRun(configurationID) {
-                        selectedRunConfigurationID = configurationID
-                        let detailTab = notification.userInfo?["detailTab"] as? String ?? "终端"
-                        if detailTab == "详情" {
-                            isRunDetailVisible = true
-                            runDetailTab = "详情"
-                            selectRoute(.configurations)
-                        } else {
-                            setTerminalStageLayout(.single)
-                            selectRoute(.terminalStage)
-                        }
-                    }
-                case .showRuns:
-                    selectRoute(.terminalStage)
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .devEnvFocusSearch)) { _ in
-                guard runConfigurationEditorPresentation == nil,
-                      renamingProject == nil,
-                      environmentInjectionProject == nil,
-                      !isShowingWorkspaceEditor,
-                      movingTarget == nil,
-                      expandedTerminalConfiguration == nil else { return }
-                switch selectedRoute {
-                case .terminalStage:
-                    if columnVisibility == .detailOnly {
-                        columnVisibility = .all
-                    }
-                    DispatchQueue.main.async { sidebarSearchIsFocused = true }
-                case .configurations:
-                    if isRunTiled {
-                        fullscreenRunConfigurationID = nil
-                        isRunTiled = false
-                        DispatchQueue.main.async { runSearchIsFocused = true }
-                    } else {
-                        runSearchIsFocused = true
-                    }
-                case .projects:
-                    projectSearchIsFocused = true
-                case .portOccupancy:
-                    portSearchIsFocused = true
-                default:
-                    break
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .devEnvRefresh)) { _ in
-                guard runConfigurationEditorPresentation == nil,
-                      renamingProject == nil,
-                      environmentInjectionProject == nil,
-                      !isShowingWorkspaceEditor,
-                      movingTarget == nil,
-                      expandedTerminalConfiguration == nil else { return }
-                refreshCurrentRoute()
-            }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
                 updateRefreshActivity()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { _ in
                 updateRefreshActivity()
             }
+    }
+
+    private var mainContentWithShortcuts: some View {
+        mainContentWithLifecycle
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvToggleSidebar)) { _ in
+                toggleSidebar()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvToggleInspector)) { _ in
+                handleToggleInspectorCommand()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvFocusSidebarSearch)) { _ in
+                handleFocusSidebarSearchCommand()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvSwitchActiveSession)) { notification in
+                handleSwitchActiveSessionCommand(notification)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvStatusBarAction)) { notification in
+                handleStatusBarActionCommand(notification)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvFocusSearch)) { _ in
+                handleFocusSearchCommand()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvRefresh)) { _ in
+                handleRefreshCommand()
+            }
+    }
+
+    private var hasBlockingModalSheet: Bool {
+        runConfigurationEditorPresentation != nil
+            || renamingProject != nil
+            || environmentInjectionProject != nil
+            || isShowingWorkspaceEditor
+            || movingTarget != nil
+    }
+
+    private func handleToggleInspectorCommand() {
+        guard selectedRoute == .terminalStage, !hasBlockingModalSheet else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+            isTerminalInspectorVisible.toggle()
+        }
+    }
+
+    private func handleFocusSidebarSearchCommand() {
+        guard !hasBlockingModalSheet, expandedTerminalConfiguration == nil else { return }
+        if columnVisibility == .detailOnly {
+            columnVisibility = .all
+        }
+        DispatchQueue.main.async { sidebarSearchIsFocused = true }
+    }
+
+    private func handleSwitchActiveSessionCommand(_ notification: Notification) {
+        guard selectedRoute == .terminalStage,
+              !hasBlockingModalSheet,
+              !isAnyTextInputFocused,
+              ProjectTerminalContainerView.shouldStealFocus(from: NSApp.keyWindow?.firstResponder),
+              let index = notification.userInfo?["index"] as? Int else { return }
+        let activeItems = crossWorkspaceActiveSessionItems
+        guard activeItems.indices.contains(index) else { return }
+        focusTerminal(configuration: activeItems[index].configuration, exitGridIfNeeded: false)
+    }
+
+    private func handleStatusBarActionCommand(_ notification: Notification) {
+        guard let rawAction = notification.userInfo?["action"] as? String,
+              let action = DevEnvStatusBarAction(rawValue: rawAction) else { return }
+        switch action {
+        case .open:
+            if let configurationID = notification.userInfo?["configurationID"] as? String,
+               selectWorkspaceForRun(configurationID) {
+                selectedRunConfigurationID = configurationID
+                let detailTab = notification.userInfo?["detailTab"] as? String ?? "终端"
+                if detailTab == "详情" {
+                    isRunDetailVisible = true
+                    runDetailTab = "详情"
+                    selectRoute(.configurations)
+                } else {
+                    setTerminalStageLayout(.single)
+                    selectRoute(.terminalStage)
+                }
+            }
+        case .showRuns:
+            selectRoute(.terminalStage)
+        }
+    }
+
+    private func handleFocusSearchCommand() {
+        guard !hasBlockingModalSheet, expandedTerminalConfiguration == nil else { return }
+        switch selectedRoute {
+        case .terminalStage:
+            if terminalStageLayout == .grid {
+                if columnVisibility == .detailOnly {
+                    columnVisibility = .all
+                }
+                DispatchQueue.main.async { sidebarSearchIsFocused = true }
+            } else {
+                openTerminalLogSearch()
+            }
+        case .configurations:
+            if isRunTiled {
+                fullscreenRunConfigurationID = nil
+                isRunTiled = false
+                DispatchQueue.main.async { runSearchIsFocused = true }
+            } else {
+                runSearchIsFocused = true
+            }
+        case .projects:
+            projectSearchIsFocused = true
+        case .portOccupancy:
+            portSearchIsFocused = true
+        default:
+            break
+        }
+    }
+
+    private func handleRefreshCommand() {
+        guard !hasBlockingModalSheet, expandedTerminalConfiguration == nil else { return }
+        refreshCurrentRoute()
+    }
+
+    private var mainContent: some View {
+        mainContentWithShortcuts
             .sheet(isPresented: $isShowingSettingsExitConfirmation, onDismiss: {
                 pendingRoute = nil
                 pendingTerminalFocus = nil
@@ -618,6 +693,10 @@ struct ContentView: View {
         if route != .configurations {
             isRunTiled = false
             expandedTerminalConfiguration = nil
+        }
+        if route != .terminalStage {
+            isShowingAccountQuickPopover = false
+            clearTerminalLogSearchState()
         }
         if route != .terminalStage && route != .configurations {
             fullscreenRunConfigurationID = nil

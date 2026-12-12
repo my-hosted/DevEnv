@@ -646,11 +646,14 @@ final class ProjectRunProcessSnapshotMonitor {
 @MainActor
 final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     var onInput: ((ArraySlice<UInt8>) -> Void)?
+    var onAutoScrollLockChange: ((Bool) -> Void)?
+    private(set) var isAutoScrollLocked = false
     private static let historyGrowthLines = TerminalOptions.default.scrollback
     private static let maximumHistoryLines = 10_000
     private var historyLines = TerminalOptions.default.scrollback
     private var estimatedOutputRows = 0
     private var currentOutputColumn = 0
+    private var isIgnoringScrollCallbacks = false
 
     override func send(source: TerminalView, data: ArraySlice<UInt8>) {
         onInput?(data)
@@ -658,8 +661,80 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     }
 
     override func dataReceived(slice: ArraySlice<UInt8>) {
+        let shouldPinViewport = isAutoScrollLocked
+        let pinnedTopRow = shouldPinViewport ? terminal.getTopVisibleRow() : nil
+        let previousIgnore = isIgnoringScrollCallbacks
+        isIgnoringScrollCallbacks = true
+        defer { isIgnoringScrollCallbacks = previousIgnore }
         growHistory(for: slice)
         super.dataReceived(slice: slice)
+        if let pinnedTopRow, canScroll {
+            let currentTopRow = terminal.getTopVisibleRow()
+            if currentTopRow > pinnedTopRow {
+                scrollUp(lines: currentTopRow - pinnedTopRow)
+            }
+        }
+    }
+
+    override func scrolled(source: TerminalView, position: Double) {
+        super.scrolled(source: source, position: position)
+        guard !isIgnoringScrollCallbacks else { return }
+        guard canScroll else {
+            if isAutoScrollLocked {
+                updateAutoScrollLock(false)
+            }
+            return
+        }
+        if position < 0.995 {
+            updateAutoScrollLock(true)
+        } else if position >= 0.999 {
+            updateAutoScrollLock(false)
+        }
+    }
+
+    func setAutoScrollLocked(_ locked: Bool, scrollToBottomIfUnlocked: Bool = true) {
+        updateAutoScrollLock(locked)
+        if !locked, scrollToBottomIfUnlocked {
+            scrollToBottom()
+        }
+    }
+
+    func scrollToBottom() {
+        guard canScroll else { return }
+        let previousIgnore = isIgnoringScrollCallbacks
+        isIgnoringScrollCallbacks = true
+        defer { isIgnoringScrollCallbacks = previousIgnore }
+        scroll(toPosition: 1.0)
+    }
+
+    @discardableResult
+    func searchNext(_ term: String, caseSensitive: Bool = false) -> Bool {
+        let trimmed = term
+        guard !trimmed.isEmpty else {
+            clearLogSearch()
+            return false
+        }
+        return findNext(trimmed, options: SearchOptions(caseSensitive: caseSensitive), scrollToResult: true)
+    }
+
+    @discardableResult
+    func searchPrevious(_ term: String, caseSensitive: Bool = false) -> Bool {
+        let trimmed = term
+        guard !trimmed.isEmpty else {
+            clearLogSearch()
+            return false
+        }
+        return findPrevious(trimmed, options: SearchOptions(caseSensitive: caseSensitive), scrollToResult: true)
+    }
+
+    func clearLogSearch() {
+        clearSearch()
+    }
+
+    private func updateAutoScrollLock(_ locked: Bool) {
+        guard isAutoScrollLocked != locked else { return }
+        isAutoScrollLocked = locked
+        onAutoScrollLockChange?(locked)
     }
 
     func resetHistory() {
@@ -667,6 +742,7 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
         estimatedOutputRows = 0
         currentOutputColumn = 0
         terminal.changeHistorySize(historyLines)
+        updateAutoScrollLock(false)
     }
 
     /// 供「复制终端输出」使用：去掉宽字符占位产生的 NUL 和滚动历史首尾的空行，
@@ -1137,6 +1213,8 @@ final class ProjectRunSession: ObservableObject, Identifiable {
     @Published fileprivate(set) var failureAt: Date?
     @Published fileprivate(set) var lastExitCode: Int32?
     @Published fileprivate(set) var hasTerminal = false
+    @Published private(set) var isAutoScrollLocked = false
+    fileprivate var onAutoScrollLockStateChange: (() -> Void)?
     fileprivate var shellID = UUID()
     fileprivate var activityID = UUID()
     fileprivate var executionIsRunning = false
@@ -1163,6 +1241,22 @@ final class ProjectRunSession: ObservableObject, Identifiable {
         id = configurationID
         terminalView = engine.terminalView
         self.engine = engine
+        if let terminal = engine.terminalView as? AdaptiveProjectRunTerminalView {
+            terminal.onAutoScrollLockChange = { [weak self] locked in
+                guard let self else { return }
+                self.isAutoScrollLocked = locked
+                self.onAutoScrollLockStateChange?()
+            }
+        }
+    }
+
+    func setAutoScrollLocked(_ locked: Bool) {
+        if let terminal = terminalView as? AdaptiveProjectRunTerminalView {
+            terminal.setAutoScrollLocked(locked, scrollToBottomIfUnlocked: true)
+        } else if isAutoScrollLocked != locked {
+            isAutoScrollLocked = locked
+            onAutoScrollLockStateChange?()
+        }
     }
 }
 
@@ -2464,6 +2558,9 @@ final class ProjectRunCoordinator: ObservableObject {
 
     private func makeSession(for configurationID: String) -> ProjectRunSession {
         let session = ProjectRunSession(configurationID: configurationID, engine: makeEngine())
+        session.onAutoScrollLockStateChange = { [weak self] in
+            self?.objectWillChange.send()
+        }
         session.engine.onUserInterrupt = { [weak self, weak session] in
             guard let self, let session, session.state.isLive, !session.isClosing else { return }
             session.pendingLaunch = nil

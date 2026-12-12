@@ -3,24 +3,69 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension ContentView {
-    /// 终端舞台当前展示的目标运行配置（优先使用选中项，否则解析最近活跃会话或首个配置）。
+    var isAnyTextInputFocused: Bool {
+        sidebarSearchIsFocused
+            || terminalSearchIsFocused
+            || runSearchIsFocused
+            || projectSearchIsFocused
+            || portSearchIsFocused
+    }
+
+    /// 终端舞台当前主聚焦配置。
     var focusedTerminalConfiguration: ProjectRunConfiguration? {
         let allConfigs = runCoordinator.runConfigurations()
         guard let targetID = WorkspaceTreeProjection.resolveFocusedConfigurationID(
             currentSelection: selectedRunConfigurationID,
             currentWorkspaceID: projectsModel.currentWorkspace.id,
             allConfigurations: allConfigs,
-            isLiveOrFailed: { id in
-                guard let session = runCoordinator.session(for: id) else { return false }
-                return session.state.isLive || session.failureMessage != nil
-            }
+            isLiveOrFailed: isConfigurationLiveOrFailed
         ) else {
             return nil
         }
         return allConfigs.first { $0.id == targetID }
     }
 
-    /// 跨工作区活跃/异常会话（供底部活跃会话秒切条使用）。
+    /// 当前双屏槽位解析结果（严格单宿主去重）。
+    var currentSplitAssignment: TerminalSplitAssignment {
+        TerminalStageSlots.resolveSplit(
+            primaryID: selectedRunConfigurationID,
+            secondaryID: secondarySplitConfigurationID,
+            currentWorkspaceID: projectsModel.currentWorkspace.id,
+            allConfigurations: runCoordinator.runConfigurations(),
+            isLiveOrFailed: isConfigurationLiveOrFailed
+        )
+    }
+
+    /// 当前导播台主/副槽位解析结果（严格单宿主去重，副屏最多 3 路）。
+    var currentDirectorAssignment: TerminalDirectorAssignment {
+        TerminalStageSlots.resolveDirector(
+            masterID: selectedRunConfigurationID,
+            preferredStackIDs: directorStackOrder,
+            currentWorkspaceID: projectsModel.currentWorkspace.id,
+            allConfigurations: runCoordinator.runConfigurations(),
+            isLiveOrFailed: isConfigurationLiveOrFailed,
+            maxStackCount: 3
+        )
+    }
+
+    /// 当前用于 Inspector 抽屉、日志搜索与账号速查的激活配置（双屏模式下跟随当前激活窗格）。
+    var activeStageConfiguration: ProjectRunConfiguration? {
+        let allConfigs = runCoordinator.runConfigurations()
+        switch terminalStageLayout {
+        case .split:
+            let assignment = currentSplitAssignment
+            let targetID = activeSplitSlot == .secondary
+                ? (assignment.secondaryID ?? assignment.primaryID)
+                : assignment.primaryID
+            return targetID.flatMap { id in allConfigs.first { $0.id == id } }
+        case .director:
+            return currentDirectorAssignment.masterID.flatMap { id in allConfigs.first { $0.id == id } }
+        case .single, .grid:
+            return focusedTerminalConfiguration
+        }
+    }
+
+    /// 跨工作区活跃/异常会话（供底部活跃会话秒切条与 ⌘1–⌘9 使用）。
     var crossWorkspaceActiveSessionItems: [ActiveRunMonitorItem] {
         let workspaceNameByID = Dictionary(
             uniqueKeysWithValues: projectsModel.document.workspaces.map { ($0.id, $0.name) }
@@ -43,6 +88,16 @@ extension ContentView {
         return RunTileOrder.arrange(base, storedOrder: runTileOrder)
     }
 
+    private func isConfigurationLiveOrFailed(_ configurationID: String) -> Bool {
+        guard let session = runCoordinator.session(for: configurationID) else { return false }
+        return session.state.isLive || session.failureMessage != nil
+    }
+
+    private func configurationByID(_ id: String?) -> ProjectRunConfiguration? {
+        guard let id else { return nil }
+        return runCoordinator.runConfigurations().first { $0.id == id }
+    }
+
     var terminalStageView: some View {
         VStack(spacing: 0) {
             if runCoordinator.activeDeletion != nil {
@@ -51,10 +106,17 @@ extension ContentView {
             if let storageError = projectsModel.storageError {
                 runStorageErrorView(storageError)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else if terminalStageLayout == .grid {
-                terminalStageGridContent
             } else {
-                terminalStageSingleContent
+                switch terminalStageLayout {
+                case .single:
+                    terminalStageSingleContent
+                case .split:
+                    terminalStageSplitContent
+                case .director:
+                    terminalStageDirectorContent
+                case .grid:
+                    terminalStageGridContent
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -83,9 +145,111 @@ extension ContentView {
                 self.fullscreenRunConfigurationID = nil
             }
         }
+        .onChange(of: terminalSearchQuery) { _, _ in
+            performTerminalLogSearch(forward: true, resetIndex: true)
+        }
+        .onChange(of: terminalSearchCaseSensitive) { _, _ in
+            performTerminalLogSearch(forward: true, resetIndex: true)
+        }
+        .onChange(of: terminalStageLayout) { _, newLayout in
+            fullscreenRunConfigurationID = nil
+            if newLayout == .grid {
+                clearTerminalLogSearchState()
+            } else if isTerminalSearchVisible {
+                performTerminalLogSearch(forward: true, resetIndex: true)
+            }
+        }
+        .onChange(of: activeSplitSlot) { oldSlot, _ in
+            guard terminalStageLayout == .split else { return }
+            let assignment = currentSplitAssignment
+            let previousID = oldSlot == .secondary ? assignment.secondaryID : assignment.primaryID
+            if let previousID,
+               let oldTerminal = runCoordinator.session(for: previousID)?.terminalView as? AdaptiveProjectRunTerminalView {
+                oldTerminal.clearLogSearch()
+            }
+            if isTerminalSearchVisible {
+                performTerminalLogSearch(forward: true, resetIndex: true)
+            }
+        }
     }
 
-    // MARK: - 单屏专注终端态
+    // MARK: - 终端内日志搜索逻辑（SwiftTerm 1.11.2 公开 API）
+
+    func openTerminalLogSearch() {
+        guard activeStageConfiguration != nil else { return }
+        isTerminalSearchVisible = true
+        if !terminalSearchQuery.isEmpty {
+            performTerminalLogSearch(forward: true, resetIndex: true)
+        }
+        DispatchQueue.main.async {
+            terminalSearchIsFocused = true
+        }
+    }
+
+    func closeTerminalLogSearch() {
+        if let config = activeStageConfiguration,
+           let terminal = runCoordinator.session(for: config.id)?.terminalView as? AdaptiveProjectRunTerminalView {
+            terminal.clearLogSearch()
+        }
+        isTerminalSearchVisible = false
+        terminalSearchIsFocused = false
+        terminalSearchCurrentIndex = 0
+        terminalSearchTotalMatches = 0
+    }
+
+    func clearTerminalLogSearchState() {
+        if isTerminalSearchVisible {
+            closeTerminalLogSearch()
+        } else {
+            terminalSearchCurrentIndex = 0
+            terminalSearchTotalMatches = 0
+        }
+    }
+
+    func performTerminalLogSearch(forward: Bool, resetIndex: Bool = false) {
+        guard let config = activeStageConfiguration,
+              let terminal = runCoordinator.session(for: config.id)?.terminalView as? AdaptiveProjectRunTerminalView else {
+            terminalSearchTotalMatches = 0
+            terminalSearchCurrentIndex = 0
+            return
+        }
+        let query = terminalSearchQuery
+        guard !query.isEmpty else {
+            terminal.clearLogSearch()
+            terminalSearchTotalMatches = 0
+            terminalSearchCurrentIndex = 0
+            return
+        }
+        let bufferText = terminal.copyableBufferText()
+        let total = TerminalBufferSearchHelper.matchCount(
+            in: bufferText,
+            query: query,
+            caseSensitive: terminalSearchCaseSensitive
+        )
+        terminalSearchTotalMatches = total
+        if resetIndex {
+            terminal.clearLogSearch()
+        }
+        let found = forward
+            ? terminal.searchNext(query, caseSensitive: terminalSearchCaseSensitive)
+            : terminal.searchPrevious(query, caseSensitive: terminalSearchCaseSensitive)
+        if found && total > 0 {
+            terminalSearchCurrentIndex = resetIndex
+                ? 1
+                : TerminalBufferSearchHelper.stepIndex(
+                    current: terminalSearchCurrentIndex,
+                    total: total,
+                    forward: forward
+                )
+        } else if found {
+            terminalSearchTotalMatches = max(total, 1)
+            terminalSearchCurrentIndex = 1
+        } else {
+            terminalSearchCurrentIndex = 0
+        }
+    }
+
+    // MARK: - 模式 1：单屏专注终端态
 
     @ViewBuilder
     private var terminalStageSingleContent: some View {
@@ -94,16 +258,31 @@ extension ContentView {
                 terminalStageSingleHeader(configuration)
                 Divider().opacity(0.4)
 
-                // 纯净深炭高对比终端画布（浅/深色外框下均强制暗色配色，确保 Rust Logo 与控件高对比）
-                VStack(spacing: 0) {
-                    if let failure = runCoordinator.session(for: configuration.id)?.failureMessage {
-                        terminalFailureInlineBanner(configuration: configuration, message: failure)
+                // HStack 稳定包裹终端画布与右侧条件 Inspector 抽屉，展开/收起绝不卸载重建终端
+                HStack(spacing: 0) {
+                    ZStack(alignment: .topTrailing) {
+                        VStack(spacing: 0) {
+                            if let failure = runCoordinator.session(for: configuration.id)?.failureMessage {
+                                terminalFailureInlineBanner(configuration: configuration, message: failure)
+                            }
+                            terminalStageCanvas(configuration, autoFocus: !isAnyTextInputFocused)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .background(AppTheme.terminalCanvas)
+                        .environment(\.colorScheme, .dark)
+
+                        if isTerminalSearchVisible {
+                            floatingTerminalSearchBar
+                                .padding(.top, 10)
+                                .padding(.trailing, 14)
+                        }
                     }
-                    terminalStageCanvas(configuration)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if isTerminalInspectorVisible {
+                        terminalInspectorDrawer(configuration)
+                    }
                 }
-                .background(AppTheme.terminalCanvas)
-                .environment(\.colorScheme, .dark)
 
                 Divider().opacity(0.4)
                 terminalStageSessionStrip(focusedConfiguration: configuration)
@@ -129,19 +308,7 @@ extension ContentView {
 
         return HStack(spacing: 8) {
             if columnVisibility == .detailOnly {
-                Button {
-                    toggleSidebar()
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .blocksWindowFillDoubleClick()
-                .help("展开侧边栏 (⌘\\)")
-                .accessibilityLabel("展开侧边栏")
+                collapsedSidebarExpandButton
             }
 
             runConfigurationLogo(configuration, size: 24)
@@ -152,33 +319,7 @@ extension ContentView {
                         .font(.system(size: 13.5, weight: .bold))
                         .lineLimit(1)
                     projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
-                    if let webURL = configuration.webURL, !webURL.isEmpty {
-                        Button {
-                            _ = runCoordinator.openWebPage(for: configuration)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "globe")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text(ports.first.map { ":\($0)" } ?? "打开网页")
-                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            }
-                            .foregroundStyle(AppTheme.accent)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(AppTheme.accent.opacity(0.11), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .blocksWindowFillDoubleClick()
-                        .disabled(!runCoordinator.canOpenWebPage(for: configuration))
-                        .help("在默认浏览器打开：\(webURL)")
-                    } else if let firstPort = ports.first {
-                        Text(":\(firstPort)")
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(AppTheme.accent)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(AppTheme.accent.opacity(0.10), in: Capsule())
-                    }
+                    stageWebOrPortBadge(configuration: configuration, ports: ports)
                 }
                 if let workspaceName {
                     let projectPart = project.map { " / \($0.title)" } ?? (configuration.projectID == nil ? " · 独立运行" : " · \(configuration.missingProjectTitle)")
@@ -191,38 +332,14 @@ extension ContentView {
 
             Spacer(minLength: 8)
 
-            // 核心生命周期控制
-            HStack(spacing: 8) {
-                if state.isLive {
-                    Button {
-                        runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
-                    } label: {
-                        Label(state.stopActionTitle, systemImage: state.stopActionSymbol)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(AppTheme.statusError)
-                            .padding(.horizontal, 9)
-                            .frame(height: 27)
-                            .background(AppTheme.statusError.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.statusError.opacity(0.24)))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canStop)
-                    .help(state == .ready ? "关闭终端" : "发送 Ctrl+C 停止命令并保留交互终端")
-                } else {
-                    Button {
-                        run(configuration, project: project)
-                    } label: {
-                        Label("启动", systemImage: "play.fill")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .frame(height: 27)
-                            .background(AppTheme.accentProminent, in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canStart)
-                    .help("启动运行配置")
-                }
+            HStack(spacing: 6) {
+                stagePrimaryRunButton(
+                    configuration: configuration,
+                    project: project,
+                    state: state,
+                    canStart: canStart,
+                    canStop: canStop
+                )
 
                 stageHeaderIconButton(
                     systemImage: "arrow.clockwise",
@@ -235,21 +352,35 @@ extension ContentView {
 
                 Divider().frame(height: 16).opacity(0.5)
 
+                // 终端内搜日志 (⌘F)
+                stageHeaderTogglePill(
+                    title: "搜日志",
+                    systemImage: "magnifyingglass",
+                    isActive: isTerminalSearchVisible,
+                    tint: AppTheme.accent,
+                    disabled: !hasOutput
+                ) {
+                    if isTerminalSearchVisible {
+                        closeTerminalLogSearch()
+                    } else {
+                        openTerminalLogSearch()
+                    }
+                }
+                .help("在终端缓冲区搜索日志 (⌘F)")
+
+                // 自动滚动 / 暂停跟随锁
+                stageAutoScrollButton(session: session, hasOutput: hasOutput)
+
+                // 🔑 账号速查 Popover
+                stageAccountQuickButton(forWorkspaceID: configuration.workspaceID)
+
                 stageHeaderIconButton(
                     systemImage: "doc.on.doc",
                     help: "复制全部终端输出（有选中内容时复制选中）",
                     accessibilityLabel: "复制终端输出",
                     disabled: !hasOutput || terminal == nil
                 ) {
-                    guard let terminal else { return }
-                    if terminal.selectedRange().length > 0 {
-                        terminal.copy(terminal)
-                    } else {
-                        let text = terminal.copyableBufferText()
-                        guard !text.isEmpty else { return }
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(text, forType: .string)
-                    }
+                    copyTerminalOutput(terminal)
                 }
 
                 stageHeaderIconButton(
@@ -272,23 +403,9 @@ extension ContentView {
                     }
                 }
 
-                Menu {
-                    runConfigurationMenu(configuration)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 27, height: 27)
-                        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .frame(width: 27, height: 27)
-                .help("更多配置操作")
-                .accessibilityLabel("\(configuration.name) 的更多操作")
+                stageMoreActionsMenu(configuration)
+
+                stageInspectorToggleButton
 
                 Divider().frame(height: 16).opacity(0.5)
 
@@ -302,211 +419,606 @@ extension ContentView {
         .background(AppTheme.toolbar)
     }
 
-    private func terminalFailureInlineBanner(configuration: ProjectRunConfiguration, message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(AppTheme.statusError)
-            Text(message)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(2)
-                .textSelection(.enabled)
-            Spacer(minLength: 8)
-            Button("重新启动") {
-                run(configuration, project: configuration.associatedProject(in: projectsModel.records))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(!configuration.isEnabled)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(AppTheme.statusError.opacity(0.18))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(AppTheme.statusError.opacity(0.32)).frame(height: 1)
-        }
-    }
+    // MARK: - 模式 2：双屏并排终端态（Split）
 
     @ViewBuilder
-    private func terminalStageCanvas(_ configuration: ProjectRunConfiguration) -> some View {
-        let session = runCoordinator.session(for: configuration.id)
-        let hasOutput = session?.hasTerminal == true
-        let project = configuration.associatedProject(in: projectsModel.records)
-        let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
-        let isAnySearchFocused = sidebarSearchIsFocused || runSearchIsFocused || projectSearchIsFocused || portSearchIsFocused
+    private var terminalStageSplitContent: some View {
+        let assignment = currentSplitAssignment
+        if let primary = configurationByID(assignment.primaryID) {
+            let secondary = configurationByID(assignment.secondaryID)
+            let inspectorTarget = activeStageConfiguration ?? primary
 
-        if let session, hasOutput {
-            ProjectTerminalView(terminalView: session.terminalView, autoFocus: !isAnySearchFocused)
-                .id(configuration.id)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityLabel("运行配置 \(configuration.name) 的终端")
-        } else {
-            VStack(spacing: 14) {
-                runConfigurationLogo(configuration, size: 46)
-                Text(configuration.name)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.92))
-                Text(configuration.command)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.62))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                    .lineLimit(2)
-                    .textSelection(.enabled)
-                Text("终端会话尚未启动。点击「启动运行」执行配置命令，或直接打开空闲交互终端。")
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.54))
-                    .multilineTextAlignment(.center)
-                HStack(spacing: 10) {
-                    Button {
-                        run(configuration, project: project)
-                    } label: {
-                        Label("启动运行", systemImage: "play.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!configuration.isEnabled || projectUnavailable)
+            VStack(spacing: 0) {
+                terminalStageSplitHeader(assignment: assignment, primary: primary, secondary: secondary)
+                Divider().opacity(0.4)
 
-                    Button {
-                        sidebarSearchIsFocused = false
-                        runSearchIsFocused = false
-                        runCoordinator.openTerminal(configuration)
-                    } label: {
-                        Label("打开空闲终端", systemImage: "terminal")
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!configuration.isEnabled || projectUnavailable)
-                }
-            }
-            .padding(28)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AppTheme.terminalCanvas)
-        }
-    }
-
-    @ViewBuilder
-    private func terminalStageSessionStrip(focusedConfiguration: ProjectRunConfiguration) -> some View {
-        let session = runCoordinator.session(for: focusedConfiguration.id)
-        let state = session?.state ?? .inactive
-
-        // 仅在存在活动会话时按 2 秒刷新内存与计时，空闲态零周期重绘（REV-007）
-        if state.isLive {
-            TimelineView(.periodic(from: .now, by: 2)) { _ in
-                terminalStageSessionStripBody(focusedConfiguration: focusedConfiguration, session: session, state: state)
-            }
-        } else {
-            terminalStageSessionStripBody(focusedConfiguration: focusedConfiguration, session: session, state: state)
-        }
-    }
-
-    private func terminalStageSessionStripBody(
-        focusedConfiguration: ProjectRunConfiguration,
-        session: ProjectRunSession?,
-        state: ProjectRunSessionState
-    ) -> some View {
-        let activeItems = crossWorkspaceActiveSessionItems
-        return HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    if activeItems.isEmpty {
-                        Text("暂无活跃终端会话")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.48))
+                HStack(spacing: 0) {
+                    if let fullscreenID = fullscreenRunConfigurationID,
+                       let zoomed = configurationByID(fullscreenID),
+                       fullscreenID == primary.id || fullscreenID == secondary?.id {
+                        splitPaneCard(
+                            configuration: zoomed,
+                            slot: fullscreenID == secondary?.id ? .secondary : .primary,
+                            isFocusedPane: true,
+                            isZoomed: true,
+                            assignment: assignment
+                        )
+                        .onExitCommand { fullscreenRunConfigurationID = nil }
+                    } else if let secondary {
+                        HStack(spacing: 1) {
+                            splitPaneCard(
+                                configuration: primary,
+                                slot: .primary,
+                                isFocusedPane: activeSplitSlot == .primary,
+                                isZoomed: false,
+                                assignment: assignment
+                            )
+                            Rectangle()
+                                .fill(AppTheme.accent.opacity(0.24))
+                                .frame(width: 1)
+                            splitPaneCard(
+                                configuration: secondary,
+                                slot: .secondary,
+                                isFocusedPane: activeSplitSlot == .secondary,
+                                isZoomed: false,
+                                assignment: assignment
+                            )
+                        }
+                        .background(AppTheme.terminalCanvas)
                     } else {
-                        ForEach(activeItems) { item in
-                            terminalSessionStripPill(
-                                item: item,
-                                isSelected: item.configuration.id == focusedConfiguration.id
+                        // 仅存在 1 个配置时优雅展示单屏并提示新建
+                        VStack(spacing: 0) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "rectangle.split.2x1")
+                                    .foregroundStyle(AppTheme.accent)
+                                Text("当前仅有 1 个运行配置，再新建一个配置即可开启左右双屏并排查看。")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.75))
+                                Spacer()
+                                Button("新建配置", action: beginCreatingRunConfiguration)
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(projectsModel.mutationsArePaused)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(AppTheme.terminalHeader)
+                            .environment(\.colorScheme, .dark)
+
+                            splitPaneCard(
+                                configuration: primary,
+                                slot: .primary,
+                                isFocusedPane: true,
+                                isZoomed: false,
+                                assignment: assignment
                             )
                         }
                     }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Divider().frame(height: 14).overlay(Color.white.opacity(0.16))
+                    if isTerminalInspectorVisible {
+                        terminalInspectorDrawer(inspectorTarget)
+                    }
+                }
 
-            HStack(spacing: 10) {
-                if state == .running, let startedAt = session?.startedAt {
-                    Text(startedAt, style: .timer)
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.75))
-                } else {
-                    Text(focusedConfiguration.isEnabled ? state.statusTitle : "已禁用")
-                        .foregroundStyle(.white.opacity(0.55))
-                }
-                if state.isLive, let bytes = session?.physicalMemoryBytes {
-                    Text(byteCount(bytes))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.65))
-                }
-                if let exitCode = session?.lastExitCode {
-                    Text("exit \(exitCode)")
-                        .monospacedDigit()
-                        .foregroundStyle(exitCode == 0 ? .white.opacity(0.5) : AppTheme.statusError)
-                }
+                Divider().opacity(0.4)
+                terminalStageSessionStrip(focusedConfiguration: inspectorTarget)
+                    .environment(\.colorScheme, .dark)
             }
-            .font(.system(size: 11, design: .monospaced))
-            .fixedSize()
+        } else {
+            terminalStageEmptyWorkspaceView(showsHeader: true)
         }
-        .padding(.horizontal, 12)
-        .frame(height: 34)
-        .background(AppTheme.terminalFooter)
     }
 
-    private func terminalSessionStripPill(item: ActiveRunMonitorItem, isSelected: Bool) -> some View {
-        let firstPort = item.bindings?.map(\.port).min()
-        let showsWorkspaceTag = item.configuration.workspaceID != projectsModel.currentWorkspace.id
-        return Button {
-            focusTerminal(configuration: item.configuration, exitGridIfNeeded: true)
-        } label: {
-            HStack(spacing: 5) {
-                runConfigurationLogo(item.configuration, size: 14)
-                Text(item.configuration.name)
-                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(item.hasFailure ? AppTheme.statusError : (isSelected ? .white : .white.opacity(0.78)))
-                    .lineLimit(1)
-                if showsWorkspaceTag {
-                    Text(item.workspaceName)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
+    private func terminalStageSplitHeader(
+        assignment: TerminalSplitAssignment,
+        primary: ProjectRunConfiguration,
+        secondary: ProjectRunConfiguration?
+    ) -> some View {
+        let activeConfig = activeStageConfiguration ?? primary
+        return HStack(spacing: 8) {
+            if columnVisibility == .detailOnly {
+                collapsedSidebarExpandButton
+            }
+            Text("双屏终端")
+                .font(.system(size: 13.5, weight: .bold))
+            Text("\(primary.name)\(secondary.map { "  |  \($0.name)" } ?? "")")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                if secondary != nil {
+                    Button {
+                        let swapped = TerminalStageSlots.swapSplit(assignment)
+                        selectedRunConfigurationID = swapped.primaryID
+                        secondarySplitConfigurationID = swapped.secondaryID
+                        fullscreenRunConfigurationID = nil
+                        clearTerminalLogSearchState()
+                    } label: {
+                        Label("左右互换", systemImage: "arrow.left.arrow.right")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 9)
+                            .frame(height: 27)
+                            .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
+                    }
+                    .buttonStyle(.plain)
+                    .help("原子互换左右两个终端窗格")
                 }
-                if item.hasFailure {
-                    Circle().fill(AppTheme.statusError).frame(width: 5.5, height: 5.5)
-                } else if let firstPort {
+
+                stageAccountQuickButton(forWorkspaceID: activeConfig.workspaceID)
+                stageInspectorToggleButton
+                Divider().frame(height: 16).opacity(0.5)
+                terminalStageLayoutPicker
+            }
+            .blocksWindowFillDoubleClick()
+        }
+        .padding(.leading, topBarLeadingPadding(base: 14))
+        .padding(.trailing, 14)
+        .frame(height: 46)
+        .background(AppTheme.toolbar)
+    }
+
+    private func splitPaneCard(
+        configuration: ProjectRunConfiguration,
+        slot: TerminalSplitSlot,
+        isFocusedPane: Bool,
+        isZoomed: Bool,
+        assignment: TerminalSplitAssignment
+    ) -> some View {
+        let session = runCoordinator.session(for: configuration.id)
+        let state = session?.state ?? .inactive
+        let hasFailure = session?.failureMessage != nil
+        let hasOutput = session?.hasTerminal == true
+        let project = configuration.associatedProject(in: projectsModel.records)
+        let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
+        let canStart = state.canStart && configuration.isEnabled && !projectUnavailable
+        let canStop = state.isLive && session?.isClosing != true
+        let canRestart = state.canRestart && configuration.isEnabled && !projectUnavailable && session?.isClosing != true
+        let ports = runListeningPorts(configuration)
+        let terminal = session?.terminalView as? AdaptiveProjectRunTerminalView
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                runConfigurationLogo(configuration, size: 18)
+                Menu {
+                    ForEach(runCoordinator.runConfigurations()) { candidate in
+                        Button {
+                            let updated = TerminalStageSlots.assignSplitSlot(
+                                slot,
+                                configurationID: candidate.id,
+                                current: assignment
+                            )
+                            selectedRunConfigurationID = updated.primaryID
+                            secondarySplitConfigurationID = updated.secondaryID
+                            activeSplitSlot = slot
+                            fullscreenRunConfigurationID = nil
+                            clearTerminalLogSearchState()
+                        } label: {
+                            if candidate.id == configuration.id {
+                                Label(candidate.name, systemImage: "checkmark")
+                            } else {
+                                Text(candidate.name)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(configuration.name)
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+
+                Circle()
+                    .fill(hasFailure ? AppTheme.statusError : overviewRunColor(state))
+                    .frame(width: 6.5, height: 6.5)
+
+                if let firstPort = ports.first {
                     Text(":\(firstPort)")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(AppTheme.accent)
-                } else if item.session.state == .ready {
-                    Circle().fill(AppTheme.statusReady).frame(width: 5.5, height: 5.5)
-                } else if item.session.state == .running {
-                    Circle().fill(AppTheme.statusRunning).frame(width: 5.5, height: 5.5)
+                }
+
+                Spacer(minLength: 4)
+
+                if configuration.webURL?.isEmpty == false {
+                    stageDarkIconButton("globe", tint: AppTheme.accent, disabled: !runCoordinator.canOpenWebPage(for: configuration), help: "打开网页") {
+                        _ = runCoordinator.openWebPage(for: configuration)
+                    }
+                }
+
+                stageDarkIconButton(
+                    session?.isAutoScrollLocked == true ? "arrow.down.to.line" : "arrow.down",
+                    tint: session?.isAutoScrollLocked == true ? AppTheme.statusWarning : AppTheme.statusRunning,
+                    disabled: !hasOutput,
+                    help: session?.isAutoScrollLocked == true ? "已暂停自动跟随，点击滚到底部恢复" : "正在自动跟随最新输出，点击暂停锁定"
+                ) {
+                    session?.setAutoScrollLocked(!(session?.isAutoScrollLocked ?? false))
+                }
+
+                stageDarkIconButton("magnifyingglass", tint: (isFocusedPane && isTerminalSearchVisible) ? AppTheme.accent : .white.opacity(0.75), disabled: !hasOutput, help: "搜索日志 (⌘F)") {
+                    activeSplitSlot = slot
+                    if isFocusedPane && isTerminalSearchVisible {
+                        closeTerminalLogSearch()
+                    } else {
+                        openTerminalLogSearch()
+                    }
+                }
+
+                if state.isLive {
+                    stageDarkIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
+                        runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
+                    }
+                } else {
+                    stageDarkIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
+                        run(configuration, project: project)
+                    }
+                }
+
+                stageDarkIconButton("arrow.clockwise", tint: .white.opacity(0.78), disabled: !canRestart, help: "重启") {
+                    runCoordinator.restart(configuration, project: project)
+                }
+
+                stageDarkIconButton("doc.on.doc", tint: .white.opacity(0.75), disabled: !hasOutput || terminal == nil, help: "复制终端输出") {
+                    copyTerminalOutput(terminal)
+                }
+
+                stageDarkIconButton(
+                    isZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                    tint: .white.opacity(0.78),
+                    disabled: false,
+                    help: isZoomed ? "还原双屏" : "放大此终端"
+                ) {
+                    activeSplitSlot = slot
+                    fullscreenRunConfigurationID = isZoomed ? nil : configuration.id
                 }
             }
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(
-                isSelected ? AppTheme.accent.opacity(0.20) : Color.white.opacity(0.05),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(
-                        item.hasFailure
-                            ? AppTheme.statusError.opacity(0.45)
-                            : (isSelected ? AppTheme.accent.opacity(0.40) : Color.clear)
-                    )
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(hasFailure ? Color(red: 0.35, green: 0.11, blue: 0.13) : AppTheme.terminalHeader)
+            .overlay(alignment: .top) {
+                if isFocusedPane {
+                    Rectangle().fill(AppTheme.accent).frame(height: 2)
+                }
             }
             .contentShape(Rectangle())
+            .onTapGesture {
+                activeSplitSlot = slot
+            }
+
+            Divider().opacity(0.45)
+
+            ZStack(alignment: .topTrailing) {
+                VStack(spacing: 0) {
+                    if let failure = session?.failureMessage {
+                        terminalFailureInlineBanner(configuration: configuration, message: failure)
+                    }
+                    terminalStageCanvas(configuration, autoFocus: isFocusedPane && !isAnyTextInputFocused)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if isFocusedPane && isTerminalSearchVisible {
+                    floatingTerminalSearchBar
+                        .padding(.top, 10)
+                        .padding(.trailing, 12)
+                }
+            }
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    if activeSplitSlot != slot {
+                        activeSplitSlot = slot
+                    }
+                }
+            )
         }
-        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppTheme.terminalCanvas)
+        .environment(\.colorScheme, .dark)
     }
 
-    // MARK: - 网格巡检终端态（对齐 t1-tree-grid）
+    // MARK: - 模式 3：主从导播台视图（Director，对齐 t3-master-stack.png）
+
+    @ViewBuilder
+    private var terminalStageDirectorContent: some View {
+        let assignment = currentDirectorAssignment
+        if let master = configurationByID(assignment.masterID) {
+            let stackConfigs = assignment.stackIDs.compactMap { configurationByID($0) }
+
+            VStack(spacing: 0) {
+                terminalStageDirectorHeader(master: master, stackCount: stackConfigs.count)
+                Divider().opacity(0.4)
+
+                HStack(spacing: 0) {
+                    GeometryReader { geometry in
+                        let hasStack = !stackConfigs.isEmpty
+                        let stackWidth = hasStack ? min(max(geometry.size.width * 0.37, 300), 468) : 0
+                        HStack(spacing: hasStack ? 10 : 0) {
+                            directorMasterPane(master)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            if hasStack {
+                                VStack(spacing: 10) {
+                                    ForEach(stackConfigs) { stackConfig in
+                                        directorStackCard(stackConfig, assignment: assignment)
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    }
+                                }
+                                .frame(width: stackWidth)
+                                .frame(maxHeight: .infinity)
+                            }
+                        }
+                        .padding(10)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AppTheme.canvas)
+
+                    if isTerminalInspectorVisible {
+                        terminalInspectorDrawer(master)
+                    }
+                }
+
+                Divider().opacity(0.4)
+                terminalStageSessionStrip(focusedConfiguration: master)
+                    .environment(\.colorScheme, .dark)
+            }
+        } else {
+            terminalStageEmptyWorkspaceView(showsHeader: true)
+        }
+    }
+
+    private func terminalStageDirectorHeader(master: ProjectRunConfiguration, stackCount: Int) -> some View {
+        let activeItems = crossWorkspaceActiveSessionItems
+        let runningCount = activeItems.count { $0.session.state == .running }
+        let failedCount = activeItems.count(where: \.hasFailure)
+
+        return HStack(spacing: 8) {
+            if columnVisibility == .detailOnly {
+                collapsedSidebarExpandButton
+            }
+            Text("终端导播台")
+                .font(.system(size: 13.5, weight: .bold))
+            if runningCount > 0 {
+                stageCountBadge("\(runningCount) 运行中", color: AppTheme.statusRunning)
+            }
+            if failedCount > 0 {
+                stageCountBadge("\(failedCount) 异常", color: AppTheme.statusError)
+            }
+            if stackCount == 0 {
+                Text("仅 1 个服务 · 完整主屏展示")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                stageAccountQuickButton(forWorkspaceID: master.workspaceID)
+                stageInspectorToggleButton
+                Divider().frame(height: 16).opacity(0.5)
+                terminalStageLayoutPicker
+            }
+            .blocksWindowFillDoubleClick()
+        }
+        .padding(.leading, topBarLeadingPadding(base: 14))
+        .padding(.trailing, 14)
+        .frame(height: 46)
+        .background(AppTheme.toolbar)
+    }
+
+    private func directorMasterPane(_ configuration: ProjectRunConfiguration) -> some View {
+        let project = configuration.associatedProject(in: projectsModel.records)
+        let session = runCoordinator.session(for: configuration.id)
+        let state = session?.state ?? .inactive
+        let terminal = session?.terminalView as? AdaptiveProjectRunTerminalView
+        let hasOutput = session?.hasTerminal == true
+        let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
+        let canStart = state.canStart && configuration.isEnabled && !projectUnavailable
+        let canStop = state.isLive && session?.isClosing != true
+        let canRestart = state.canRestart && configuration.isEnabled && !projectUnavailable && session?.isClosing != true
+        let ports = runListeningPorts(configuration)
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                runConfigurationLogo(configuration, size: 22)
+                Text(configuration.name)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
+                stageWebOrPortBadge(configuration: configuration, ports: ports)
+
+                Spacer(minLength: 6)
+
+                stagePrimaryRunButton(
+                    configuration: configuration,
+                    project: project,
+                    state: state,
+                    canStart: canStart,
+                    canStop: canStop
+                )
+
+                stageDarkIconButton("arrow.clockwise", tint: .white.opacity(0.8), disabled: !canRestart, help: "重启") {
+                    runCoordinator.restart(configuration, project: project)
+                }
+
+                stageAutoScrollButton(session: session, hasOutput: hasOutput)
+
+                stageHeaderTogglePill(
+                    title: "搜日志",
+                    systemImage: "magnifyingglass",
+                    isActive: isTerminalSearchVisible,
+                    tint: AppTheme.accent,
+                    disabled: !hasOutput
+                ) {
+                    if isTerminalSearchVisible {
+                        closeTerminalLogSearch()
+                    } else {
+                        openTerminalLogSearch()
+                    }
+                }
+
+                stageDarkIconButton("doc.on.doc", tint: .white.opacity(0.78), disabled: !hasOutput || terminal == nil, help: "复制输出") {
+                    copyTerminalOutput(terminal)
+                }
+                stageDarkIconButton("trash", tint: .white.opacity(0.78), disabled: !hasOutput, help: "清空终端") {
+                    runCoordinator.clearTerminal(configurationID: configuration.id)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 42)
+            .background(AppTheme.terminalHeader)
+
+            Divider().opacity(0.45)
+
+            ZStack(alignment: .topTrailing) {
+                VStack(spacing: 0) {
+                    if let failure = session?.failureMessage {
+                        terminalFailureInlineBanner(configuration: configuration, message: failure)
+                    }
+                    terminalStageCanvas(configuration, autoFocus: !isAnyTextInputFocused)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if isTerminalSearchVisible {
+                    floatingTerminalSearchBar
+                        .padding(.top, 10)
+                        .padding(.trailing, 12)
+                }
+            }
+        }
+        .background(AppTheme.terminalCanvas)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(AppTheme.terminalBorder)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func directorStackCard(
+        _ configuration: ProjectRunConfiguration,
+        assignment: TerminalDirectorAssignment
+    ) -> some View {
+        let project = configuration.associatedProject(in: projectsModel.records)
+        let session = runCoordinator.session(for: configuration.id)
+        let state = session?.state ?? .inactive
+        let hasFailure = session?.failureMessage != nil
+        let hasOutput = session?.hasTerminal == true
+        let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
+        let canStart = state.canStart && configuration.isEnabled && !projectUnavailable
+        let canStop = state.isLive && session?.isClosing != true
+        let canRestart = state.canRestart && configuration.isEnabled && !projectUnavailable && session?.isClosing != true
+        let ports = runListeningPorts(configuration)
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                runConfigurationLogo(configuration, size: 18)
+                Text(configuration.name)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(hasFailure ? Color(red: 1, green: 0.88, blue: 0.88) : .white)
+                    .lineLimit(1)
+
+                if hasFailure {
+                    Text(session?.lastExitCode.map { "异常 exit \($0)" } ?? "异常")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(AppTheme.statusError)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(AppTheme.statusError.opacity(0.24), in: Capsule())
+                } else {
+                    Circle()
+                        .fill(configuration.isEnabled ? overviewRunColor(state) : .secondary)
+                        .frame(width: 6, height: 6)
+                    if let firstPort = ports.first {
+                        Text(":\(firstPort)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(AppTheme.accent)
+                    } else if state == .ready {
+                        Text("终端就绪")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(AppTheme.statusReady)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                // 核心导播动作：一键原子「⇄ 推入主屏」
+                Button {
+                    let promoted = TerminalStageSlots.promoteToMaster(configuration.id, current: assignment)
+                    selectedRunConfigurationID = promoted.masterID
+                    directorStackOrder = promoted.stackIDs
+                    clearTerminalLogSearchState()
+                } label: {
+                    Label("推入主屏", systemImage: "arrow.left.arrow.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(hasFailure ? Color(red: 1, green: 0.82, blue: 0.82) : AppTheme.accent)
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .background(
+                            (hasFailure ? AppTheme.statusError : AppTheme.accent).opacity(0.18),
+                            in: RoundedRectangle(cornerRadius: 5)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5)
+                                .stroke((hasFailure ? AppTheme.statusError : AppTheme.accent).opacity(0.34))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("将 \(configuration.name) 与主屏终端互换")
+
+                if state.isLive {
+                    stageDarkIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
+                        runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
+                    }
+                } else {
+                    stageDarkIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
+                        run(configuration, project: project)
+                    }
+                }
+
+                if hasFailure || state.isLive {
+                    stageDarkIconButton("arrow.clockwise", tint: hasFailure ? AppTheme.statusRunning : .white.opacity(0.75), disabled: !canRestart, help: "重启") {
+                        runCoordinator.restart(configuration, project: project)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(hasFailure ? Color(red: 0.35, green: 0.11, blue: 0.13) : AppTheme.terminalHeader)
+            .contextMenu { runConfigurationMenu(configuration) }
+
+            Divider().opacity(0.45)
+
+            // 副屏固定 autoFocus: false，仅余光监控与按需点击交互
+            runTileCardTerminal(
+                configuration,
+                session: session,
+                hasOutput: hasOutput,
+                expandedElsewhere: false,
+                autoFocus: false
+            )
+        }
+        .background(AppTheme.terminalCardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(
+                    hasFailure ? AppTheme.statusError.opacity(0.75) : AppTheme.terminalBorder,
+                    lineWidth: hasFailure ? 1.5 : 1
+                )
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: - 模式 4：网格巡检终端态（Grid）
 
     private var terminalStageGridContent: some View {
         let gridConfigs = stageGridConfigurations
@@ -575,19 +1087,7 @@ extension ContentView {
 
         return HStack(spacing: 8) {
             if columnVisibility == .detailOnly {
-                Button {
-                    toggleSidebar()
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .blocksWindowFillDoubleClick()
-                .help("展开侧边栏 (⌘\\)")
-                .accessibilityLabel("展开侧边栏")
+                collapsedSidebarExpandButton
             }
 
             Text("\(projectsModel.currentWorkspace.name) · 实时终端巡检")
@@ -636,6 +1136,8 @@ extension ContentView {
                 }
                 .buttonStyle(.plain)
                 .disabled(!runCoordinator.canStopBatch(in: configurations))
+
+                stageAccountQuickButton(forWorkspaceID: projectsModel.currentWorkspace.id)
 
                 terminalStageLayoutPicker
             }
@@ -757,7 +1259,7 @@ extension ContentView {
                 session: session,
                 hasOutput: hasOutput,
                 expandedElsewhere: false,
-                autoFocus: !sidebarSearchIsFocused && !runSearchIsFocused
+                autoFocus: !isAnyTextInputFocused
             )
         }
         .background(AppTheme.terminalCardSurface)
@@ -865,6 +1367,467 @@ extension ContentView {
         .background(hasFailure ? Color(red: 0.35, green: 0.11, blue: 0.13) : AppTheme.terminalHeader)
     }
 
+    // MARK: - 共享终端组件与控件
+
+    private var floatingTerminalSearchBar: some View {
+        TerminalLogSearchBar(
+            query: $terminalSearchQuery,
+            caseSensitive: $terminalSearchCaseSensitive,
+            currentMatch: terminalSearchCurrentIndex,
+            totalMatches: terminalSearchTotalMatches,
+            isSearchFocused: $terminalSearchIsFocused,
+            onSubmitNext: { performTerminalLogSearch(forward: true) },
+            onPrevious: { performTerminalLogSearch(forward: false) },
+            onNext: { performTerminalLogSearch(forward: true) },
+            onClose: closeTerminalLogSearch
+        )
+    }
+
+    private var collapsedSidebarExpandButton: some View {
+        Button {
+            toggleSidebar()
+        } label: {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .blocksWindowFillDoubleClick()
+        .help("展开侧边栏 (⌘\\)")
+        .accessibilityLabel("展开侧边栏")
+    }
+
+    @ViewBuilder
+    private func stageWebOrPortBadge(configuration: ProjectRunConfiguration, ports: [Int]) -> some View {
+        if let webURL = configuration.webURL, !webURL.isEmpty {
+            Button {
+                _ = runCoordinator.openWebPage(for: configuration)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(ports.first.map { ":\($0)" } ?? "打开网页")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                }
+                .foregroundStyle(AppTheme.accent)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(AppTheme.accent.opacity(0.11), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .blocksWindowFillDoubleClick()
+            .disabled(!runCoordinator.canOpenWebPage(for: configuration))
+            .help("在默认浏览器打开：\(webURL)")
+        } else if let firstPort = ports.first {
+            Text(":\(firstPort)")
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(AppTheme.accent)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(AppTheme.accent.opacity(0.10), in: Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private func stagePrimaryRunButton(
+        configuration: ProjectRunConfiguration,
+        project: ProjectRecord?,
+        state: ProjectRunSessionState,
+        canStart: Bool,
+        canStop: Bool
+    ) -> some View {
+        if state.isLive {
+            Button {
+                runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
+            } label: {
+                Label(state.stopActionTitle, systemImage: state.stopActionSymbol)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(AppTheme.statusError)
+                    .padding(.horizontal, 9)
+                    .frame(height: 27)
+                    .background(AppTheme.statusError.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.statusError.opacity(0.24)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canStop)
+            .help(state == .ready ? "关闭终端" : "发送 Ctrl+C 停止命令并保留交互终端")
+        } else {
+            Button {
+                run(configuration, project: project)
+            } label: {
+                Label("启动", systemImage: "play.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 27)
+                    .background(AppTheme.accentProminent, in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canStart)
+            .help("启动运行配置")
+        }
+    }
+
+    private func stageAutoScrollButton(session: ProjectRunSession?, hasOutput: Bool) -> some View {
+        let isPaused = session?.isAutoScrollLocked == true
+        return stageHeaderTogglePill(
+            title: isPaused ? "滚到底部" : "跟随",
+            systemImage: isPaused ? "arrow.down.to.line" : "arrow.down",
+            isActive: true,
+            tint: isPaused ? AppTheme.statusWarning : AppTheme.statusRunning,
+            disabled: !hasOutput
+        ) {
+            session?.setAutoScrollLocked(!isPaused)
+        }
+        .help(isPaused ? "自动滚动已暂停，点击滚至最新输出并恢复跟随" : "正在跟随最新输出，点击锁定当前阅读位置")
+    }
+
+    private func stageAccountQuickButton(forWorkspaceID workspaceID: String) -> some View {
+        let workspace = projectsModel.document.workspaces.first(where: { $0.id == workspaceID }) ?? projectsModel.currentWorkspace
+        let accounts = workspace.accounts
+        return Button {
+            isShowingAccountQuickPopover.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "key.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(accounts.isEmpty ? "账号" : "账号 (\(accounts.count))")
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+            }
+            .foregroundStyle(isShowingAccountQuickPopover ? AppTheme.accent : .primary.opacity(0.85))
+            .padding(.horizontal, 8)
+            .frame(height: 27)
+            .background(
+                isShowingAccountQuickPopover ? AppTheme.accent.opacity(0.15) : AppTheme.innerCard,
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(isShowingAccountQuickPopover ? AppTheme.accent.opacity(0.32) : AppTheme.border)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("速查「\(workspace.name)」工作区关联账号")
+        .popover(isPresented: $isShowingAccountQuickPopover, arrowEdge: .bottom) {
+            TerminalAccountQuickPopover(
+                workspaceName: workspace.name,
+                accounts: accounts,
+                onManageAll: {
+                    isShowingAccountQuickPopover = false
+                    _ = projectsModel.selectWorkspace(workspace.id)
+                    requestRoute(.accounts)
+                }
+            )
+        }
+    }
+
+    private var stageInspectorToggleButton: some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                isTerminalInspectorVisible.toggle()
+            }
+        } label: {
+            Image(systemName: "sidebar.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isTerminalInspectorVisible ? AppTheme.accent : .secondary)
+                .frame(width: 27, height: 27)
+                .background(
+                    isTerminalInspectorVisible ? AppTheme.accent.opacity(0.15) : AppTheme.innerCard,
+                    in: RoundedRectangle(cornerRadius: 6)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(isTerminalInspectorVisible ? AppTheme.accent.opacity(0.34) : AppTheme.border)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isTerminalInspectorVisible ? "收起配置详情抽屉 (⌘I)" : "展开配置详情抽屉 (⌘I)")
+        .accessibilityLabel(isTerminalInspectorVisible ? "收起配置详情抽屉" : "展开配置详情抽屉")
+    }
+
+    private func stageMoreActionsMenu(_ configuration: ProjectRunConfiguration) -> some View {
+        Menu {
+            runConfigurationMenu(configuration)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 27, height: 27)
+                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .frame(width: 27, height: 27)
+        .help("更多配置操作")
+        .accessibilityLabel("\(configuration.name) 的更多操作")
+    }
+
+    private func stageHeaderTogglePill(
+        title: String,
+        systemImage: String,
+        isActive: Bool,
+        tint: Color,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
+            .foregroundStyle(isActive ? tint : .primary.opacity(0.8))
+            .padding(.horizontal, 8)
+            .frame(height: 27)
+            .background(
+                isActive ? tint.opacity(0.14) : AppTheme.innerCard,
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(isActive ? tint.opacity(0.30) : AppTheme.border)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(disabled ? 0.42 : 1)
+        .disabled(disabled)
+    }
+
+    private func copyTerminalOutput(_ terminal: AdaptiveProjectRunTerminalView?) {
+        guard let terminal else { return }
+        if terminal.selectedRange().length > 0 {
+            terminal.copy(terminal)
+        } else {
+            let text = terminal.copyableBufferText()
+            guard !text.isEmpty else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+    }
+
+    private func terminalFailureInlineBanner(configuration: ProjectRunConfiguration, message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(AppTheme.statusError)
+            Text(message)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(2)
+                .textSelection(.enabled)
+            Spacer(minLength: 8)
+            Button("重新启动") {
+                run(configuration, project: configuration.associatedProject(in: projectsModel.records))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!configuration.isEnabled)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(AppTheme.statusError.opacity(0.18))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(AppTheme.statusError.opacity(0.32)).frame(height: 1)
+        }
+    }
+
+    @ViewBuilder
+    private func terminalStageCanvas(_ configuration: ProjectRunConfiguration, autoFocus: Bool) -> some View {
+        let session = runCoordinator.session(for: configuration.id)
+        let hasOutput = session?.hasTerminal == true
+        let project = configuration.associatedProject(in: projectsModel.records)
+        let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
+
+        if let session, hasOutput {
+            ProjectTerminalView(terminalView: session.terminalView, autoFocus: autoFocus)
+                .id(configuration.id)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel("运行配置 \(configuration.name) 的终端")
+        } else {
+            VStack(spacing: 14) {
+                runConfigurationLogo(configuration, size: 46)
+                Text(configuration.name)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                Text(configuration.command)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.62))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+                Text("终端会话尚未启动。点击「启动运行」执行配置命令，或直接打开空闲交互终端。")
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.54))
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 10) {
+                    Button {
+                        run(configuration, project: project)
+                    } label: {
+                        Label("启动运行", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!configuration.isEnabled || projectUnavailable)
+
+                    Button {
+                        sidebarSearchIsFocused = false
+                        runSearchIsFocused = false
+                        terminalSearchIsFocused = false
+                        runCoordinator.openTerminal(configuration)
+                    } label: {
+                        Label("打开空闲终端", systemImage: "terminal")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!configuration.isEnabled || projectUnavailable)
+                }
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(AppTheme.terminalCanvas)
+        }
+    }
+
+    @ViewBuilder
+    private func terminalStageSessionStrip(focusedConfiguration: ProjectRunConfiguration) -> some View {
+        let session = runCoordinator.session(for: focusedConfiguration.id)
+        let state = session?.state ?? .inactive
+
+        // 仅在存在活动会话时按 2 秒刷新内存与计时，空闲态零周期重绘（REV-007）
+        if state.isLive {
+            TimelineView(.periodic(from: .now, by: 2)) { _ in
+                terminalStageSessionStripBody(focusedConfiguration: focusedConfiguration, session: session, state: state)
+            }
+        } else {
+            terminalStageSessionStripBody(focusedConfiguration: focusedConfiguration, session: session, state: state)
+        }
+    }
+
+    private func terminalStageSessionStripBody(
+        focusedConfiguration: ProjectRunConfiguration,
+        session: ProjectRunSession?,
+        state: ProjectRunSessionState
+    ) -> some View {
+        let activeItems = crossWorkspaceActiveSessionItems
+        return HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if activeItems.isEmpty {
+                        Text("暂无活跃终端会话")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.48))
+                    } else {
+                        ForEach(Array(activeItems.enumerated()), id: \.element.id) { index, item in
+                            terminalSessionStripPill(
+                                item: item,
+                                shortcutNumber: index < 9 ? index + 1 : nil,
+                                isSelected: item.configuration.id == focusedConfiguration.id
+                            )
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Divider().frame(height: 14).overlay(Color.white.opacity(0.16))
+
+            HStack(spacing: 10) {
+                if state == .running, let startedAt = session?.startedAt {
+                    Text(startedAt, style: .timer)
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.75))
+                } else {
+                    Text(focusedConfiguration.isEnabled ? state.statusTitle : "已禁用")
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                if state.isLive, let bytes = session?.physicalMemoryBytes {
+                    Text(byteCount(bytes))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+                if let exitCode = session?.lastExitCode {
+                    Text("exit \(exitCode)")
+                        .monospacedDigit()
+                        .foregroundStyle(exitCode == 0 ? .white.opacity(0.5) : AppTheme.statusError)
+                }
+            }
+            .font(.system(size: 11, design: .monospaced))
+            .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(AppTheme.terminalFooter)
+    }
+
+    private func terminalSessionStripPill(
+        item: ActiveRunMonitorItem,
+        shortcutNumber: Int?,
+        isSelected: Bool
+    ) -> some View {
+        let firstPort = item.bindings?.map(\.port).min()
+        let showsWorkspaceTag = item.configuration.workspaceID != projectsModel.currentWorkspace.id
+        return Button {
+            focusTerminal(configuration: item.configuration, exitGridIfNeeded: false)
+        } label: {
+            HStack(spacing: 5) {
+                runConfigurationLogo(item.configuration, size: 14)
+                Text(item.configuration.name)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(item.hasFailure ? AppTheme.statusError : (isSelected ? .white : .white.opacity(0.78)))
+                    .lineLimit(1)
+                if showsWorkspaceTag {
+                    Text(item.workspaceName)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
+                }
+                if item.hasFailure {
+                    Circle().fill(AppTheme.statusError).frame(width: 5.5, height: 5.5)
+                } else if let firstPort {
+                    Text(":\(firstPort)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(AppTheme.accent)
+                } else if item.session.state == .ready {
+                    Circle().fill(AppTheme.statusReady).frame(width: 5.5, height: 5.5)
+                } else if item.session.state == .running {
+                    Circle().fill(AppTheme.statusRunning).frame(width: 5.5, height: 5.5)
+                }
+                if let shortcutNumber {
+                    Text("⌘\(shortcutNumber)")
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.38))
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(
+                isSelected ? AppTheme.accent.opacity(0.20) : Color.white.opacity(0.05),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(
+                        item.hasFailure
+                            ? AppTheme.statusError.opacity(0.45)
+                            : (isSelected ? AppTheme.accent.opacity(0.40) : Color.clear)
+                    )
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func stageDarkIconButton(
         _ systemImage: String,
         tint: Color,
@@ -893,12 +1856,13 @@ extension ContentView {
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                         setTerminalStageLayout(mode)
+                        clearTerminalLogSearchState()
                     }
                 } label: {
                     Label(mode.title, systemImage: mode.systemImage)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(isSelected ? .white : .secondary)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 7)
                         .frame(height: 23)
                         .background(
                             isSelected ? AppTheme.accentProminent : Color.clear,
@@ -954,19 +1918,7 @@ extension ContentView {
             if showsHeader {
                 HStack {
                     if columnVisibility == .detailOnly {
-                        Button {
-                            toggleSidebar()
-                        } label: {
-                            Image(systemName: "sidebar.left")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 26, height: 26)
-                                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
-                        }
-                        .buttonStyle(.plain)
-                        .blocksWindowFillDoubleClick()
-                        .help("展开侧边栏 (⌘\\)")
-                        .accessibilityLabel("展开侧边栏")
+                        collapsedSidebarExpandButton
                     }
                     Text("终端舞台")
                         .font(.system(size: 13.5, weight: .bold))

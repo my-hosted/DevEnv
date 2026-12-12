@@ -44,6 +44,9 @@
 		10000000000000000000010B /* SettingsManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011B /* SettingsManagementView.swift */; };
 		10000000000000000000010C /* SharedViewHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011C /* SharedViewHelpers.swift */; };
 		10000000000000000000010D /* WorkspaceNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011D /* WorkspaceNavigationTests.swift */; };
+		10000000000000000000010E /* TerminalStageState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011E /* TerminalStageState.swift */; };
+		10000000000000000000010F /* TerminalAccountQuickPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011F /* TerminalAccountQuickPopover.swift */; };
+		100000000000000000000120 /* TerminalInspectorDrawer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000121 /* TerminalInspectorDrawer.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -108,6 +111,9 @@
 		10000000000000000000011B /* SettingsManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SettingsManagementView.swift; path = UI/Settings/SettingsManagementView.swift; sourceTree = "<group>"; };
 		10000000000000000000011C /* SharedViewHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SharedViewHelpers.swift; path = UI/Common/SharedViewHelpers.swift; sourceTree = "<group>"; };
 		10000000000000000000011D /* WorkspaceNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceNavigationTests.swift; sourceTree = "<group>"; };
+		10000000000000000000011E /* TerminalStageState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalStageState.swift; path = UI/Terminal/TerminalStageState.swift; sourceTree = "<group>"; };
+		10000000000000000000011F /* TerminalAccountQuickPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalAccountQuickPopover.swift; path = UI/Terminal/TerminalAccountQuickPopover.swift; sourceTree = "<group>"; };
+		100000000000000000000121 /* TerminalInspectorDrawer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalInspectorDrawer.swift; path = UI/Terminal/TerminalInspectorDrawer.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -208,6 +214,9 @@
 				100000000000000000000114 /* WorkspaceTreeSidebar.swift */,
 				100000000000000000000115 /* ProjectTerminalContainerView.swift */,
 				100000000000000000000116 /* TerminalStageView.swift */,
+				10000000000000000000011E /* TerminalStageState.swift */,
+				10000000000000000000011F /* TerminalAccountQuickPopover.swift */,
+				100000000000000000000121 /* TerminalInspectorDrawer.swift */,
 				100000000000000000000117 /* RunConfigurationsView.swift */,
 				100000000000000000000118 /* ProjectsManagementView.swift */,
 				100000000000000000000119 /* WorkspaceAccountsView.swift */,
@@ -346,6 +355,9 @@
 				100000000000000000000104 /* WorkspaceTreeSidebar.swift in Sources */,
 				100000000000000000000105 /* ProjectTerminalContainerView.swift in Sources */,
 				100000000000000000000106 /* TerminalStageView.swift in Sources */,
+				10000000000000000000010E /* TerminalStageState.swift in Sources */,
+				10000000000000000000010F /* TerminalAccountQuickPopover.swift in Sources */,
+				100000000000000000000120 /* TerminalInspectorDrawer.swift in Sources */,
 				100000000000000000000107 /* RunConfigurationsView.swift in Sources */,
 				100000000000000000000108 /* ProjectsManagementView.swift in Sources */,
 				100000000000000000000109 /* WorkspaceAccountsView.swift in Sources */,

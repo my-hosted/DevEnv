@@ -6,8 +6,11 @@ extension Notification.Name {
     static let devEnvStatusBarAction = Notification.Name("DevEnv.statusBarAction")
     static let devEnvCheckForUpdates = Notification.Name("DevEnv.checkForUpdates")
     static let devEnvFocusSearch = Notification.Name("DevEnv.focusSearch")
+    static let devEnvFocusSidebarSearch = Notification.Name("DevEnv.focusSidebarSearch")
     static let devEnvRefresh = Notification.Name("DevEnv.refresh")
     static let devEnvToggleSidebar = Notification.Name("DevEnv.toggleSidebar")
+    static let devEnvToggleInspector = Notification.Name("DevEnv.toggleInspector")
+    static let devEnvSwitchActiveSession = Notification.Name("DevEnv.switchActiveSession")
 }
 
 enum DevEnvStatusBarAction: String {
@@ -778,6 +781,10 @@ struct DevEnvApp: App {
                     NotificationCenter.default.post(name: .devEnvFocusSearch, object: nil)
                 }
                 .keyboardShortcut("f", modifiers: .command)
+                Button("快速定位终端…") {
+                    NotificationCenter.default.post(name: .devEnvFocusSidebarSearch, object: nil)
+                }
+                .keyboardShortcut("p", modifiers: .command)
                 Button("刷新") {
                     NotificationCenter.default.post(name: .devEnvRefresh, object: nil)
                 }
@@ -786,6 +793,21 @@ struct DevEnvApp: App {
                     NotificationCenter.default.post(name: .devEnvToggleSidebar, object: nil)
                 }
                 .keyboardShortcut("\\", modifiers: .command)
+                Button("切换配置详情抽屉") {
+                    NotificationCenter.default.post(name: .devEnvToggleInspector, object: nil)
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                Divider()
+                ForEach(1 ... 9, id: \.self) { index in
+                    Button("切换到第 \(index) 个活跃终端") {
+                        NotificationCenter.default.post(
+                            name: .devEnvSwitchActiveSession,
+                            object: nil,
+                            userInfo: ["index": index - 1]
+                        )
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+                }
             }
         }
     }

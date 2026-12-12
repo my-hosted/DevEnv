@@ -14,6 +14,12 @@ final class WorkspaceNavigationTests: XCTestCase {
         TerminalStageLayout.grid.save(to: defaults)
         XCTAssertEqual(TerminalStageLayout.load(from: defaults), .grid)
 
+        TerminalStageLayout.split.save(to: defaults)
+        XCTAssertEqual(TerminalStageLayout.load(from: defaults), .split)
+
+        TerminalStageLayout.director.save(to: defaults)
+        XCTAssertEqual(TerminalStageLayout.load(from: defaults), .director)
+
         defaults.set("unsupported_future_mode", forKey: TerminalStageLayout.storageKey)
         XCTAssertEqual(TerminalStageLayout.load(from: defaults), .single)
     }
@@ -334,5 +340,190 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertTrue(WindowFillToggle.shouldToggle(at: NSPoint(x: 100, y: 200), in: window))
         // WindowFillInteractiveRegionView 自身不拦截点击事件
         XCTAssertNil(rowMarker.hitTest(NSPoint(x: 50, y: 15)))
+    }
+
+    // MARK: - 阶段 2：四态槽位单宿主去重、主副互换、日志搜索与自动滚动锁
+
+    func testTerminalStageSlotsSplitDeduplicatesAutoFillsAndSwapsAtomically() {
+        let wsA = "ws-a"
+        let wsB = "ws-b"
+        let configs = [
+            ProjectRunConfiguration(id: "a1", projectID: nil, name: "Web", command: "pnpm dev", workingDirectory: "/tmp", workspaceID: wsA),
+            ProjectRunConfiguration(id: "a2", projectID: nil, name: "API", command: "go run .", workingDirectory: "/tmp", workspaceID: wsA),
+            ProjectRunConfiguration(id: "b1", projectID: nil, name: "Worker", command: "python worker.py", workingDirectory: "/tmp", workspaceID: wsB),
+        ]
+
+        // 1. primary 与 secondary 相同 ID 时必须去重并自动补选次活跃服务
+        let deduped = TerminalStageSlots.resolveSplit(
+            primaryID: "a1",
+            secondaryID: "a1",
+            currentWorkspaceID: wsA,
+            allConfigurations: configs,
+            isLiveOrFailed: { $0 == "b1" }
+        )
+        XCTAssertEqual(deduped, TerminalSplitAssignment(primaryID: "a1", secondaryID: "b1"))
+
+        // 2. 合法的不同 secondary 被保留
+        let preserved = TerminalStageSlots.resolveSplit(
+            primaryID: "a1",
+            secondaryID: "a2",
+            currentWorkspaceID: wsA,
+            allConfigurations: configs,
+            isLiveOrFailed: { $0 == "b1" }
+        )
+        XCTAssertEqual(preserved, TerminalSplitAssignment(primaryID: "a1", secondaryID: "a2"))
+
+        // 3. 左右原子互换
+        XCTAssertEqual(
+            TerminalStageSlots.swapSplit(preserved),
+            TerminalSplitAssignment(primaryID: "a2", secondaryID: "a1")
+        )
+
+        // 4. 在左槽位选择右槽位当前配置时原子互换，杜绝双挂载
+        XCTAssertEqual(
+            TerminalStageSlots.assignSplitSlot(.primary, configurationID: "a2", current: preserved),
+            TerminalSplitAssignment(primaryID: "a2", secondaryID: "a1")
+        )
+        XCTAssertEqual(
+            TerminalStageSlots.assignSplitSlot(.secondary, configurationID: "a1", current: preserved),
+            TerminalSplitAssignment(primaryID: "a2", secondaryID: "a1")
+        )
+
+        // 5. 仅 1 个配置时 secondary 为 nil，绝不重复挂载 primary
+        let singleOnly = TerminalStageSlots.resolveSplit(
+            primaryID: "a1",
+            secondaryID: "a1",
+            currentWorkspaceID: wsA,
+            allConfigurations: [configs[0]],
+            isLiveOrFailed: { _ in true }
+        )
+        XCTAssertEqual(singleOnly, TerminalSplitAssignment(primaryID: "a1", secondaryID: nil))
+
+        // 6. secondary 配置被删除后自动回退到其余可用配置
+        let afterDelete = TerminalStageSlots.resolveSplit(
+            primaryID: "a1",
+            secondaryID: "deleted-id",
+            currentWorkspaceID: wsA,
+            allConfigurations: [configs[0], configs[1]],
+            isLiveOrFailed: { _ in false }
+        )
+        XCTAssertEqual(afterDelete, TerminalSplitAssignment(primaryID: "a1", secondaryID: "a2"))
+    }
+
+    func testTerminalStageSlotsDirectorCapsStackDeduplicatesAndPromotesAtomically() {
+        let wsA = "ws-a"
+        let configs = (1...5).map { idx in
+            ProjectRunConfiguration(
+                id: "c\(idx)",
+                projectID: nil,
+                name: "Service \(idx)",
+                command: "echo \(idx)",
+                workingDirectory: "/tmp",
+                workspaceID: wsA
+            )
+        }
+
+        // 1. 副屏最多 3 路、严格去重（含忽略主屏 ID 与已删除 ID）
+        let initial = TerminalStageSlots.resolveDirector(
+            masterID: "c1",
+            preferredStackIDs: ["c1", "deleted", "c3", "c3", "c2"],
+            currentWorkspaceID: wsA,
+            allConfigurations: configs,
+            isLiveOrFailed: { $0 == "c5" },
+            maxStackCount: 3
+        )
+        XCTAssertEqual(initial.masterID, "c1")
+        XCTAssertEqual(initial.stackIDs, ["c3", "c2", "c5"])
+        XCTAssertFalse(initial.stackIDs.contains("c1"))
+        XCTAssertEqual(Set(initial.stackIDs).count, initial.stackIDs.count)
+
+        // 2. 导播台「⇄ 推入主屏」：副屏第 1 项 c2 推入主屏，原主屏 c1 精准落回原槽位
+        let promoted = TerminalStageSlots.promoteToMaster("c2", current: initial)
+        XCTAssertEqual(promoted.masterID, "c2")
+        XCTAssertEqual(promoted.stackIDs, ["c3", "c1", "c5"])
+        XCTAssertFalse(promoted.stackIDs.contains("c2"))
+
+        // 3. 从侧栏点击非副屏配置 c4 切为主屏：原主屏 c2 插入副屏首位，且再次 resolve 自动裁剪回最多 3 路
+        let promotedExternal = TerminalStageSlots.promoteToMaster("c4", current: promoted)
+        XCTAssertEqual(promotedExternal.masterID, "c4")
+        XCTAssertEqual(promotedExternal.stackIDs.first, "c2")
+        let resolvedAfterExternal = TerminalStageSlots.resolveDirector(
+            masterID: promotedExternal.masterID,
+            preferredStackIDs: promotedExternal.stackIDs,
+            currentWorkspaceID: wsA,
+            allConfigurations: configs,
+            isLiveOrFailed: { _ in false },
+            maxStackCount: 3
+        )
+        XCTAssertEqual(resolvedAfterExternal.masterID, "c4")
+        XCTAssertEqual(resolvedAfterExternal.stackIDs, ["c2", "c3", "c1"])
+
+        // 4. 仅 1 个配置时副屏为空数组
+        let singleOnly = TerminalStageSlots.resolveDirector(
+            masterID: "c1",
+            preferredStackIDs: ["c1"],
+            currentWorkspaceID: wsA,
+            allConfigurations: [configs[0]],
+            isLiveOrFailed: { _ in true }
+        )
+        XCTAssertEqual(singleOnly, TerminalDirectorAssignment(masterID: "c1", stackIDs: []))
+    }
+
+    func testTerminalBufferSearchHelperCountsMatchesAndStepsIndicesWithWrapAround() {
+        let log = """
+        [INFO] server started on :8080
+        [ERROR] payment timeout
+        [error] retry payment failed
+        """
+
+        XCTAssertEqual(TerminalBufferSearchHelper.matchCount(in: log, query: "", caseSensitive: false), 0)
+        XCTAssertEqual(TerminalBufferSearchHelper.matchCount(in: "", query: "error", caseSensitive: false), 0)
+        XCTAssertEqual(TerminalBufferSearchHelper.matchCount(in: log, query: "error", caseSensitive: false), 2)
+        XCTAssertEqual(TerminalBufferSearchHelper.matchCount(in: log, query: "ERROR", caseSensitive: true), 1)
+        XCTAssertEqual(TerminalBufferSearchHelper.matchCount(in: log, query: "payment", caseSensitive: false), 2)
+
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 0, total: 0, forward: true), 0)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 0, total: 3, forward: true), 1)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 0, total: 3, forward: false), 3)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 3, total: 3, forward: true), 1)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 1, total: 3, forward: false), 3)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 2, total: 3, forward: true), 3)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 2, total: 3, forward: false), 1)
+    }
+
+    @MainActor
+    func testAdaptiveTerminalSearchAndAutoScrollLockStateTransitions() {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        var lockEvents: [Bool] = []
+        terminal.onAutoScrollLockChange = { lockEvents.append($0) }
+
+        // 灌入多行日志触发滚动历史
+        let lines = (1...80).map { idx in
+            idx == 15 || idx == 60
+                ? "line-\(idx) ERROR payment failed\r\n"
+                : "line-\(idx) info ok\r\n"
+        }.joined()
+        terminal.feed(text: lines)
+
+        // 1. SwiftTerm 公开搜索 API：大小写不敏感命中 & 上/下跳转 & 未命中返回 false
+        XCTAssertTrue(terminal.searchNext("error", caseSensitive: false))
+        XCTAssertTrue(terminal.searchPrevious("error", caseSensitive: false))
+        XCTAssertFalse(terminal.searchNext("NON_EXISTENT_TOKEN_XYZ", caseSensitive: false))
+        terminal.clearLogSearch()
+
+        // 2. 自动滚动锁显式切换与回调通知
+        terminal.setAutoScrollLocked(true, scrollToBottomIfUnlocked: false)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+        XCTAssertEqual(lockEvents.last, true)
+
+        // 锁定态下重置历史自动解除锁定
+        terminal.resetHistory()
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+        XCTAssertEqual(lockEvents.last, false)
+
+        // 手动解锁并滚回底部
+        terminal.setAutoScrollLocked(true)
+        terminal.setAutoScrollLocked(false, scrollToBottomIfUnlocked: true)
+        XCTAssertFalse(terminal.isAutoScrollLocked)
     }
 }
