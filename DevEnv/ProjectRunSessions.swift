@@ -648,12 +648,25 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     var onInput: ((ArraySlice<UInt8>) -> Void)?
     var onAutoScrollLockChange: ((Bool) -> Void)?
     private(set) var isAutoScrollLocked = false
-    private static let historyGrowthLines = TerminalOptions.default.scrollback
-    private static let maximumHistoryLines = 10_000
+    private var historyGrowthLines = TerminalOptions.default.scrollback
+    private var maximumHistoryLines = 10_000
     private var historyLines = TerminalOptions.default.scrollback
     private var estimatedOutputRows = 0
     private var currentOutputColumn = 0
     private var isIgnoringScrollCallbacks = false
+    private var isReceivingLockedData = false
+    private var batchScrollCount = 0
+    private var totalScrollEvents = 0
+    private var trackedLinesTop = 0
+
+    func configureHistoryCapacity(initialLines: Int, maximumLines: Int) {
+        let clampedInitial = max(1, initialLines)
+        let clampedMax = max(clampedInitial, maximumLines)
+        historyGrowthLines = clampedInitial
+        maximumHistoryLines = clampedMax
+        historyLines = clampedInitial
+        terminal.changeHistorySize(clampedInitial)
+    }
 
     override func send(source: TerminalView, data: ArraySlice<UInt8>) {
         onInput?(data)
@@ -661,19 +674,49 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     }
 
     override func dataReceived(slice: ArraySlice<UInt8>) {
-        let shouldPinViewport = isAutoScrollLocked
-        let pinnedTopRow = shouldPinViewport ? terminal.getTopVisibleRow() : nil
-        let previousIgnore = isIgnoringScrollCallbacks
-        isIgnoringScrollCallbacks = true
-        defer { isIgnoringScrollCallbacks = previousIgnore }
         growHistory(for: slice)
-        super.dataReceived(slice: slice)
-        if let pinnedTopRow, canScroll {
-            let currentTopRow = terminal.getTopVisibleRow()
-            if currentTopRow > pinnedTopRow {
-                scrollUp(lines: currentTopRow - pinnedTopRow)
-            }
+        let shouldPinViewport = isAutoScrollLocked
+        let oldTopRow = shouldPinViewport ? terminal.getTopVisibleRow() : 0
+        let oldLinesTop = shouldPinViewport ? resolveCurrentLinesTop() : 0
+
+        let previousIgnore = isIgnoringScrollCallbacks
+        let previousLockedReceive = isReceivingLockedData
+        let previousBatchScrollCount = batchScrollCount
+        isIgnoringScrollCallbacks = true
+        isReceivingLockedData = shouldPinViewport
+        batchScrollCount = 0
+
+        defer {
+            isIgnoringScrollCallbacks = previousIgnore
+            isReceivingLockedData = previousLockedReceive
+            batchScrollCount = previousBatchScrollCount
         }
+
+        super.dataReceived(slice: slice)
+
+        guard shouldPinViewport, batchScrollCount > 0 else { return }
+        guard canScroll else {
+            super.scrolled(source: terminal, yDisp: terminal.getTopVisibleRow())
+            return
+        }
+        let newLinesTop = resolveCurrentLinesTop()
+        let trimmedLines = max(0, newLinesTop - oldLinesTop)
+        let targetTopRow = max(0, oldTopRow - trimmedLines)
+        let currentTopRow = terminal.getTopVisibleRow()
+        if currentTopRow > targetTopRow {
+            scrollUp(lines: currentTopRow - targetTopRow)
+        } else {
+            super.scrolled(source: terminal, yDisp: currentTopRow)
+        }
+    }
+
+    override func scrolled(source terminal: Terminal, yDisp: Int) {
+        totalScrollEvents += 1
+        if isReceivingLockedData {
+            batchScrollCount += 1
+            return
+        }
+        super.scrolled(source: terminal, yDisp: yDisp)
     }
 
     override func scrolled(source: TerminalView, position: Double) {
@@ -685,11 +728,8 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
             }
             return
         }
-        if position < 0.995 {
-            updateAutoScrollLock(true)
-        } else if position >= 0.999 {
-            updateAutoScrollLock(false)
-        }
+        let isAtBottom = position >= 1.0 - 1e-9
+        updateAutoScrollLock(!isAtBottom)
     }
 
     func setAutoScrollLocked(_ locked: Bool, scrollToBottomIfUnlocked: Bool = true) {
@@ -705,6 +745,68 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
         isIgnoringScrollCallbacks = true
         defer { isIgnoringScrollCallbacks = previousIgnore }
         scroll(toPosition: 1.0)
+    }
+
+    /// 仅基于 SwiftTerm 公开 API `getScrollInvariantLine(row:)` 精确求取当前 `linesTop`（已裁剪的顶部历史行数）。
+    private func resolveCurrentLinesTop() -> Int {
+        if terminal.getScrollInvariantLine(row: 0) != nil {
+            trackedLinesTop = 0
+            return 0
+        }
+
+        let upperBound = max(totalScrollEvents, trackedLinesTop)
+        let stride = max(terminal.rows - 1, 1)
+
+        if terminal.getScrollInvariantLine(row: trackedLinesTop) != nil {
+            if trackedLinesTop == 0 || terminal.getScrollInvariantLine(row: trackedLinesTop - 1) == nil {
+                return trackedLinesTop
+            }
+            let exact = findFirstValidScrollInvariantRow(in: 0...trackedLinesTop)
+            trackedLinesTop = exact
+            return exact
+        }
+
+        if let found = scanForFirstValidScrollInvariantRow(from: trackedLinesTop, upTo: upperBound, stride: stride) {
+            trackedLinesTop = found
+            return found
+        }
+
+        if trackedLinesTop > 0,
+           let found = scanForFirstValidScrollInvariantRow(from: 0, upTo: trackedLinesTop, stride: stride) {
+            trackedLinesTop = found
+            return found
+        }
+
+        return trackedLinesTop
+    }
+
+    private func scanForFirstValidScrollInvariantRow(from start: Int, upTo end: Int, stride: Int) -> Int? {
+        guard start <= end else { return nil }
+        var previous = start
+        var probe = start
+        while probe <= end {
+            if terminal.getScrollInvariantLine(row: probe) != nil {
+                return findFirstValidScrollInvariantRow(in: previous...probe)
+            }
+            if probe == end { break }
+            previous = probe
+            probe = min(probe + stride, end)
+        }
+        return nil
+    }
+
+    private func findFirstValidScrollInvariantRow(in range: ClosedRange<Int>) -> Int {
+        var low = range.lowerBound
+        var high = range.upperBound
+        while low < high {
+            let mid = low + (high - low) / 2
+            if terminal.getScrollInvariantLine(row: mid) != nil {
+                high = mid
+            } else {
+                low = mid + 1
+            }
+        }
+        return low
     }
 
     @discardableResult
@@ -738,9 +840,12 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     }
 
     func resetHistory() {
-        historyLines = Self.historyGrowthLines
+        historyLines = historyGrowthLines
         estimatedOutputRows = 0
         currentOutputColumn = 0
+        trackedLinesTop = 0
+        totalScrollEvents = 0
+        batchScrollCount = 0
         terminal.changeHistorySize(historyLines)
         updateAutoScrollLock(false)
     }
@@ -781,11 +886,11 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
             }
         }
         let targetLines = min(
-            Self.maximumHistoryLines,
+            maximumHistoryLines,
             max(
-                Self.historyGrowthLines,
-                ((estimatedOutputRows + Self.historyGrowthLines - 1) / Self.historyGrowthLines)
-                    * Self.historyGrowthLines
+                historyGrowthLines,
+                ((estimatedOutputRows + historyGrowthLines - 1) / historyGrowthLines)
+                    * historyGrowthLines
             )
         )
         guard targetLines > historyLines else { return }
@@ -794,7 +899,7 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     }
 
     private func recordOutputRow() {
-        estimatedOutputRows = min(estimatedOutputRows + 1, Self.maximumHistoryLines)
+        estimatedOutputRows = min(estimatedOutputRows + 1, maximumHistoryLines)
     }
 }
 

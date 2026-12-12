@@ -646,6 +646,7 @@ extension ContentView {
     }
 
     func applyTerminalFocus(configuration: ProjectRunConfiguration, exitGridIfNeeded: Bool) {
+        clearTerminalLogSearchState()
         if configuration.workspaceID != projectsModel.currentWorkspace.id {
             _ = projectsModel.selectWorkspace(configuration.workspaceID)
         }
@@ -671,7 +672,6 @@ extension ContentView {
             selectedRunConfigurationID = updated.masterID
             directorStackOrder = updated.stackIDs
         }
-        clearTerminalLogSearchState()
         selectRoute(.terminalStage)
     }
 

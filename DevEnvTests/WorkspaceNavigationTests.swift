@@ -526,4 +526,78 @@ final class WorkspaceNavigationTests: XCTestCase {
         terminal.setAutoScrollLocked(false, scrollToBottomIfUnlocked: true)
         XCTAssertFalse(terminal.isAutoScrollLocked)
     }
+
+    @MainActor
+    func testAdaptiveTerminalAutoScrollLockPinsContentWithoutDriftAtFullScrollback() {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 200))
+        terminal.configureHistoryCapacity(initialLines: 30, maximumLines: 30)
+
+        func streamLines(_ range: ClosedRange<Int>) {
+            let chunk = range.map { "LOG_ROW_\($0)\r\n" }.joined()
+            terminal.dataReceived(slice: Array(chunk.utf8)[...])
+        }
+
+        func topVisibleLineText() -> String {
+            terminal.terminal.getLine(row: 0)?.translateToString(trimRight: true) ?? ""
+        }
+
+        // 1. 灌满 30 行 scrollback 并触发顶部裁剪
+        streamLines(1...90)
+        XCTAssertTrue(terminal.canScroll)
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+
+        // 2. 满缓冲状态下向上滚 12 行自动锁定，继续写入 8 行新日志（触发 8 行顶部裁剪）：视口首行文案必须零漂移
+        terminal.scrollUp(lines: 12)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+        let pinnedUpText = topVisibleLineText()
+        XCTAssertTrue(pinnedUpText.hasPrefix("LOG_ROW_"), "unexpected top line: \(pinnedUpText)")
+
+        streamLines(91...98)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+        XCTAssertEqual(topVisibleLineText(), pinnedUpText)
+
+        // 3. 满缓冲状态下滚回底部并手动锁定，再写入 6 行新日志：必须停在手动锁定时冻结的精确行，而非随底部冲走
+        terminal.setAutoScrollLocked(false, scrollToBottomIfUnlocked: true)
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+        XCTAssertEqual(terminal.scrollPosition, 1.0, accuracy: 1e-9)
+
+        let lockedBottomText = topVisibleLineText()
+        XCTAssertTrue(lockedBottomText.hasPrefix("LOG_ROW_"), "unexpected bottom line: \(lockedBottomText)")
+
+        terminal.setAutoScrollLocked(true, scrollToBottomIfUnlocked: false)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+
+        streamLines(99...104)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+        XCTAssertEqual(topVisibleLineText(), lockedBottomText)
+        XCTAssertLessThan(terminal.scrollPosition, 1.0)
+    }
+
+    @MainActor
+    func testAdaptiveTerminalAutoScrollLockUsesExactBottomDetectionInLargeHistory() {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 200))
+        terminal.configureHistoryCapacity(initialLines: 3_000, maximumLines: 3_000)
+
+        let chunk = (1...2_500).map { "BIG_HISTORY_\($0)\r\n" }.joined()
+        terminal.dataReceived(slice: Array(chunk.utf8)[...])
+        XCTAssertTrue(terminal.canScroll)
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+
+        // 1. 大历史缓冲下仅向上滚 1 行（position > 0.999）：必须立即自动锁定，无盲区
+        terminal.scrollUp(lines: 1)
+        XCTAssertGreaterThan(terminal.scrollPosition, 0.999)
+        XCTAssertLessThan(terminal.scrollPosition, 1.0)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+
+        // 2. 滚回最底行（position == 1.0）：自动解锁恢复跟随
+        terminal.scrollDown(lines: 1)
+        XCTAssertEqual(terminal.scrollPosition, 1.0, accuracy: 1e-9)
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+
+        // 3. 在底部手动锁定后再微幅向上滚 1 行（position > 0.999）：绝不能误解除手动锁
+        terminal.setAutoScrollLocked(true, scrollToBottomIfUnlocked: false)
+        terminal.scrollUp(lines: 1)
+        XCTAssertGreaterThan(terminal.scrollPosition, 0.999)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+    }
 }

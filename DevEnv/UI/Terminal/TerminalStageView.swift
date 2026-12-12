@@ -156,27 +156,50 @@ extension ContentView {
             if newLayout == .grid {
                 clearTerminalLogSearchState()
             } else if isTerminalSearchVisible {
-                performTerminalLogSearch(forward: true, resetIndex: true)
+                if let active = activeStageConfiguration,
+                   runCoordinator.session(for: active.id)?.hasTerminal == true {
+                    clearOwnerSearchHighlightsIfNeeded(excluding: active.id)
+                    performTerminalLogSearch(forward: true, resetIndex: true)
+                } else {
+                    closeTerminalLogSearch()
+                }
             }
         }
-        .onChange(of: activeSplitSlot) { oldSlot, _ in
+        .onChange(of: activeSplitSlot) { _, _ in
             guard terminalStageLayout == .split else { return }
-            let assignment = currentSplitAssignment
-            let previousID = oldSlot == .secondary ? assignment.secondaryID : assignment.primaryID
-            if let previousID,
-               let oldTerminal = runCoordinator.session(for: previousID)?.terminalView as? AdaptiveProjectRunTerminalView {
-                oldTerminal.clearLogSearch()
-            }
+            let nextID = activeStageConfiguration?.id
+            clearOwnerSearchHighlightsIfNeeded(excluding: nextID)
             if isTerminalSearchVisible {
-                performTerminalLogSearch(forward: true, resetIndex: true)
+                if let nextID, runCoordinator.session(for: nextID)?.hasTerminal == true {
+                    performTerminalLogSearch(forward: true, resetIndex: true)
+                } else {
+                    closeTerminalLogSearch()
+                }
             }
         }
     }
 
     // MARK: - 终端内日志搜索逻辑（SwiftTerm 1.11.2 公开 API）
 
+    private func clearTerminalSearchHighlights(for configurationID: String?) {
+        guard let configurationID,
+              let terminal = runCoordinator.session(for: configurationID)?.terminalView as? AdaptiveProjectRunTerminalView else {
+            return
+        }
+        terminal.clearLogSearch()
+    }
+
+    private func clearOwnerSearchHighlightsIfNeeded(excluding keepID: String? = nil) {
+        guard let ownerID = terminalSearchOwnerConfigurationID, ownerID != keepID else { return }
+        clearTerminalSearchHighlights(for: ownerID)
+        terminalSearchOwnerConfigurationID = nil
+    }
+
     func openTerminalLogSearch() {
-        guard activeStageConfiguration != nil else { return }
+        guard let config = activeStageConfiguration,
+              runCoordinator.session(for: config.id)?.hasTerminal == true else { return }
+        clearOwnerSearchHighlightsIfNeeded(excluding: config.id)
+        terminalSearchOwnerConfigurationID = config.id
         isTerminalSearchVisible = true
         if !terminalSearchQuery.isEmpty {
             performTerminalLogSearch(forward: true, resetIndex: true)
@@ -187,10 +210,12 @@ extension ContentView {
     }
 
     func closeTerminalLogSearch() {
-        if let config = activeStageConfiguration,
-           let terminal = runCoordinator.session(for: config.id)?.terminalView as? AdaptiveProjectRunTerminalView {
-            terminal.clearLogSearch()
+        let ownerID = terminalSearchOwnerConfigurationID
+        clearTerminalSearchHighlights(for: ownerID)
+        if let activeID = activeStageConfiguration?.id, activeID != ownerID {
+            clearTerminalSearchHighlights(for: activeID)
         }
+        terminalSearchOwnerConfigurationID = nil
         isTerminalSearchVisible = false
         terminalSearchIsFocused = false
         terminalSearchCurrentIndex = 0
@@ -198,7 +223,7 @@ extension ContentView {
     }
 
     func clearTerminalLogSearchState() {
-        if isTerminalSearchVisible {
+        if isTerminalSearchVisible || terminalSearchOwnerConfigurationID != nil {
             closeTerminalLogSearch()
         } else {
             terminalSearchCurrentIndex = 0
@@ -208,11 +233,16 @@ extension ContentView {
 
     func performTerminalLogSearch(forward: Bool, resetIndex: Bool = false) {
         guard let config = activeStageConfiguration,
-              let terminal = runCoordinator.session(for: config.id)?.terminalView as? AdaptiveProjectRunTerminalView else {
+              let session = runCoordinator.session(for: config.id),
+              session.hasTerminal,
+              let terminal = session.terminalView as? AdaptiveProjectRunTerminalView else {
+            clearOwnerSearchHighlightsIfNeeded()
             terminalSearchTotalMatches = 0
             terminalSearchCurrentIndex = 0
             return
         }
+        clearOwnerSearchHighlightsIfNeeded(excluding: config.id)
+        terminalSearchOwnerConfigurationID = config.id
         let query = terminalSearchQuery
         guard !query.isEmpty else {
             terminal.clearLogSearch()
@@ -399,6 +429,7 @@ extension ContentView {
                         accessibilityLabel: "关闭终端会话",
                         disabled: false
                     ) {
+                        clearTerminalLogSearchState()
                         runCoordinator.closeTerminal(configurationID: configuration.id)
                     }
                 }
@@ -531,11 +562,11 @@ extension ContentView {
             HStack(spacing: 6) {
                 if secondary != nil {
                     Button {
+                        clearTerminalLogSearchState()
                         let swapped = TerminalStageSlots.swapSplit(assignment)
                         selectedRunConfigurationID = swapped.primaryID
                         secondarySplitConfigurationID = swapped.secondaryID
                         fullscreenRunConfigurationID = nil
-                        clearTerminalLogSearchState()
                     } label: {
                         Label("左右互换", systemImage: "arrow.left.arrow.right")
                             .font(.system(size: 11.5, weight: .semibold))
@@ -586,6 +617,7 @@ extension ContentView {
                 Menu {
                     ForEach(runCoordinator.runConfigurations()) { candidate in
                         Button {
+                            clearTerminalLogSearchState()
                             let updated = TerminalStageSlots.assignSplitSlot(
                                 slot,
                                 configurationID: candidate.id,
@@ -595,7 +627,6 @@ extension ContentView {
                             secondarySplitConfigurationID = updated.secondaryID
                             activeSplitSlot = slot
                             fullscreenRunConfigurationID = nil
-                            clearTerminalLogSearchState()
                         } label: {
                             if candidate.id == configuration.id {
                                 Label(candidate.name, systemImage: "checkmark")
@@ -952,10 +983,10 @@ extension ContentView {
 
                 // 核心导播动作：一键原子「⇄ 推入主屏」
                 Button {
+                    clearTerminalLogSearchState()
                     let promoted = TerminalStageSlots.promoteToMaster(configuration.id, current: assignment)
                     selectedRunConfigurationID = promoted.masterID
                     directorStackOrder = promoted.stackIDs
-                    clearTerminalLogSearchState()
                 } label: {
                     Label("推入主屏", systemImage: "arrow.left.arrow.right")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -1855,8 +1886,8 @@ extension ContentView {
                 let isSelected = terminalStageLayout == mode
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
-                        setTerminalStageLayout(mode)
                         clearTerminalLogSearchState()
+                        setTerminalStageLayout(mode)
                     }
                 } label: {
                     Label(mode.title, systemImage: mode.systemImage)

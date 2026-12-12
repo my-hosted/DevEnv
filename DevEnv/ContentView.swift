@@ -60,6 +60,7 @@ struct ContentView: View {
     @State var isTerminalInspectorVisible = false
     @State var isShowingAccountQuickPopover = false
     @State var isTerminalSearchVisible = false
+    @State var terminalSearchOwnerConfigurationID: String?
     @State var terminalSearchQuery = ""
     @State var terminalSearchCaseSensitive = false
     @State var terminalSearchCurrentIndex = 0
@@ -176,6 +177,9 @@ struct ContentView: View {
         mainContent
             .onChange(of: projectsModel.document.runConfigurations.map(\.id)) { _, ids in
                 let idSet = Set(ids)
+                if let ownerID = terminalSearchOwnerConfigurationID, !idSet.contains(ownerID) {
+                    closeTerminalLogSearch()
+                }
                 if let id = selectedRunConfigurationID, !idSet.contains(id) {
                     selectedRunConfigurationID = focusedTerminalConfiguration?.id
                 }
@@ -343,7 +347,9 @@ struct ContentView: View {
     }
 
     private func handleToggleInspectorCommand() {
-        guard selectedRoute == .terminalStage, !hasBlockingModalSheet else { return }
+        guard selectedRoute == .terminalStage,
+              terminalStageLayout != .grid,
+              !hasBlockingModalSheet else { return }
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
             isTerminalInspectorVisible.toggle()
         }
@@ -365,7 +371,7 @@ struct ContentView: View {
               let index = notification.userInfo?["index"] as? Int else { return }
         let activeItems = crossWorkspaceActiveSessionItems
         guard activeItems.indices.contains(index) else { return }
-        focusTerminal(configuration: activeItems[index].configuration, exitGridIfNeeded: false)
+        focusTerminal(configuration: activeItems[index].configuration, exitGridIfNeeded: true)
     }
 
     private func handleStatusBarActionCommand(_ notification: Notification) {
@@ -375,6 +381,7 @@ struct ContentView: View {
         case .open:
             if let configurationID = notification.userInfo?["configurationID"] as? String,
                selectWorkspaceForRun(configurationID) {
+                clearTerminalLogSearchState()
                 selectedRunConfigurationID = configurationID
                 let detailTab = notification.userInfo?["detailTab"] as? String ?? "终端"
                 if detailTab == "详情" {
