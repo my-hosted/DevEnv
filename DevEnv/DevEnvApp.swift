@@ -7,6 +7,7 @@ extension Notification.Name {
     static let devEnvCheckForUpdates = Notification.Name("DevEnv.checkForUpdates")
     static let devEnvFocusSearch = Notification.Name("DevEnv.focusSearch")
     static let devEnvRefresh = Notification.Name("DevEnv.refresh")
+    static let devEnvToggleSidebar = Notification.Name("DevEnv.toggleSidebar")
 }
 
 enum DevEnvStatusBarAction: String {
@@ -758,6 +759,10 @@ struct DevEnvApp: App {
                     NotificationCenter.default.post(name: .devEnvRefresh, object: nil)
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                Button("切换侧边栏") {
+                    NotificationCenter.default.post(name: .devEnvToggleSidebar, object: nil)
+                }
+                .keyboardShortcut("\\", modifiers: .command)
             }
         }
     }
