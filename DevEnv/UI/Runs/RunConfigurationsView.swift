@@ -17,11 +17,15 @@ extension ContentView {
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.border))
                 }
                 .buttonStyle(.plain)
+                .blocksWindowFillDoubleClick()
                 .help("展开侧边栏 (⌘\\)")
                 .accessibilityLabel("展开侧边栏")
             }
-            workspaceSwitcher
-            workspaceSettingsMenu
+            HStack(spacing: 12) {
+                workspaceSwitcher
+                workspaceSettingsMenu
+            }
+            .blocksWindowFillDoubleClick()
             Spacer(minLength: 0)
             HStack(spacing: 8) {
                 Button {
@@ -43,9 +47,11 @@ extension ContentView {
                 }
             }
             .fixedSize()
+            .blocksWindowFillDoubleClick()
         }
         .controlSize(.large)
-        .padding(.horizontal, 24)
+        .padding(.leading, topBarLeadingPadding(base: 24))
+        .padding(.trailing, 24)
         .padding(.top, 22)
         .padding(.bottom, 16)
     }
@@ -424,10 +430,21 @@ extension ContentView {
         UserDefaults.standard.set(runTileOrder, forKey: runTileOrderStorageKey)
     }
 
-    func moveTiledConfiguration(_ draggedID: String, onto targetID: String, after: Bool) {
-        let current = tiledRunConfigurations.map(\.id)
-        let updated = RunTileOrder.moving(draggedID, to: targetID, after: after, in: current)
-        guard updated != current else { return }
+    func moveTiledConfiguration(
+        _ draggedID: String,
+        onto targetID: String,
+        after: Bool,
+        in currentOrder: [String]
+    ) {
+        let updated = WorkspaceTileOrderHelper.reordering(
+            draggedID,
+            onto: targetID,
+            after: after,
+            visibleOrder: currentOrder,
+            storedOrder: runTileOrder,
+            allWorkspaceIDs: workspaceRunConfigurationIDs
+        )
+        guard updated != runTileOrder else { return }
         runTileOrder = updated
         persistRunTileOrder()
     }
@@ -532,7 +549,7 @@ extension ContentView {
                 session: session,
                 hasOutput: hasOutput,
                 expandedElsewhere: expandedTerminalConfiguration?.id == configuration.id,
-                autoFocus: !runSearchIsFocused
+                autoFocus: !runSearchIsFocused && !sidebarSearchIsFocused
             )
         }
         .background(AppTheme.cardRaised)
@@ -604,7 +621,12 @@ extension ContentView {
                 dropTargetID: $runTileDropTargetID,
                 dropAfter: $runTileDropAfter,
                 move: { dragged, target, after in
-                    moveTiledConfiguration(dragged, onto: target, after: after)
+                    moveTiledConfiguration(
+                        dragged,
+                        onto: target,
+                        after: after,
+                        in: tiledRunConfigurations.map(\.id)
+                    )
                 }
             )
         )
@@ -819,7 +841,8 @@ extension ContentView {
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(red: 0.055, green: 0.065, blue: 0.075))
+            .background(AppTheme.terminalCanvas)
+            .environment(\.colorScheme, .dark)
         }
     }
 
@@ -1692,7 +1715,7 @@ extension ContentView {
             .padding(.horizontal, 16).frame(height: 42)
             .background(Color(white: 0.18))
             if let session, hasOutput, expandedTerminalConfiguration?.id != configuration.id {
-                ProjectTerminalView(terminalView: session.terminalView, autoFocus: !runSearchIsFocused)
+                ProjectTerminalView(terminalView: session.terminalView, autoFocus: !runSearchIsFocused && !sidebarSearchIsFocused)
                     .id(configuration.id)
                     .frame(minHeight: 180, maxHeight: .infinity)
                     .accessibilityLabel("运行配置 \(configuration.name) 的终端")
@@ -1708,6 +1731,7 @@ extension ContentView {
                     if !hasOutput {
                         Button("打开终端") {
                             runSearchIsFocused = false
+                            sidebarSearchIsFocused = false
                             runCoordinator.openTerminal(configuration)
                         }
                             .disabled(!configuration.isEnabled || (configuration.projectID != nil && configuration.associatedProject(in: projectsModel.records) == nil))
@@ -1715,7 +1739,8 @@ extension ContentView {
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
-                .background(Color(red: 0.055, green: 0.065, blue: 0.075))
+                .background(AppTheme.terminalCanvas)
+                .environment(\.colorScheme, .dark)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -2090,9 +2115,15 @@ extension ContentView {
     }
 
     func beginCreatingRunConfiguration() {
-        let projectID = runProjectFilterID ?? ""
+        let validProjectID: String
+        if let filterID = runProjectFilterID,
+           projectsModel.workspaceRecords.contains(where: { $0.id == filterID }) {
+            validProjectID = filterID
+        } else {
+            validProjectID = ""
+        }
         editingRunConfiguration = nil
-        runConfigurationProjectID = projectID
+        runConfigurationProjectID = validProjectID
         runConfigurationName = ""
         runConfigurationCommand = ""
         runConfigurationCommandNeedsInitialValue = false

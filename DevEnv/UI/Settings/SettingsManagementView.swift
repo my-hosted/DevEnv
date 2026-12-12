@@ -496,14 +496,23 @@ extension ContentView {
 
     func leaveSettings(saving: Bool) {
         guard let pendingRoute else { return }
+        let terminalFocus = pendingTerminalFocus
         if saving {
             saveSettings()
         } else {
             settingsDraft = autoRefreshSettings
         }
         isShowingSettingsExitConfirmation = false
-        selectRoute(pendingRoute)
         self.pendingRoute = nil
+        self.pendingTerminalFocus = nil
+        if let terminalFocus {
+            applyTerminalFocus(
+                configuration: terminalFocus.configuration,
+                exitGridIfNeeded: terminalFocus.exitGridIfNeeded
+            )
+        } else {
+            selectRoute(pendingRoute)
+        }
     }
 
 }

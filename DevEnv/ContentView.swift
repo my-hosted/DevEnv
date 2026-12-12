@@ -51,6 +51,7 @@ struct ContentView: View {
     @State var sidebarTreeSearchText = ""
     @State var collapsedWorkspaceIDs: Set<String> = []
     @State var columnVisibility: NavigationSplitViewVisibility = .all
+    @State var isMainWindowFullScreen = false
 
     // 通用与设置状态
     @State var copiedPath: String?
@@ -59,6 +60,7 @@ struct ContentView: View {
     @State var settingsDraft = AutoRefreshSettings.load()
     @AppStorage(UpdateConfiguration.automaticCheckDefaultsKey) var autoCheckForUpdates = true
     @State var pendingRoute: MainRoute?
+    @State var pendingTerminalFocus: (configuration: ProjectRunConfiguration, exitGridIfNeeded: Bool)?
     @State var isShowingSettingsExitConfirmation = false
     @State var usesForegroundRefreshInterval = NSApplication.shared.isActive
 
@@ -247,6 +249,7 @@ struct ContentView: View {
             }
             .onAppear {
                 NSApplication.shared.windows.forEach { $0.titlebarSeparatorStyle = .none }
+                updateFullScreenState()
                 updateRefreshActivity()
                 if selectedRunConfigurationID == nil {
                     selectedRunConfigurationID = focusedTerminalConfiguration?.id
@@ -258,6 +261,18 @@ struct ContentView: View {
                 if shouldAutoRefreshPorts {
                     runCoordinator.refreshListeningPorts()
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in
+                isMainWindowFullScreen = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
+                updateFullScreenState()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in
+                isMainWindowFullScreen = false
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+                updateFullScreenState()
             }
             .onChange(of: scenePhase) { _, _ in
                 updateRefreshActivity()
@@ -339,6 +354,7 @@ struct ContentView: View {
             }
             .sheet(isPresented: $isShowingSettingsExitConfirmation, onDismiss: {
                 pendingRoute = nil
+                pendingTerminalFocus = nil
             }) {
                 settingsExitConfirmation
             }
@@ -498,6 +514,22 @@ struct ContentView: View {
         }
     }
 
+    func topBarLeadingPadding(base: CGFloat = 14) -> CGFloat {
+        WindowChromeLayout.topBarLeadingPadding(
+            isDetailOnly: columnVisibility == .detailOnly,
+            isFullScreen: isMainWindowFullScreen,
+            baseLeading: base
+        )
+    }
+
+    func updateFullScreenState() {
+        isMainWindowFullScreen = NSApplication.shared.windows.contains { window in
+            window.styleMask.contains(.titled)
+                && !(window is NSPanel)
+                && window.styleMask.contains(.fullScreen)
+        }
+    }
+
     func collapsedSidebarTopBar(title: String) -> some View {
         HStack(spacing: 10) {
             Button {
@@ -510,7 +542,9 @@ struct ContentView: View {
                     .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
+            .blocksWindowFillDoubleClick()
             .help("展开侧边栏 (⌘\\)")
+            .accessibilityLabel("展开侧边栏")
             Text(title)
                 .font(.system(size: 13.5, weight: .bold))
             Spacer()
@@ -522,9 +556,11 @@ struct ContentView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .blocksWindowFillDoubleClick()
         }
-        .padding(.horizontal, 16)
-        .frame(height: 44)
+        .padding(.leading, topBarLeadingPadding(base: 16))
+        .padding(.trailing, 16)
+        .frame(height: 46)
         .background(AppTheme.toolbar)
         .overlay(alignment: .bottom) { Divider().opacity(0.45) }
     }
@@ -581,6 +617,7 @@ struct ContentView: View {
         }
         if route != .configurations {
             isRunTiled = false
+            expandedTerminalConfiguration = nil
         }
         if route != .terminalStage && route != .configurations {
             fullscreenRunConfigurationID = nil

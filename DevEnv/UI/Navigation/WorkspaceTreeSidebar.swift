@@ -42,7 +42,10 @@ extension ContentView {
         let badge = aiControlBadgeState
         let currentWorkspaceAccountsCount = projectsModel.currentWorkspaceAccounts.count
         let currentWorkspaceProjectsCount = projectsModel.workspaceRecords.count
-        let totalConfigsCount = snapshot.allTotalCount
+        let currentWorkspaceConfigsCount = WorkspaceTreeProjection.currentWorkspaceConfigurationCount(
+            in: runCoordinator.runConfigurations(),
+            workspaceID: projectsModel.currentWorkspace.id
+        )
 
         return VStack(spacing: 0) {
             // 顶部留白避开系统交通灯，右侧提供折叠侧栏按钮 (⌘\)
@@ -59,6 +62,7 @@ extension ContentView {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .blocksWindowFillDoubleClick()
                 .help("折叠侧边栏 (⌘\\)")
                 .accessibilityLabel("折叠侧边栏")
             }
@@ -129,6 +133,7 @@ extension ContentView {
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
+            .blocksWindowFillDoubleClick()
 
             Divider().opacity(0.55)
 
@@ -183,6 +188,7 @@ extension ContentView {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .blocksWindowFillDoubleClick()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
             }
@@ -202,7 +208,7 @@ extension ContentView {
                         route: .configurations,
                         title: "配置",
                         symbol: "slider.horizontal.3",
-                        countText: "\(totalConfigsCount)"
+                        countText: "\(currentWorkspaceConfigsCount)"
                     )
                     sidebarManagementTile(
                         route: .projects,
@@ -286,6 +292,7 @@ extension ContentView {
             .padding(.top, 8)
             .padding(.bottom, 10)
             .background(AppTheme.innerCard.opacity(0.35))
+            .blocksWindowFillDoubleClick()
         }
         .navigationSplitViewColumnWidth(min: 214, ideal: 236, max: 280)
         .background(AppTheme.sidebar)
@@ -315,6 +322,7 @@ extension ContentView {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .blocksWindowFillDoubleClick()
         .help(badge.summary)
         .accessibilityLabel("\(badge.title)，\(badge.summary)")
     }
@@ -396,6 +404,7 @@ extension ContentView {
             }
             .padding(.horizontal, 4)
             .padding(.top, 5)
+            .blocksWindowFillDoubleClick()
             .contextMenu {
                 sidebarWorkspaceContextMenu(section.workspace)
             }
@@ -500,6 +509,7 @@ extension ContentView {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .blocksWindowFillDoubleClick()
         .contextMenu {
             runConfigurationMenu(config)
         }
@@ -626,6 +636,16 @@ extension ContentView {
     }
 
     func focusTerminal(configuration: ProjectRunConfiguration, exitGridIfNeeded: Bool = false) {
+        if selectedRoute == .settings, settingsDraft != autoRefreshSettings {
+            pendingRoute = .terminalStage
+            pendingTerminalFocus = (configuration, exitGridIfNeeded)
+            isShowingSettingsExitConfirmation = true
+            return
+        }
+        applyTerminalFocus(configuration: configuration, exitGridIfNeeded: exitGridIfNeeded)
+    }
+
+    func applyTerminalFocus(configuration: ProjectRunConfiguration, exitGridIfNeeded: Bool) {
         if configuration.workspaceID != projectsModel.currentWorkspace.id {
             _ = projectsModel.selectWorkspace(configuration.workspaceID)
         }
@@ -634,7 +654,7 @@ extension ContentView {
         if exitGridIfNeeded, terminalStageLayout == .grid {
             setTerminalStageLayout(.single)
         }
-        requestRoute(.terminalStage)
+        selectRoute(.terminalStage)
     }
 
     func setTerminalStageLayout(_ layout: TerminalStageLayout) {

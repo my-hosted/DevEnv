@@ -291,6 +291,14 @@ enum WorkspaceTreeProjection {
         return workspaceConfigs.first?.id ?? allConfigurations.first?.id
     }
 
+    /// 当前工作区保存的运行配置数（与项目、关联账号磁贴口径保持一致）。
+    static func currentWorkspaceConfigurationCount(
+        in configurations: [ProjectRunConfiguration],
+        workspaceID: String
+    ) -> Int {
+        configurations.count { $0.workspaceID == workspaceID }
+    }
+
     private static func sortRank(_ state: ProjectRunSessionState) -> Int {
         switch state {
         case .running: 0
@@ -300,5 +308,49 @@ enum WorkspaceTreeProjection {
         case .exited, .stopped: 4
         case .inactive: 5
         }
+    }
+}
+
+/// 窗口顶栏在侧栏折叠（`.detailOnly`）时的交通灯安全边距计算（REV-001）。
+enum WindowChromeLayout {
+    static let trafficLightsClearance: CGFloat = 82
+
+    static func topBarLeadingPadding(
+        isDetailOnly: Bool,
+        isFullScreen: Bool,
+        baseLeading: CGFloat = 14
+    ) -> CGFloat {
+        (isDetailOnly && !isFullScreen) ? max(baseLeading, trafficLightsClearance) : baseLeading
+    }
+}
+
+/// 跨视图网格拖拽重排辅助（REV-002）：接收当前视图显式有序 ID，同时保留被筛选隐藏的同工作区配置顺序，避免截断 `runTileOrder`。
+enum WorkspaceTileOrderHelper {
+    static func reordering(
+        _ draggedID: String,
+        onto targetID: String,
+        after: Bool,
+        visibleOrder: [String],
+        storedOrder: [String],
+        allWorkspaceIDs: [String]
+    ) -> [String] {
+        guard draggedID != targetID,
+              visibleOrder.contains(draggedID),
+              visibleOrder.contains(targetID) else {
+            return storedOrder
+        }
+        let validSet = Set(allWorkspaceIDs)
+        var merged: [String] = []
+        var seen: Set<String> = []
+        for id in storedOrder where validSet.contains(id) && seen.insert(id).inserted {
+            merged.append(id)
+        }
+        for id in visibleOrder where validSet.contains(id) && seen.insert(id).inserted {
+            merged.append(id)
+        }
+        for id in allWorkspaceIDs where seen.insert(id).inserted {
+            merged.append(id)
+        }
+        return RunTileOrder.moving(draggedID, to: targetID, after: after, in: merged)
     }
 }

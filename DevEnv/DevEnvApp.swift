@@ -15,6 +15,28 @@ enum DevEnvStatusBarAction: String {
     case showRuns
 }
 
+/// 透明几何标记视图：用于告诉 `WindowFillToggle` 当前区域属于 SwiftUI `.plain` 交互控件，
+/// 避免在 `ScrollView + LazyVStack` 侧栏行或 46pt 顶栏按钮上快速双击时误触发窗口缩放。
+/// `hitTest` 始终返回 `nil`，绝不拦截 SwiftUI 自身的点击、悬停或滚轮事件。
+final class WindowFillInteractiveRegionView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+struct WindowFillExclusionMarker: NSViewRepresentable {
+    func makeNSView(context _: Context) -> WindowFillInteractiveRegionView {
+        WindowFillInteractiveRegionView(frame: .zero)
+    }
+
+    func updateNSView(_: WindowFillInteractiveRegionView, context _: Context) {}
+}
+
+extension View {
+    /// 标记此交互控件/容器不可响应双击铺满窗口（REV-004）。
+    func blocksWindowFillDoubleClick() -> some View {
+        background(WindowFillExclusionMarker())
+    }
+}
+
 /// 双击主窗口顶部或左侧导航空白处，让窗口铺满屏幕 / 还原。
 enum WindowFillToggle {
     /// SwiftUI 在 macOS 上会把交互控件桥接成若干 AppKit 视图；命中这些视图时不触发铺满。
@@ -100,6 +122,7 @@ enum WindowFillToggle {
     private static func isInteractive(_ view: NSView) -> Bool {
         var current: NSView? = view
         while let candidate = current {
+            if candidate is WindowFillInteractiveRegionView { return true }
             let name = String(describing: type(of: candidate))
             if interactiveViewNameHints.contains(where: { name.contains($0) }) { return true }
             // 列表容器本身覆盖整列，不能整体视为控件；其中的行/单元由上面的名称命中判定。

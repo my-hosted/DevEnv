@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import DevEnv
@@ -241,5 +242,97 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertFalse(MainRoute.activeRuns.isWorkspaceScoped)
         XCTAssertFalse(MainRoute.portOccupancy.isWorkspaceScoped)
         XCTAssertFalse(MainRoute.settings.isWorkspaceScoped)
+    }
+
+    func testWindowChromeLayoutReservesTrafficLightsClearanceOnlyWhenCollapsedAndNotFullScreen() {
+        // 侧栏折叠且非全屏时必须预留交通灯安全边距
+        XCTAssertEqual(
+            WindowChromeLayout.topBarLeadingPadding(isDetailOnly: true, isFullScreen: false, baseLeading: 14),
+            WindowChromeLayout.trafficLightsClearance
+        )
+        XCTAssertEqual(
+            WindowChromeLayout.topBarLeadingPadding(isDetailOnly: true, isFullScreen: false, baseLeading: 24),
+            WindowChromeLayout.trafficLightsClearance
+        )
+        // 原生全屏时取消多余交通灯留白
+        XCTAssertEqual(
+            WindowChromeLayout.topBarLeadingPadding(isDetailOnly: true, isFullScreen: true, baseLeading: 14),
+            14
+        )
+        // 侧栏展开时保持基础内边距
+        XCTAssertEqual(
+            WindowChromeLayout.topBarLeadingPadding(isDetailOnly: false, isFullScreen: false, baseLeading: 24),
+            24
+        )
+    }
+
+    func testWorkspaceTileOrderHelperPreservesHiddenConfigurationsWhenFiltered() {
+        // 全量工作区顺序为 [a, b, c, d]，配置页筛选后仅可见 [a, c, d]
+        let reordered = WorkspaceTileOrderHelper.reordering(
+            "d",
+            onto: "a",
+            after: false,
+            visibleOrder: ["a", "c", "d"],
+            storedOrder: ["a", "b", "c", "d"],
+            allWorkspaceIDs: ["a", "b", "c", "d"]
+        )
+        XCTAssertEqual(reordered, ["d", "a", "b", "c"])
+
+        // 终端舞台网格全量拖拽不受配置页筛选影响
+        let stageReordered = WorkspaceTileOrderHelper.reordering(
+            "b",
+            onto: "d",
+            after: true,
+            visibleOrder: ["a", "b", "c", "d"],
+            storedOrder: [],
+            allWorkspaceIDs: ["a", "b", "c", "d"]
+        )
+        XCTAssertEqual(stageReordered, ["a", "c", "d", "b"])
+    }
+
+    func testCurrentWorkspaceConfigurationCountMatchesCurrentWorkspaceOnly() {
+        let wsA = Workspace(id: "ws-a", name: "巨航")
+        let wsB = Workspace(id: "ws-b", name: "默认")
+        let configs = [
+            ProjectRunConfiguration(id: "c1", projectID: nil, name: "Web", command: "pnpm dev", workingDirectory: "/tmp", workspaceID: wsA.id),
+            ProjectRunConfiguration(id: "c2", projectID: nil, name: "API", command: "go run .", workingDirectory: "/tmp", workspaceID: wsA.id),
+            ProjectRunConfiguration(id: "c3", projectID: nil, name: "GW", command: "cargo run", workingDirectory: "/tmp", workspaceID: wsB.id),
+        ]
+        XCTAssertEqual(
+            WorkspaceTreeProjection.currentWorkspaceConfigurationCount(in: configs, workspaceID: wsA.id),
+            2
+        )
+        XCTAssertEqual(
+            WorkspaceTreeProjection.currentWorkspaceConfigurationCount(in: configs, workspaceID: wsB.id),
+            1
+        )
+    }
+
+    @MainActor
+    func testWindowFillToggleIgnoresDoubleClicksInsideMarkedInteractiveRegionsAndAllowsEmptyArea() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+        let splitView = NSSplitView(frame: root.bounds)
+        splitView.isVertical = true
+        let sidebar = NSView(frame: NSRect(x: 0, y: 0, width: 236, height: 700))
+        let detail = NSView(frame: NSRect(x: 236, y: 0, width: 764, height: 700))
+        let rowMarker = WindowFillInteractiveRegionView(frame: NSRect(x: 10, y: 500, width: 216, height: 34))
+        sidebar.addSubview(rowMarker)
+        splitView.addSubview(sidebar)
+        splitView.addSubview(detail)
+        root.addSubview(splitView)
+        window.contentView = root
+
+        // 命中侧栏交互行标记区域：绝不触发窗口缩放
+        XCTAssertFalse(WindowFillToggle.shouldToggle(at: NSPoint(x: 100, y: 515), in: window))
+        // 命中侧栏真正空白处：允许双击铺满还原
+        XCTAssertTrue(WindowFillToggle.shouldToggle(at: NSPoint(x: 100, y: 200), in: window))
+        // WindowFillInteractiveRegionView 自身不拦截点击事件
+        XCTAssertNil(rowMarker.hitTest(NSPoint(x: 50, y: 15)))
     }
 }
