@@ -1022,6 +1022,81 @@ final class PortScannerTests: XCTestCase {
         XCTAssertNotNil(failedItems.first?.session.failureMessage)
     }
 
+    // MARK: - Task-PortFormat-007（DEC-019: A）：端口与 PID 无千分位展示及无前导冒号回归单测
+
+    func testPortAndPIDFormattingOmitsGroupingCommasAndLeadingColonWhilePreservingHostPortAddresses() {
+        // 1. 纯端口简写：无千分位逗号、无前导冒号
+        XCTAssertEqual(formattedPort(80), "80")
+        XCTAssertEqual(formattedPort(3062), "3062")
+        XCTAssertEqual(formattedPort(UInt16(5173)), "5173")
+        XCTAssertEqual(formattedPort(UInt16(65535)), "65535")
+        XCTAssertFalse(formattedPort(3062).contains(","))
+        XCTAssertFalse(formattedPort(3062).hasPrefix(":"))
+
+        // 2. 多端口列表：无逗号、无前导冒号
+        XCTAssertEqual(formattedPortList([3062]), "3062")
+        XCTAssertEqual(formattedPortList([3062, 5173, 24678]), "3062 · 5173 · 24678")
+        XCTAssertEqual(formattedPortList([UInt16]()), "")
+
+        // 3. 完整监听地址：保留 host:port 冒号且端口无千分位逗号
+        XCTAssertEqual(
+            listenerBindingText(ListenerBinding(address: "127.0.0.1", port: 3062, family: .ipv4)),
+            "127.0.0.1:3062"
+        )
+        XCTAssertEqual(
+            listenerBindingText(ListenerBinding(address: "*", port: 3062, family: .ipv4)),
+            "0.0.0.0:3062"
+        )
+        XCTAssertEqual(
+            listenerBindingText(ListenerBinding(address: "*", port: 1883, family: .ipv6)),
+            "[::]:1883"
+        )
+        XCTAssertEqual(
+            listenerBindingText(ListenerBinding(address: "::1", port: 5432, family: .ipv6)),
+            "[::1]:5432"
+        )
+
+        // 4. PID 展示：单进程与多进程均无千分位逗号
+        XCTAssertEqual(formattedPID(Int32(1091)), "1091")
+        XCTAssertEqual(formattedPID(Int32(29708)), "29708")
+        XCTAssertEqual(formattedPIDSummary([]), "")
+        XCTAssertEqual(formattedPIDSummary([1091]), "PID 1091")
+        XCTAssertEqual(formattedPIDSummary([29708]), "PID 29708")
+        XCTAssertEqual(formattedPIDSummary([1091, 29708]), "2 个进程 · PID 1091、29708")
+        XCTAssertEqual(formattedOwnedPIDsText([Int32(29708), Int32(1091)]), "PID 1091, 29708")
+        XCTAssertEqual(
+            formattedOwnedPIDsText([Int32(1001), Int32(2002), Int32(3003), Int32(4004), Int32(5005)]),
+            "PID 1001, 2002, 3003, 4004 等 5 个进程"
+        )
+        XCTAssertEqual(formattedOwnedPIDsText([Int32]()), "")
+    }
+
+    func testPortSearchRemainsCompatibleWithBothPlainPortAndLeadingColonQueries() {
+        let config = ProjectRunConfiguration(
+            id: "cfg-port-search",
+            projectID: nil,
+            name: "Web Frontend",
+            command: "pnpm dev",
+            workingDirectory: "/tmp"
+        )
+        let ports = [3062, 24678]
+
+        XCTAssertTrue(RunSearchMatcher.matches(config, searchText: "3062", projectTitle: "", ports: ports))
+        XCTAssertTrue(RunSearchMatcher.matches(config, searchText: ":3062", projectTitle: "", ports: ports))
+        XCTAssertTrue(RunSearchMatcher.matches(config, searchText: ":24678", projectTitle: "", ports: ports))
+        XCTAssertFalse(RunSearchMatcher.matches(config, searchText: ":9999", projectTitle: "", ports: ports))
+
+        let hint = RunSearchMatcher.hiddenMatchHint(
+            for: config,
+            searchText: ":24678",
+            projectTitle: "",
+            ports: ports,
+            detailColumnCount: 2
+        )
+        XCTAssertEqual(hint?.field, .ports)
+        XCTAssertEqual(hint?.snippet, "3062 · 24678")
+    }
+
     @MainActor
     private func waitUntil(
         timeoutSeconds: TimeInterval = 3.0,

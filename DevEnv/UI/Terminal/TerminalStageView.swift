@@ -669,7 +669,7 @@ extension ContentView {
                     .frame(width: 6.5, height: 6.5)
 
                 if let firstPort = ports.first {
-                    Text(":\(firstPort)")
+                    Text(formattedPort(firstPort))
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(AppTheme.accent)
                 }
@@ -984,7 +984,7 @@ extension ContentView {
                         .fill(configuration.isEnabled ? overviewRunColor(state) : .secondary)
                         .frame(width: 6, height: 6)
                     if let firstPort = ports.first {
-                        Text(":\(firstPort)")
+                        Text(formattedPort(firstPort))
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(AppTheme.accent)
                     } else if state == .ready {
@@ -1369,7 +1369,7 @@ extension ContentView {
                     .fill(configuration.isEnabled ? overviewRunColor(state) : Color.secondary)
                     .frame(width: 6.5, height: 6.5)
                 if let firstPort = ports.first {
-                    Text(":\(firstPort)")
+                    Text(formattedPort(firstPort))
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(AppTheme.accent)
                 } else if state == .ready {
@@ -1440,7 +1440,7 @@ extension ContentView {
                 HStack(spacing: 4) {
                     Image(systemName: "globe")
                         .font(.system(size: 10.5, weight: .semibold))
-                    Text(ports.first.map { ":\($0)" } ?? "打开网页")
+                    Text(ports.first.map(formattedPort) ?? "打开网页")
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                 }
                 .foregroundStyle(AppTheme.accent)
@@ -1453,7 +1453,7 @@ extension ContentView {
             .disabled(!runCoordinator.canOpenWebPage(for: configuration))
             .help("在默认浏览器打开：\(webURL)")
         } else if let firstPort = ports.first {
-            Text(":\(firstPort)")
+            Text(formattedPort(firstPort))
                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(AppTheme.accent)
                 .padding(.horizontal, 7)
@@ -1837,7 +1837,7 @@ extension ContentView {
                 if item.hasFailure {
                     Circle().fill(AppTheme.statusError).frame(width: 5.5, height: 5.5)
                 } else if let firstPort {
-                    Text(":\(firstPort)")
+                    Text(formattedPort(firstPort))
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(AppTheme.accent)
                 } else if item.session.state == .ready {

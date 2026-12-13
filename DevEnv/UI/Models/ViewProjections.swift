@@ -49,9 +49,9 @@ enum RunSearchMatcher {
             projectTitle: projectTitle,
             projectPath: projectPath,
             ports: ports
-        ).map(\.value)
+        )
         return queryTokens.allSatisfy { token in
-            candidates.contains { $0.localizedCaseInsensitiveContains(token) }
+            candidates.contains { fieldMatches($0.field, value: $0.value, token: token) }
         }
     }
 
@@ -73,25 +73,28 @@ enum RunSearchMatcher {
             ports: ports
         )
         let visibleSet = visibleFields(detailColumnCount: detailColumnCount)
-        let visibleValues = allFields.filter { visibleSet.contains($0.field) }.map(\.value)
+        let visibleEntries = allFields.filter { visibleSet.contains($0.field) }
 
         guard let hiddenOnlyToken = queryTokens.first(where: { token in
-            !visibleValues.contains { $0.localizedCaseInsensitiveContains(token) }
+            !visibleEntries.contains { fieldMatches($0.field, value: $0.value, token: token) }
         }) else {
             return nil
         }
 
         guard let matched = allFields.first(where: {
-            !visibleSet.contains($0.field) && $0.value.localizedCaseInsensitiveContains(hiddenOnlyToken)
+            !visibleSet.contains($0.field) && fieldMatches($0.field, value: $0.value, token: hiddenOnlyToken)
         }) else {
             return nil
         }
 
         let normalized = collapseWhitespace(matched.value)
+        let snippetToken = (matched.field == .ports && hiddenOnlyToken.hasPrefix(":"))
+            ? String(hiddenOnlyToken.dropFirst())
+            : hiddenOnlyToken
         return RunSearchMatchHint(
             field: matched.field,
             label: matched.field.hintLabel,
-            snippet: snippet(in: normalized, matching: hiddenOnlyToken),
+            snippet: snippet(in: normalized, matching: snippetToken),
             fullValue: normalized
         )
     }
@@ -123,13 +126,26 @@ enum RunSearchMatcher {
         return fields
     }
 
+    private static func fieldMatches(_ field: RunSearchMatchField, value: String, token: String) -> Bool {
+        if value.localizedCaseInsensitiveContains(token) {
+            return true
+        }
+        if field == .ports, token.hasPrefix(":"), token.count > 1 {
+            let portToken = String(token.dropFirst())
+            if portToken.allSatisfy(\.isNumber) {
+                return value.localizedCaseInsensitiveContains(portToken)
+            }
+        }
+        return false
+    }
+
     private static func searchableFields(
         for configuration: ProjectRunConfiguration,
         projectTitle: String,
         projectPath: String,
         ports: [Int]
     ) -> [(field: RunSearchMatchField, value: String)] {
-        let portsText = ports.map(String.init).joined(separator: ", ")
+        let portsText = formattedPortList(ports)
         return [
             (.name, configuration.name),
             (.projectTitle, projectTitle),

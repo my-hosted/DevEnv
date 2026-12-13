@@ -184,8 +184,7 @@ extension ContentView {
                                     .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7))
                             }
                             if let pids = session?.ownedProcessIDs, !pids.isEmpty {
-                                let sorted = pids.sorted().prefix(4).map(String.init).joined(separator: ", ")
-                                Text("PID \(sorted)\(pids.count > 4 ? " 等 \(pids.count) 个进程" : "")")
+                                Text(formattedOwnedPIDsText(pids))
                                     .font(.system(size: 10.5, design: .monospaced))
                                     .foregroundStyle(.secondary)
                             }

@@ -675,9 +675,7 @@ extension ContentView {
     }
 
     func portOccupancyRow(_ row: PortOccupancyRow) -> some View {
-        let pidText = row.pids.count == 1
-            ? "PID \(row.pids[0].formatted())"
-            : "\(row.pids.count) 个进程 · PID \(row.pids.map { $0.formatted() }.joined(separator: "、"))"
+        let pidText = formattedPIDSummary(row.pids)
 
         return HStack(alignment: .center, spacing: 14) {
             if let config = row.managedConfiguration {

@@ -1403,7 +1403,7 @@ extension ContentView {
               session.state == .running || session.state == .ready else { return "—" }
         guard let bindings = runCoordinator.listenerBindings(for: configuration.id) else { return "未知" }
         let ports = Set(bindings.map(\.port)).sorted()
-        return ports.isEmpty ? "无监听" : ports.map(String.init).joined(separator: ", ")
+        return ports.isEmpty ? "无监听" : formattedPortList(ports)
     }
 
     @ViewBuilder

@@ -485,7 +485,7 @@ extension ContentView {
                 .fill(AppTheme.statusError)
                 .frame(width: 6.5, height: 6.5)
         } else if entry.state == .running, let firstPort = entry.ports.first {
-            Text(":\(firstPort)")
+            Text(formattedPort(firstPort))
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(AppTheme.accent)
         } else if entry.state == .running {

@@ -67,7 +67,7 @@ extension ContentView {
         guard run.session.state == .running || run.session.state == .ready else { return "—" }
         guard let bindings = run.bindings else { return "未知" }
         let ports = Set(bindings.map(\.port)).sorted()
-        return ports.isEmpty ? "无监听端口" : ports.map { ":\($0)" }.joined(separator: " · ")
+        return ports.isEmpty ? "无监听端口" : formattedPortList(ports)
     }
 
     func activeRunMemoryText(_ run: ActiveRunMonitorItem) -> String {

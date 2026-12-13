@@ -263,6 +263,41 @@ enum AppTheme {
     }
 }
 
+/// 端口号统一无千分位纯数字展示（DEC-019: A，如 `3062`，无逗号、无前导 `:`）。
+func formattedPort<T: BinaryInteger>(_ port: T) -> String {
+    String(port)
+}
+
+/// 多端口简写列表（无千分位、无前导 `:`，默认以 ` · ` 分隔，如 `3062 · 5173`）。
+func formattedPortList<T: BinaryInteger>(_ ports: [T], separator: String = " · ") -> String {
+    ports.map { formattedPort($0) }.joined(separator: separator)
+}
+
+/// 进程 PID 统一无千分位纯数字展示（DEC-019: A，如 `29708` 而非 `29,708`）。
+func formattedPID<T: BinaryInteger>(_ pid: T) -> String {
+    String(pid)
+}
+
+/// 端口占用页单/多进程 PID 文案（无千分位逗号）。
+func formattedPIDSummary(_ pids: [Int32]) -> String {
+    guard !pids.isEmpty else { return "" }
+    if pids.count == 1 {
+        return "PID \(formattedPID(pids[0]))"
+    }
+    return "\(pids.count) 个进程 · PID \(pids.map { formattedPID($0) }.joined(separator: "、"))"
+}
+
+/// 终端详情抽屉托管进程 PID 摘要（无千分位逗号）。
+func formattedOwnedPIDsText<C: Collection>(_ pids: C, limit: Int = 4) -> String where C.Element: BinaryInteger {
+    let sorted = pids.sorted()
+    guard !sorted.isEmpty else { return "" }
+    let preview = sorted.prefix(limit).map { formattedPID($0) }.joined(separator: ", ")
+    if sorted.count > limit {
+        return "PID \(preview) 等 \(sorted.count) 个进程"
+    }
+    return "PID \(preview)"
+}
+
 func listenerBindingText(_ binding: ListenerBinding) -> String {
     let rawAddress = if binding.address == "*" {
         binding.family == .ipv4 ? "0.0.0.0" : "::"
@@ -270,7 +305,7 @@ func listenerBindingText(_ binding: ListenerBinding) -> String {
         binding.address
     }
     let address = binding.family == .ipv6 ? "[\(rawAddress)]" : rawAddress
-    return "\(address):\(binding.port)"
+    return "\(address):\(formattedPort(binding.port))"
 }
 
 struct ListenerExposureIcon: View {
