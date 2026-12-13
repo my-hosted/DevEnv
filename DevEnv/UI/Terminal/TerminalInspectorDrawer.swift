@@ -2,92 +2,37 @@ import AppKit
 import SwiftUI
 
 extension ContentView {
-    /// 右侧按需滑出的 `ⓘ`（`⌘I`）配置详情 Inspector 抽屉（DEC-014: A，对齐 plan-a-dark.png）。
-    /// 始终作为终端画布的同级兄弟视图条件挂载，展开/收起绝不卸载重建底层终端。
-    func terminalInspectorDrawer(_ configuration: ProjectRunConfiguration) -> some View {
+    /// 右侧按需滑出的 `ⓘ`（`⌘I`）配置详情 Inspector 抽屉（DEC-014: A / DEC-009）。
+    /// 始终作为终端画布的同级兄弟视图条件挂载，展开/收起绝不卸载重建底层终端；
+    /// 聚焦配置元信息、实时监听/PID 与编辑配置，不重复焦点终端头已有的启停/重启/网页按钮。
+    func terminalInspectorDrawer(
+        _ configuration: ProjectRunConfiguration,
+        showsMoreMenu: Bool
+    ) -> some View {
         let project = configuration.associatedProject(in: projectsModel.records)
         let session = runCoordinator.session(for: configuration.id)
         let state = session?.state ?? .inactive
-        let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
         let cannotEdit = projectsModel.mutationsArePaused || runCoordinator.activeDeletion?.configurationIDs.contains(configuration.id) == true
         let workspaceName = projectsModel.document.workspaces.first(where: { $0.id == configuration.workspaceID })?.name ?? "工作区"
         let bindings = runCoordinator.listenerBindings(for: configuration.id)
         let repositoryState = project.map { projectsModel.repositoryState(for: $0) }
 
         return VStack(spacing: 0) {
-            // 抽屉头部：Logo + 标题 + 状态 + 3 键快捷控制
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    runConfigurationLogo(configuration, size: 36)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(configuration.name)
-                            .font(.system(size: 14, weight: .bold))
-                            .lineLimit(1)
-                            .textSelection(.enabled)
-                        Text(workspaceName)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
+            // 抽屉头部：Logo + 标题 + 工作区 + 状态徽标
+            HStack(spacing: 10) {
+                runConfigurationLogo(configuration, size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(configuration.name)
+                        .font(.system(size: 14, weight: .bold))
+                        .lineLimit(1)
+                        .textSelection(.enabled)
+                    Text(workspaceName)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-
-                HStack(spacing: 6) {
-                    if state.isLive {
-                        Button {
-                            runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
-                        } label: {
-                            Label(state.stopActionTitle, systemImage: state.stopActionSymbol)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.statusError)
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .background(AppTheme.statusError.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.statusError.opacity(0.24)))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(session?.isClosing == true)
-                    } else {
-                        Button {
-                            run(configuration, project: project)
-                        } label: {
-                            Label("启动", systemImage: "play.fill")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .background(AppTheme.accentProminent, in: RoundedRectangle(cornerRadius: 7))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!state.canStart || !configuration.isEnabled || projectUnavailable)
-                    }
-
-                    Button {
-                        runCoordinator.restart(configuration, project: project)
-                    } label: {
-                        Label("重启", systemImage: "arrow.clockwise")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.border))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!configuration.isEnabled || !state.canRestart || session?.isClosing == true || projectUnavailable)
-
-                    if configuration.webURL?.isEmpty == false {
-                        Button {
-                            _ = runCoordinator.openWebPage(for: configuration)
-                        } label: {
-                            Label("网页", systemImage: "globe")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.accent)
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.accent.opacity(0.22)))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!runCoordinator.canOpenWebPage(for: configuration))
-                    }
-                }
+                Spacer(minLength: 4)
+                projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
             }
             .padding(14)
 
@@ -208,20 +153,22 @@ extension ContentView {
                         .buttonStyle(.plain)
                         .disabled(cannotEdit)
 
-                        Menu {
-                            runConfigurationMenu(configuration)
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 12, weight: .semibold))
-                                .frame(width: 32, height: 30)
-                                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.border))
-                                .contentShape(Rectangle())
+                        if showsMoreMenu {
+                            Menu {
+                                runConfigurationMenu(configuration)
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .frame(width: 32, height: 30)
+                                    .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.border))
+                                    .contentShape(Rectangle())
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(.plain)
+                            .menuIndicator(.hidden)
+                            .frame(width: 32, height: 30)
                         }
-                        .menuStyle(.button)
-                        .buttonStyle(.plain)
-                        .menuIndicator(.hidden)
-                        .frame(width: 32, height: 30)
                     }
                     .padding(.top, 2)
                 }

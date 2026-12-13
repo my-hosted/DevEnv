@@ -265,21 +265,6 @@ extension ContentView {
                 }
             }
 
-            if settingsDraft != autoRefreshSettings {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle.fill")
-                        .foregroundStyle(AppTheme.statusWarning)
-                    Text("端口刷新设置尚未保存，请点击右上角「保存设置」使其生效。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(AppTheme.statusWarning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.statusWarning.opacity(0.24)))
-            }
-
             settingsFormSection(title: "软件更新", subtitle: "从 GitHub Releases 检查并下载新版本") {
                 VStack(spacing: 0) {
                     settingsFormRow(

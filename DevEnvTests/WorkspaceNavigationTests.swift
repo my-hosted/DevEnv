@@ -974,4 +974,41 @@ final class WorkspaceNavigationTests: XCTestCase {
             "双击 46pt 管理页顶栏空白区应保留双击铺满能力"
         )
     }
+
+    // MARK: - Task-UIDedupAudit-003：同屏去重策略与运行口径对齐回归单测
+
+    func testTerminalCloseButtonPolicyHidesStandaloneCloseInReadyStateAndWhenNoTerminal() {
+        let allStates: [ProjectRunSessionState] = [
+            .inactive, .starting, .running, .ready, .stopping,
+            .stopFailed("err"), .restarting, .restartFailed("err"),
+            .stopped(0), .exited(1), .launchFailed("err"),
+        ]
+        for state in allStates {
+            XCTAssertFalse(
+                TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: false, state: state),
+                "无终端会话时不应展示独立关闭按钮（state=\(state)）"
+            )
+        }
+
+        // .ready 态主操作按钮本身已切换为「✕ 关闭」，不得重复展示第二个「✕」
+        XCTAssertFalse(TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: true, state: .ready))
+
+        // 其余有终端画布的状态保留独立关闭终端入口
+        for state in allStates where state != .ready {
+            XCTAssertTrue(
+                TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: true, state: state),
+                "非 .ready 态且存在终端时应保留独立关闭终端按钮（state=\(state)）"
+            )
+        }
+    }
+
+    func testTerminalInspectorPolicyHidesDuplicateMoreMenuOnlyInSingleLayout() {
+        XCTAssertFalse(
+            TerminalInspectorPolicy.showsMoreMenu(for: .single),
+            "单屏顶栏已有完整 ⋯ 菜单，抽屉底部不得重复展示"
+        )
+        XCTAssertTrue(TerminalInspectorPolicy.showsMoreMenu(for: .split))
+        XCTAssertTrue(TerminalInspectorPolicy.showsMoreMenu(for: .director))
+        XCTAssertTrue(TerminalInspectorPolicy.showsMoreMenu(for: .grid))
+    }
 }

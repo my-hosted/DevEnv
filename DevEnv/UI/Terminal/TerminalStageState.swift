@@ -15,6 +15,25 @@ struct TerminalDirectorAssignment: Equatable, Sendable {
     let stackIDs: [String]
 }
 
+/// 终端舞台独立「✕ 关闭终端」图标按钮显示策略（DEC-006）：
+/// `.ready` 态下主操作按钮本身已切换为「✕ 关闭」，不得再在同栏重复展示第二个「✕」关闭按钮。
+enum TerminalCloseButtonPolicy {
+    static func showsStandaloneCloseButton(
+        hasTerminal: Bool,
+        state: ProjectRunSessionState
+    ) -> Bool {
+        hasTerminal && state != .ready
+    }
+}
+
+/// 终端舞台右侧 `⌘I` Inspector 抽屉控件策略（DEC-009）：
+/// 单屏顶栏已常驻完整 `⋯` 更多菜单，抽屉底部仅在非单屏（双屏/导播台）时展示 `⋯` 菜单。
+enum TerminalInspectorPolicy {
+    static func showsMoreMenu(for layout: TerminalStageLayout) -> Bool {
+        layout != .single
+    }
+}
+
 /// 终端舞台多槽位单宿主解析与去重状态机（阶段 2 核心铁律）：
 /// 保证在双屏 / 导播台 / 网格任意形态下，同一 `configuration.id` 绝不同时出现在两个可见终端槽位。
 enum TerminalStageSlots {

@@ -1022,6 +1022,88 @@ final class PortScannerTests: XCTestCase {
         XCTAssertNotNil(failedItems.first?.session.failureMessage)
     }
 
+    @MainActor
+    func testActiveRunMonitorSummaryAlignsRunningReadyAndFailedCountsWithWorkspaceTreeProjection() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("devenv-summary-align-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectRecordStore(fileURL: tempDir.appendingPathComponent("project-records.json"))
+        let projectsModel = ProjectsViewModel(store: store)
+        let runningEngine = PortTestEngine()
+        let readyEngine = PortTestEngine()
+        let failingEngine = PortTestEngine()
+        let engines = [runningEngine, readyEngine, failingEngine]
+        var engineIndex = 0
+
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: projectsModel,
+            makeEngine: {
+                defer { engineIndex += 1 }
+                return engines[min(engineIndex, engines.count - 1)]
+            },
+            shellProvider: StaticShellProvider(),
+            scheduler: ImmediateScheduler(),
+            scanListeningPorts: { .success([]) },
+            autoRefreshPortsOnLifecycleChanges: false
+        )
+
+        let runningConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Web",
+            command: "npm run dev",
+            workingDirectory: tempDir.path
+        ))
+        let readyConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Shell",
+            command: "zsh",
+            workingDirectory: tempDir.path
+        ))
+        let failedConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Broken",
+            command: "exit 1",
+            workingDirectory: tempDir.path
+        ))
+        let idleConfig = try XCTUnwrap(coordinator.createRunConfiguration(
+            name: "Idle",
+            command: "echo idle",
+            workingDirectory: tempDir.path
+        ))
+
+        XCTAssertEqual(coordinator.run(runningConfig, projectRoot: nil), .started)
+        XCTAssertEqual(coordinator.openTerminal(readyConfig), .started)
+        XCTAssertEqual(coordinator.run(failedConfig, projectRoot: nil), .started)
+        failingEngine.onExit?(1)
+
+        let allConfigs = [runningConfig, readyConfig, failedConfig, idleConfig]
+        let items = ActiveRunMonitorProjection.items(
+            configurations: allConfigs,
+            sessionForID: { coordinator.session(for: $0) },
+            projectForConfig: { _ in nil },
+            workspaceNameForID: { _ in "默认" },
+            bindingsForConfig: { coordinator.listenerBindings(for: $0) },
+            repositoryStateForProject: { _ in .nonGit }
+        )
+        let monitorSummary = ActiveRunMonitorProjection.summary(from: items)
+        let treeSnapshot = WorkspaceTreeProjection.build(
+            workspaces: projectsModel.document.workspaces,
+            configurations: allConfigs,
+            projectsByID: [:],
+            stateForConfig: { coordinator.session(for: $0)?.state ?? .inactive },
+            hasFailureForConfig: { coordinator.session(for: $0)?.failureMessage != nil },
+            portsForConfig: { _ in [] },
+            filter: .all,
+            query: ""
+        )
+
+        // 空闲 .ready 终端不得被误计入「运行中」，全部运行中顶栏与侧栏口径严格一致（DEC-006）
+        XCTAssertEqual(monitorSummary.runningCount, 1)
+        XCTAssertEqual(monitorSummary.readyCount, 1)
+        XCTAssertEqual(monitorSummary.failedCount, 1)
+        XCTAssertEqual(monitorSummary.runningCount, treeSnapshot.totalRunningCount)
+        XCTAssertEqual(monitorSummary.readyCount, treeSnapshot.totalReadyCount)
+        XCTAssertEqual(monitorSummary.failedCount, treeSnapshot.totalFailedCount)
+    }
+
     // MARK: - Task-PortFormat-007（DEC-019: A）：端口与 PID 无千分位展示及无前导冒号回归单测
 
     func testPortAndPIDFormattingOmitsGroupingCommasAndLeadingColonWhilePreservingHostPortAddresses() {

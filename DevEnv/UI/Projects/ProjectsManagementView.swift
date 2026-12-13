@@ -134,7 +134,6 @@ extension ContentView {
             HStack {
                 Text("共 \(visibleProjects.count) 个项目")
                 Spacer()
-                Text("已选择 \(isSelectingProjects ? selectedProjectIDs.count : (selectedProject == nil ? 0 : 1)) 项")
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -568,8 +567,8 @@ extension ContentView {
                 case .available:
                     Label("项目目录可访问", systemImage: "checkmark.shield")
                         .foregroundStyle(Color.green)
-                case let .unavailable(reason):
-                    Label("项目目录不可访问（\(reason)）", systemImage: "exclamationmark.shield")
+                case .unavailable:
+                    Label("目录状态异常，可点击顶栏刷新重试", systemImage: "exclamationmark.shield")
                         .foregroundStyle(Color.orange)
                 case .unknown:
                     Label(

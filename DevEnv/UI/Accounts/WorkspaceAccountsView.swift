@@ -169,19 +169,18 @@ extension ContentView {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            Divider().opacity(0.45)
-            HStack {
-                Text("共 \(projectsModel.currentWorkspaceAccounts.count) 个关联账号")
-                Spacer()
-                if let preferred = projectsModel.currentWorkspace.preferredAccount {
+            if let preferred = projectsModel.currentWorkspace.preferredAccount {
+                Divider().opacity(0.45)
+                HStack {
+                    Spacer()
                     Text("默认优先：\(preferred.displayTitle)")
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .frame(height: 32)
+                .background(AppTheme.toolbar.opacity(0.65))
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 16)
-            .frame(height: 32)
-            .background(AppTheme.toolbar.opacity(0.65))
         }
         .background(AppTheme.canvas)
         .onDisappear {

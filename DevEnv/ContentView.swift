@@ -137,14 +137,11 @@ struct ContentView: View {
     @State var runDetailWidth: CGFloat?
     @State var runResizeStartWidth: CGFloat?
     @State var isRunSplitterHovering = false
-    @State var expandedTerminalConfiguration: ProjectRunConfiguration?
-    @State var isRunTiled = false
     @AppStorage("runTiledCardsPerRow") var runTiledCardsPerRow = 2
     @State var runTileOrder: [String] = []
     @State var draggingRunConfigurationID: String?
     @State var runTileDropTargetID: String?
     @State var runTileDropAfter = false
-    @State var hoveredRunTileConfigurationID: String?
     @State var fullscreenRunConfigurationID: String?
     @State var runSearchText = ""
     @State var runStatusFilter = RunListStatusFilter.all
@@ -189,9 +186,6 @@ struct ContentView: View {
                     secondarySplitConfigurationID = nil
                 }
                 directorStackOrder.removeAll { !idSet.contains($0) }
-                if let configuration = expandedTerminalConfiguration, !idSet.contains(configuration.id) {
-                    expandedTerminalConfiguration = nil
-                }
                 if let configuration = editingRunConfiguration, !idSet.contains(configuration.id) {
                     editingRunConfiguration = nil
                     runConfigurationEditorPresentation = nil
@@ -381,7 +375,7 @@ struct ContentView: View {
     }
 
     private func handleFocusSidebarSearchCommand() {
-        guard !hasBlockingModalSheet, expandedTerminalConfiguration == nil else { return }
+        guard !hasBlockingModalSheet else { return }
         if columnVisibility == .detailOnly {
             columnVisibility = .all
         }
@@ -424,7 +418,7 @@ struct ContentView: View {
     }
 
     private func handleFocusSearchCommand() {
-        guard !hasBlockingModalSheet, expandedTerminalConfiguration == nil else { return }
+        guard !hasBlockingModalSheet else { return }
         switch selectedRoute {
         case .terminalStage:
             if terminalStageLayout == .grid {
@@ -436,13 +430,7 @@ struct ContentView: View {
                 openTerminalLogSearch()
             }
         case .configurations:
-            if isRunTiled {
-                fullscreenRunConfigurationID = nil
-                isRunTiled = false
-                DispatchQueue.main.async { runSearchIsFocused = true }
-            } else {
-                runSearchIsFocused = true
-            }
+            runSearchIsFocused = true
         case .projects:
             projectSearchIsFocused = true
         case .portOccupancy:
@@ -453,7 +441,7 @@ struct ContentView: View {
     }
 
     private func handleRefreshCommand() {
-        guard !hasBlockingModalSheet, expandedTerminalConfiguration == nil else { return }
+        guard !hasBlockingModalSheet else { return }
         refreshCurrentRoute()
     }
 
@@ -788,15 +776,9 @@ struct ContentView: View {
             revealedWorkspaceAccountIDs.removeAll()
             resetWorkspaceAccountDraft()
         }
-        if route != .configurations {
-            isRunTiled = false
-            expandedTerminalConfiguration = nil
-        }
         if route != .terminalStage {
             isShowingAccountQuickPopover = false
             clearTerminalLogSearchState()
-        }
-        if route != .terminalStage && route != .configurations {
             fullscreenRunConfigurationID = nil
         }
         selectedRoute = route

@@ -15,15 +15,14 @@ extension ContentView {
             repositoryStateForProject: { projectsModel.repositoryState(for: $0) },
             workspaceFilterID: activeRunsWorkspaceFilterID
         )
-        let failedItems = ActiveRunMonitorProjection.failedItems(from: items)
-        let liveCount = items.count { $0.session.state.isLive }
-        let hasRunningSessions = items.contains { $0.session.state == .running }
+        let summary = ActiveRunMonitorProjection.summary(from: items)
+        let hasRunningSessions = summary.runningCount > 0
 
         return VStack(spacing: 0) {
-            activeRunsTopBar(liveCount: liveCount, failedCount: failedItems.count)
+            activeRunsTopBar(summary: summary)
 
-            if !failedItems.isEmpty {
-                activeRunsFailureBanner(failedItems)
+            if summary.failedCount > 0 {
+                activeRunsFailureBanner(summary.failedCount)
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
             }
@@ -41,13 +40,13 @@ extension ContentView {
         .background(AppTheme.canvas)
     }
 
-    func activeRunsTopBar(liveCount: Int, failedCount: Int) -> some View {
+    func activeRunsTopBar(summary: ActiveRunMonitorSummary) -> some View {
         let isRefreshing = projectsModel.isRefreshingProjects || runCoordinator.isRefreshingListeningPorts
         return managementTopBar {
             managementPageTitle(.activeRuns)
-            if liveCount > 0 {
-                Text("\(liveCount) 运行中")
-                    .font(.system(size: 11, weight: .semibold))
+            if summary.runningCount > 0 {
+                Text("\(summary.runningCount) 运行中")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundStyle(AppTheme.statusRunning)
                     .lineLimit(1)
                     .fixedSize()
@@ -55,9 +54,19 @@ extension ContentView {
                     .padding(.vertical, 2.5)
                     .background(AppTheme.statusRunning.opacity(0.14), in: Capsule())
             }
-            if failedCount > 0 {
-                Text("\(failedCount) 异常")
-                    .font(.system(size: 11, weight: .semibold))
+            if summary.readyCount > 0 {
+                Text("\(summary.readyCount) 就绪")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(AppTheme.statusReady)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(AppTheme.statusReady.opacity(0.14), in: Capsule())
+            }
+            if summary.failedCount > 0 {
+                Text("\(summary.failedCount) 异常")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundStyle(AppTheme.statusError)
                     .lineLimit(1)
                     .fixedSize()
@@ -116,76 +125,22 @@ extension ContentView {
         }
     }
 
-    func activeRunsFailureBanner(_ failedItems: [ActiveRunMonitorItem]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.octagon.fill")
-                    .foregroundStyle(.red)
-                Text("有 \(failedItems.count) 个运行会话出现异常")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.red)
-                Spacer()
-            }
-            if failedItems.count > 3 {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(failedItems) { item in
-                            activeRunsFailureBannerRow(item)
-                        }
-                    }
-                }
-                .frame(maxHeight: 132)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(failedItems) { item in
-                        activeRunsFailureBannerRow(item)
-                    }
-                }
-            }
+    func activeRunsFailureBanner(_ failedCount: Int) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.octagon.fill")
+                .foregroundStyle(AppTheme.statusError)
+            Text("有 \(failedCount) 个运行会话出现异常，已置顶显示")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(AppTheme.statusError)
+            Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(AppTheme.statusError.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.red.opacity(0.24))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(AppTheme.statusError.opacity(0.24))
         }
-    }
-
-    func activeRunsFailureBannerRow(_ item: ActiveRunMonitorItem) -> some View {
-        Button {
-            openActiveRun(item)
-        } label: {
-            HStack(spacing: 10) {
-                Text(item.configuration.name)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(item.workspaceName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
-                Text(item.session.failureMessage ?? projectRunStateTitle(item.session.state))
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 4)
-                Text("查看")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(AppTheme.cardSurface.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("查看异常运行 \(item.configuration.name)")
     }
 
     func activeRunsTableContainer(_ runs: [ActiveRunMonitorItem], now: Date) -> some View {
@@ -461,11 +416,7 @@ extension ContentView {
         )
 
         return VStack(spacing: 0) {
-            portOccupancyTopBar(
-                totalCount: allRows.count,
-                managedCount: managedCount,
-                externalCount: externalCount
-            )
+            portOccupancyTopBar
 
             portOccupancyToolbar(
                 totalCount: allRows.count,
@@ -536,19 +487,9 @@ extension ContentView {
         .background(AppTheme.canvas)
     }
 
-    func portOccupancyTopBar(totalCount: Int, managedCount: Int, externalCount: Int) -> some View {
+    var portOccupancyTopBar: some View {
         managementTopBar {
             managementPageTitle(.portOccupancy)
-            if runCoordinator.liveListeners != nil {
-                Text("\(managedCount) 托管 · \(externalCount) 外部")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(AppTheme.innerCard, in: Capsule())
-            }
             Text(runCoordinator.lastPortScanAt.map { "刷新于 \(formatted($0))" } ?? "尚未刷新")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)

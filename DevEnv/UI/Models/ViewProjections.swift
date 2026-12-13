@@ -407,7 +407,22 @@ struct ActiveRunMonitorItem: Identifiable {
     var hasFailure: Bool { session.failureMessage != nil }
 }
 
+struct ActiveRunMonitorSummary: Equatable, Sendable {
+    let runningCount: Int
+    let readyCount: Int
+    let failedCount: Int
+}
+
 enum ActiveRunMonitorProjection {
+    @MainActor
+    static func summary(from items: [ActiveRunMonitorItem]) -> ActiveRunMonitorSummary {
+        ActiveRunMonitorSummary(
+            runningCount: items.count { $0.session.state == .running },
+            readyCount: items.count { $0.session.state == .ready },
+            failedCount: items.count(where: \.hasFailure)
+        )
+    }
+
     @MainActor
     static func items(
         configurations: [ProjectRunConfiguration],

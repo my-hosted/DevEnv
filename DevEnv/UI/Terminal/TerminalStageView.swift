@@ -142,7 +142,6 @@ extension ContentView {
             loadRunTileOrder()
             draggingRunConfigurationID = nil
             runTileDropTargetID = nil
-            hoveredRunTileConfigurationID = nil
             fullscreenRunConfigurationID = nil
         }
         .onChange(of: workspaceRunConfigurationIDs) { _, ids in
@@ -322,7 +321,10 @@ extension ContentView {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     if isTerminalInspectorVisible {
-                        terminalInspectorDrawer(configuration)
+                        terminalInspectorDrawer(
+                            configuration,
+                            showsMoreMenu: TerminalInspectorPolicy.showsMoreMenu(for: .single)
+                        )
                     }
                 }
 
@@ -434,7 +436,7 @@ extension ContentView {
                     runCoordinator.clearTerminal(configurationID: configuration.id)
                 }
 
-                if hasOutput {
+                if TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: hasOutput, state: state) {
                     stageHeaderIconButton(
                         systemImage: "xmark",
                         help: "关闭终端会话",
@@ -541,7 +543,10 @@ extension ContentView {
                     }
 
                     if isTerminalInspectorVisible {
-                        terminalInspectorDrawer(inspectorTarget)
+                        terminalInspectorDrawer(
+                            inspectorTarget,
+                            showsMoreMenu: TerminalInspectorPolicy.showsMoreMenu(for: .split)
+                        )
                     }
                 }
 
@@ -808,7 +813,10 @@ extension ContentView {
                     .background(AppTheme.canvas)
 
                     if isTerminalInspectorVisible {
-                        terminalInspectorDrawer(master)
+                        terminalInspectorDrawer(
+                            master,
+                            showsMoreMenu: TerminalInspectorPolicy.showsMoreMenu(for: .director)
+                        )
                     }
                 }
 
@@ -1048,7 +1056,6 @@ extension ContentView {
                 configuration,
                 session: session,
                 hasOutput: hasOutput,
-                expandedElsewhere: false,
                 autoFocus: false
             )
         }
@@ -1112,8 +1119,6 @@ extension ContentView {
                 Text("点击卡片右上放大按钮可原地全屏，拖动卡片头可调整顺序")
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
-                Text(localControlController.isListening ? "AI Local Control 监听中" : "Local Control 未监听")
-                    .foregroundStyle(.secondary)
             }
             .font(.system(size: 11, design: .monospaced))
             .padding(.horizontal, 14)
@@ -1233,7 +1238,6 @@ extension ContentView {
                 configuration,
                 session: session,
                 hasOutput: hasOutput,
-                expandedElsewhere: false,
                 autoFocus: false
             )
         }
@@ -1257,13 +1261,6 @@ extension ContentView {
             }
         }
         .environment(\.colorScheme, resolvedTerminalColorScheme)
-        .onHover { hovering in
-            if hovering {
-                hoveredRunTileConfigurationID = configuration.id
-            } else if hoveredRunTileConfigurationID == configuration.id {
-                hoveredRunTileConfigurationID = nil
-            }
-        }
         .onDrop(
             of: [UTType.text],
             delegate: RunTileDropDelegate(
@@ -1305,7 +1302,6 @@ extension ContentView {
                 configuration,
                 session: session,
                 hasOutput: hasOutput,
-                expandedElsewhere: false,
                 autoFocus: !isAnyTextInputFocused,
                 paddingStyle: .regular
             )
@@ -1973,13 +1969,6 @@ extension ContentView {
                     Text("终端舞台")
                         .font(.system(size: 13.5, weight: .bold))
                     Spacer()
-                    Button(action: beginCreatingRunConfiguration) {
-                        Label("新建运行配置", systemImage: "plus")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .blocksWindowFillDoubleClick()
-                    .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
                 }
                 .padding(.leading, topBarLeadingPadding(base: 14))
                 .padding(.trailing, 14)

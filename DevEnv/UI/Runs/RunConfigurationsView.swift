@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 extension ContentView {
     var workspaceNavigation: some View {
@@ -23,8 +22,6 @@ extension ContentView {
             switch selectedRoute {
             case .configurations:
                 runBatchActions
-                runTiledToggleButton
-                if isRunTiled { runTiledColumnStepper }
                 Button(action: beginCreatingRunConfiguration) {
                     Label("新建配置", systemImage: "plus")
                 }
@@ -84,24 +81,6 @@ extension ContentView {
         default:
             return nil
         }
-    }
-
-    var runTiledToggleButton: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.18)) {
-                if isRunTiled { fullscreenRunConfigurationID = nil }
-                hoveredRunTileConfigurationID = nil
-                isRunTiled.toggle()
-            }
-        } label: {
-            Label(isRunTiled ? "列表" : "平铺", systemImage: isRunTiled ? "list.bullet" : "square.grid.2x2")
-                .lineLimit(1)
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .fixedSize()
-        .help(isRunTiled ? "恢复运行配置列表与详情" : "平铺所有运行配置（同时查看多个终端）")
-        .accessibilityLabel(isRunTiled ? "恢复运行配置列表与详情" : "平铺所有运行配置")
     }
 
     var runTiledColumnStepper: some View {
@@ -173,8 +152,6 @@ extension ContentView {
                 isShowingWorkspaceEditor = true
             }
             .disabled(projectsModel.document.workspaces.isEmpty)
-            Button("添加项目…") { chooseProjectDirectories() }
-                .disabled(projectsModel.document.workspaces.isEmpty)
             Divider()
             Button("删除工作区", role: .destructive) {
                 runCoordinator.requestDeletion(workspaceID: projectsModel.currentWorkspace.id)
@@ -236,34 +213,11 @@ extension ContentView {
         .background(AppTheme.canvas)
         .onAppear {
             selectFirstRunConfigurationIfNeeded()
-            loadRunTileOrder()
-        }
-        .onChange(of: projectsModel.currentWorkspace.id) { _, _ in
-            loadRunTileOrder()
-            draggingRunConfigurationID = nil
-            runTileDropTargetID = nil
-            hoveredRunTileConfigurationID = nil
-            fullscreenRunConfigurationID = nil
         }
         .onChange(of: workspaceRunConfigurationIDs) { _, ids in
-            let existing = Set(ids)
-            if existing.isEmpty {
+            if ids.isEmpty {
                 selectedRunConfigurationIDs.removeAll()
                 isSelectingRunConfigurations = false
-            }
-            let pruned = RunTileOrder.pruning(runTileOrder, to: existing)
-            if pruned != runTileOrder {
-                runTileOrder = pruned
-                persistRunTileOrder()
-            }
-            if let fullscreenRunConfigurationID, !existing.contains(fullscreenRunConfigurationID) {
-                self.fullscreenRunConfigurationID = nil
-            }
-            if let hoveredRunTileConfigurationID, !existing.contains(hoveredRunTileConfigurationID) {
-                self.hoveredRunTileConfigurationID = nil
-            }
-            if let runTileDropTargetID, !existing.contains(runTileDropTargetID) {
-                self.runTileDropTargetID = nil
             }
         }
         .onChange(of: projectsModel.workspaceRecords.map(\.id)) { _, projectIDs in
@@ -326,9 +280,6 @@ extension ContentView {
         if let storageError = projectsModel.storageError {
             runStorageErrorView(storageError)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        } else if isRunTiled {
-            runTiledContent
-                .padding(12)
         } else {
             GeometryReader { geometry in
                 let totalWidth = geometry.size.width
@@ -407,7 +358,7 @@ extension ContentView {
         .accessibilityHint("左右拖动以调整两侧宽度")
     }
 
-    // MARK: - 运行配置平铺
+    // MARK: - 终端舞台网格与导播台共享卡片辅助
 
     var runTileCardHeight: CGFloat { 320 }
     var runTiledMinimumCardsPerRow: Int { 1 }
@@ -429,10 +380,6 @@ extension ContentView {
 
     var tiledColumns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: tiledColumnCount)
-    }
-
-    var tiledRunConfigurations: [ProjectRunConfiguration] {
-        RunTileOrder.arrange(visibleRunConfigurations, storedOrder: runTileOrder)
     }
 
     func loadRunTileOrder() {
@@ -471,371 +418,15 @@ extension ContentView {
         }
     }
 
-    var fullscreenRunTiledConfiguration: ProjectRunConfiguration? {
-        guard let id = fullscreenRunConfigurationID else { return nil }
-        return tiledRunConfigurations.first { $0.id == id }
-    }
-
-    func openRunConfigurationDetail(_ configuration: ProjectRunConfiguration) {
-        selectedRunConfigurationID = configuration.id
-        isRunDetailVisible = true
-        fullscreenRunConfigurationID = nil
-        withAnimation(.easeInOut(duration: 0.18)) { isRunTiled = false }
-    }
-
-    var runTiledContent: some View {
-        Group {
-            if let configuration = fullscreenRunTiledConfiguration {
-                runTileFullscreenCard(configuration)
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    if hasActiveRunFilters {
-                        runTiledFilterBar
-                            .padding(.bottom, 12)
-                    }
-                    if visibleRunConfigurations.isEmpty {
-                        ContentUnavailableView {
-                            Label(workspaceRunConfigurations.isEmpty ? "没有运行配置" : "没有匹配的运行配置", systemImage: "play.rectangle")
-                        } description: {
-                            Text(workspaceRunConfigurations.isEmpty ? runEmptyDescription : "试试其他关键词或筛选条件。")
-                        } actions: {
-                            if hasActiveRunFilters {
-                                Button("清除筛选", action: clearRunFilters)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        ScrollView {
-                            LazyVGrid(columns: tiledColumns, alignment: .leading, spacing: 12) {
-                                ForEach(tiledRunConfigurations) { configuration in
-                                    runTileCard(configuration)
-                                }
-                            }
-                            .padding(.bottom, 8)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-        }
-        .sheet(item: $expandedTerminalConfiguration) { expandedTerminalView($0) }
-    }
-
-    var runTiledFilterBar: some View {
-        let projectTitle = runProjectFilterID.flatMap { id in
-            projectsModel.workspaceRecords.first(where: { $0.id == id })?.title
-        }
-        let summary = RunSearchMatcher.activeFilterSummary(
-            searchText: runSearchText,
-            statusFilter: runStatusFilter,
-            projectTitle: projectTitle
-        )
-        return HStack(spacing: 10) {
-            Image(systemName: "line.3.horizontal.decrease.circle")
-                .foregroundStyle(AppTheme.accent)
-            Text(summary.isEmpty ? "已启用筛选" : "当前筛选：\(summary)")
-                .font(.callout)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Text("显示 \(visibleRunConfigurations.count)/\(workspaceRunConfigurationIDs.count) 项")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            Spacer(minLength: 0)
-            Button("清除筛选", action: clearRunFilters)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.accent.opacity(0.16)))
-    }
-
-    func runTileFullscreenCard(_ configuration: ProjectRunConfiguration) -> some View {
-        let project = configuration.associatedProject(in: projectsModel.records)
-        let session = runCoordinator.session(for: configuration.id)
-        let state = session?.state ?? .inactive
-        let hasOutput = session?.hasTerminal == true
-        return VStack(spacing: 0) {
-            runTileCardHeader(configuration, project: project, state: state, cardWidth: .greatestFiniteMagnitude, fullscreen: true)
-            Divider().opacity(0.5)
-            runTileCardTerminal(
-                configuration,
-                session: session,
-                hasOutput: hasOutput,
-                expandedElsewhere: expandedTerminalConfiguration?.id == configuration.id,
-                autoFocus: !runSearchIsFocused && !sidebarSearchIsFocused,
-                paddingStyle: .regular
-            )
-        }
-        .background(AppTheme.terminalCardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(AppTheme.terminalBorder))
-        .environment(\.colorScheme, resolvedTerminalColorScheme)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onExitCommand { fullscreenRunConfigurationID = nil }
-    }
-
-    func runTileCard(_ configuration: ProjectRunConfiguration) -> some View {
-        GeometryReader { geometry in
-            runTileCardBody(configuration, cardWidth: geometry.size.width)
-        }
-        .frame(height: runTileCardHeight)
-    }
-
-    func runTileCardBody(_ configuration: ProjectRunConfiguration, cardWidth: CGFloat) -> some View {
-        let project = configuration.associatedProject(in: projectsModel.records)
-        let session = runCoordinator.session(for: configuration.id)
-        let state = session?.state ?? .inactive
-        let hasOutput = session?.hasTerminal == true
-        let expandedElsewhere = expandedTerminalConfiguration?.id == configuration.id
-        let isDropTarget = runTileDropTargetID == configuration.id && draggingRunConfigurationID != configuration.id
-        return VStack(spacing: 0) {
-            // 右键菜单只挂在卡片头部。终端区域要保留终端自身的手势与右键行为，
-            // 不能在终端上弹出「打开终端 / 编辑配置」这类配置菜单。
-            runTileCardHeader(configuration, project: project, state: state, cardWidth: cardWidth)
-                .contextMenu { runConfigurationMenu(configuration) }
-            Divider().opacity(0.5)
-            runTileCardTerminal(
-                configuration,
-                session: session,
-                hasOutput: hasOutput,
-                expandedElsewhere: expandedElsewhere,
-                autoFocus: false
-            )
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: runTileCardHeight)
-        .background(AppTheme.terminalCardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(AppTheme.terminalBorder)
-        }
-        .environment(\.colorScheme, resolvedTerminalColorScheme)
-        .overlay(alignment: runTileDropAfter ? .trailing : .leading) {
-            if isDropTarget {
-                Capsule()
-                    .fill(AppTheme.accent)
-                    .frame(width: 4)
-                    .padding(.vertical, 10)
-                    .shadow(color: AppTheme.accent.opacity(0.6), radius: 4)
-            }
-        }
-        .shadow(color: Color.black.opacity(0.05), radius: 5, x: 0, y: 2)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDropTarget)
-        .onHover { hovering in
-            if hovering {
-                hoveredRunTileConfigurationID = configuration.id
-            } else if hoveredRunTileConfigurationID == configuration.id {
-                hoveredRunTileConfigurationID = nil
-            }
-        }
-        .onDrop(
-            of: [UTType.text],
-            delegate: RunTileDropDelegate(
-                targetID: configuration.id,
-                cardWidth: cardWidth,
-                draggingID: $draggingRunConfigurationID,
-                dropTargetID: $runTileDropTargetID,
-                dropAfter: $runTileDropAfter,
-                move: { dragged, target, after in
-                    moveTiledConfiguration(
-                        dragged,
-                        onto: target,
-                        after: after,
-                        in: tiledRunConfigurations.map(\.id)
-                    )
-                }
-            )
-        )
-    }
-
-    var runTileInlineActionsMinWidth: CGFloat { 430 }
-
-    func runTileCardHeader(
-        _ configuration: ProjectRunConfiguration,
-        project: ProjectRecord?,
-        state: ProjectRunSessionState,
-        cardWidth: CGFloat,
-        fullscreen: Bool = false
-    ) -> some View {
-        let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
-        let session = runCoordinator.session(for: configuration.id)
-        let isClosing = session?.isClosing == true
-        let canStart = state.canStart && configuration.isEnabled && !projectUnavailable
-        let canStop = state.isLive && !isClosing
-        let canRestart = state.canRestart && configuration.isEnabled && !projectUnavailable && !isClosing
-        let showsInlineActions = fullscreen || cardWidth >= runTileInlineActionsMinWidth
-        let isHovered = hoveredRunTileConfigurationID == configuration.id
-        return HStack(spacing: 8) {
-            if !fullscreen {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16, height: 26)
-                    .contentShape(Rectangle())
-                    .help("拖动以调整排列")
-                    .onDrag {
-                        draggingRunConfigurationID = configuration.id
-                        return NSItemProvider(object: configuration.id as NSString)
-                    } preview: {
-                        runTileCardDragPreview(configuration)
-                    }
-                    .accessibilityLabel("拖动 \(configuration.name) 调整排列")
-            }
-            runConfigurationLogo(configuration, size: 22)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(configuration.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                Text(project?.title ?? (configuration.projectID == nil ? "独立运行" : configuration.missingProjectTitle))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
-            if showsInlineActions {
-                runTileCardActions(
-                    configuration,
-                    project: project,
-                    state: state,
-                    canStart: canStart,
-                    canStop: canStop,
-                    canRestart: canRestart,
-                    fullscreen: fullscreen
-                )
-            }
-            Menu {
-                runConfigurationMenu(configuration)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .frame(width: 24, height: 24)
-            .help("更多操作")
-            .accessibilityLabel("\(configuration.name) 的更多操作")
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 46)
-        .overlay(alignment: .trailing) {
-            if !showsInlineActions && isHovered {
-                runTileCardActions(
-                    configuration,
-                    project: project,
-                    state: state,
-                    canStart: canStart,
-                    canStop: canStop,
-                    canRestart: canRestart,
-                    fullscreen: fullscreen
-                )
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(AppTheme.cardRaised, in: Capsule())
-                .overlay(Capsule().stroke(AppTheme.accent.opacity(0.18)))
-                .padding(.trailing, 6)
-                .transition(.opacity)
-            }
-        }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isHovered)
-    }
-
-    func runTileCardActions(
-        _ configuration: ProjectRunConfiguration,
-        project: ProjectRecord?,
-        state: ProjectRunSessionState,
-        canStart: Bool,
-        canStop: Bool,
-        canRestart: Bool,
-        fullscreen: Bool
-    ) -> some View {
-        HStack(spacing: 1) {
-            runTileActionButton(
-                systemImage: "play.fill",
-                tint: AppTheme.accent,
-                disabled: !canStart,
-                help: "启动运行",
-                accessibilityLabel: "启动 \(configuration.name)"
-            ) {
-                run(configuration, project: project)
-            }
-            runTileActionButton(
-                systemImage: state.stopActionSymbol,
-                tint: .red,
-                disabled: !canStop,
-                help: state == .ready ? "关闭终端" : "停止运行",
-                accessibilityLabel: "\(state.stopActionTitle) \(configuration.name)"
-            ) {
-                runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
-            }
-            runTileActionButton(
-                systemImage: "arrow.clockwise",
-                tint: .secondary,
-                disabled: !canRestart,
-                help: "重启运行",
-                accessibilityLabel: "重启 \(configuration.name)"
-            ) {
-                runCoordinator.restart(configuration, project: project)
-            }
-            runTileActionButton(
-                systemImage: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                tint: .secondary,
-                disabled: false,
-                help: fullscreen ? "退出全屏" : "全屏显示该配置",
-                accessibilityLabel: fullscreen ? "退出全屏" : "全屏显示 \(configuration.name)"
-            ) {
-                toggleRunTileFullscreen(configuration)
-            }
-            runTileActionButton(
-                systemImage: "info.circle",
-                tint: .secondary,
-                disabled: false,
-                help: "查看配置详情",
-                accessibilityLabel: "查看 \(configuration.name) 的详情"
-            ) {
-                openRunConfigurationDetail(configuration)
-            }
-        }
-    }
-
-    func runTileActionButton(
-        systemImage: String,
-        tint: Color,
-        disabled: Bool,
-        help: String,
-        accessibilityLabel: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 12, weight: .semibold))
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(tint)
-        .opacity(disabled ? 0.4 : 1)
-        .disabled(disabled)
-        .help(help)
-        .accessibilityLabel(accessibilityLabel)
-    }
-
     @ViewBuilder
     func runTileCardTerminal(
         _ configuration: ProjectRunConfiguration,
         session: ProjectRunSession?,
         hasOutput: Bool,
-        expandedElsewhere: Bool,
         autoFocus: Bool = false,
         paddingStyle: TerminalContentPaddingStyle = .compact
     ) -> some View {
-        if let session, hasOutput, !expandedElsewhere {
+        if let session, hasOutput {
             ProjectTerminalView(
                 terminalView: session.terminalView,
                 autoFocus: autoFocus,
@@ -849,19 +440,17 @@ extension ContentView {
                 Image(systemName: "terminal")
                     .font(.system(size: 24, weight: .light))
                     .foregroundStyle(.secondary)
-                Text(expandedElsewhere ? "终端已在独立窗口打开" : "终端会话尚未启动")
+                Text("终端会话尚未启动")
                     .font(.caption)
                     .foregroundStyle(.primary.opacity(0.85))
                     .multilineTextAlignment(.center)
-                if !expandedElsewhere {
-                    Button("打开终端") {
-                        runSearchIsFocused = false
-                        runCoordinator.openTerminal(configuration)
-                    }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(!configuration.isEnabled || (configuration.projectID != nil && configuration.associatedProject(in: projectsModel.records) == nil))
+                Button("打开终端") {
+                    runSearchIsFocused = false
+                    runCoordinator.openTerminal(configuration)
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!configuration.isEnabled || (configuration.projectID != nil && configuration.associatedProject(in: projectsModel.records) == nil))
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1068,11 +657,7 @@ extension ContentView {
             HStack {
                 Text("共 \(visibleRunConfigurations.count) 个运行配置")
                 Spacer()
-                if isSelectingRunConfigurations {
-                    Text("已选择 \(selectedRunConfigurationIDs.count) 项")
-                } else {
-                    Text("\(visibleRunConfigurations.filter { runCoordinator.session(for: $0.id)?.state.isLive == true }.count) 个活动会话")
-                }
+                Text("\(visibleRunConfigurations.filter { runCoordinator.session(for: $0.id)?.state.isLive == true }.count) 个活动会话")
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -1222,11 +807,11 @@ extension ContentView {
             .disabled(startCount == 0)
             .help("启动当前筛选结果中的运行配置")
             Button(role: .destructive, action: requestStopAll) {
-                Label(closesTerminals ? "全部关闭" : "全部暂停", systemImage: closesTerminals ? "xmark" : "pause.fill")
+                Label(closesTerminals ? "全部关闭" : "全部停止", systemImage: closesTerminals ? "xmark" : "stop.fill")
             }
             .tint(.red)
             .disabled(!runCoordinator.canStopBatch(in: visibleRunConfigurations))
-            .help(closesTerminals ? "关闭当前筛选结果中的全部就绪终端" : "向当前筛选结果中的活动会话发送 Ctrl+C，保留终端会话")
+            .help(closesTerminals ? "关闭当前筛选结果中的全部就绪终端" : "停止当前筛选结果中的活动运行会话")
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
@@ -1415,31 +1000,33 @@ extension ContentView {
     func runConfigurationDetailCard(_ configuration: ProjectRunConfiguration) -> some View {
         let project = configuration.associatedProject(in: projectsModel.records)
         let session = runCoordinator.session(for: configuration.id)
-        let state = session?.state ?? .inactive
+        let activeDetailTab = runDetailTab == "终端" ? "终端" : "详情"
+        let hasLiveExecution = session?.currentExecution != nil
+        let hasFailure = session?.failureMessage != nil
         return VStack(alignment: .leading, spacing: 0) {
             runInspectorHeader(configuration)
             Divider().opacity(0.6)
             HStack(spacing: 0) {
-                ForEach(["终端", "详情", "关联项目"], id: \.self) { tab in
+                ForEach(["终端", "详情"], id: \.self) { tab in
                     Button { runDetailTab = tab } label: {
-                        Label(tab, systemImage: tab == "终端" ? "terminal" : (tab == "详情" ? "doc.text" : "folder"))
-                            .font(.system(size: 13, weight: runDetailTab == tab ? .semibold : .regular))
-                            .foregroundStyle(runDetailTab == tab ? AppTheme.accent : Color.secondary)
+                        Label(tab, systemImage: tab == "终端" ? "terminal" : "doc.text")
+                            .font(.system(size: 13, weight: activeDetailTab == tab ? .semibold : .regular))
+                            .foregroundStyle(activeDetailTab == tab ? AppTheme.accent : Color.secondary)
                             .frame(height: 38)
                             .overlay(alignment: .bottom) {
-                                if runDetailTab == tab { Rectangle().fill(AppTheme.accent).frame(height: 2) }
+                                if activeDetailTab == tab { Rectangle().fill(AppTheme.accent).frame(height: 2) }
                             }
                             .padding(.horizontal, 12)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(runDetailTab == tab ? .isSelected : [])
+                    .accessibilityAddTraits(activeDetailTab == tab ? .isSelected : [])
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
             Divider().opacity(0.6)
-            if runDetailTab == "终端" {
+            if activeDetailTab == "终端" {
                 runTerminalPanel(configuration)
                     .padding(.horizontal, 14).padding(.top, 14)
                 if let failure = session?.failureMessage {
@@ -1453,67 +1040,81 @@ extension ContentView {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        if runDetailTab == "关联项目" {
+                        runDetailRow("关联项目") {
                             if let project {
-                                runDetailRow("名称") { Text(project.title).textSelection(.enabled) }
-                                runDetailRow("项目路径") { runDetailField(project.path) }
                                 Button {
                                     openProject(project)
-                                } label: { Label("查看项目详情", systemImage: "arrow.up.right") }
-                                .padding(.top, 16)
-                            } else {
-                                ContentUnavailableView(configuration.projectID == nil ? "未关联项目" : "关联项目已失效", systemImage: "folder", description: Text("在编辑配置中选择项目，或保留为独立运行配置。"))
-                                Button("编辑关联", action: { beginEditingRunConfiguration(configuration) })
-                                    .disabled(projectsModel.mutationsArePaused)
-                            }
-                        } else {
-                            runDetailRow("名称") { Text(configuration.name).textSelection(.enabled) }
-                            runDetailRow("关联项目") {
-                                if let project {
-                                    Button {
-                                        openProject(project)
-                                    } label: { Label(project.title, systemImage: "folder.fill").lineLimit(1) }
-                                    .buttonStyle(.plain).foregroundStyle(AppTheme.accent)
-                                } else {
-                                    Text(configuration.projectID == nil ? "独立运行" : configuration.missingProjectTitle)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            runDetailRow("命令") { runDetailField(configuration.command) }
-                            runDetailRow("工作目录") {
-                                runDetailField(configuration.workingDirectory.isEmpty ? (project?.path ?? (configuration.projectID == nil ? "默认：当前用户目录" : "默认：关联项目目录（已失效）")) : configuration.workingDirectory)
-                            }
-                            runDetailRow("关联网页") {
-                                if let address = configuration.webURL, !address.isEmpty {
-                                    Button {
-                                        _ = runCoordinator.openWebPage(for: configuration)
-                                    } label: {
-                                        Label(address, systemImage: "safari")
-                                            .lineLimit(1)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "folder.fill")
+                                        Text(project.title).lineLimit(1)
+                                        Image(systemName: "arrow.up.right").font(.caption2)
                                     }
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(AppTheme.accent)
-                                    .help("在默认浏览器打开")
-                                    .disabled(!runCoordinator.canOpenWebPage(for: configuration))
-                                } else {
-                                    Text("未配置").foregroundStyle(.secondary)
                                 }
-                            }
-                            if configuration.autoOpenWeb, configuration.webURL?.isEmpty == false {
-                                runDetailRow("自动打开") {
-                                    Text("运行 \(configuration.autoOpenWebDelaySeconds) 秒后打开")
+                                .buttonStyle(.plain)
+                                .foregroundStyle(AppTheme.accent)
+                                .help("查看项目详情：\(project.path)")
+                            } else {
+                                HStack(spacing: 8) {
+                                    Text(configuration.projectID == nil ? "独立运行（未关联项目）" : configuration.missingProjectTitle)
                                         .foregroundStyle(.secondary)
+                                    if configuration.projectID != nil {
+                                        Button("编辑关联") { beginEditingRunConfiguration(configuration) }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                            .disabled(projectsModel.mutationsArePaused)
+                                    }
                                 }
                             }
-                            runDetailRow("端口") { Text(runPortsText(configuration)).foregroundStyle(.secondary) }
-                            if let execution = session?.currentExecution {
-                                runDetailRow("运行目录") { runDetailField(execution.workingDirectory ?? "尚未解析") }
+                        }
+                        if let project {
+                            runDetailRow("项目路径") { runDetailField(project.path) }
+                        }
+                        runDetailRow("命令") { runDetailField(configuration.command) }
+                        runDetailRow("工作目录") {
+                            runDetailField(configuration.workingDirectory.isEmpty ? (project?.path ?? (configuration.projectID == nil ? "默认：当前用户目录" : "默认：关联项目目录（已失效）")) : configuration.workingDirectory)
+                        }
+                        runDetailRow("关联网页") {
+                            if let address = configuration.webURL, !address.isEmpty {
+                                Button {
+                                    _ = runCoordinator.openWebPage(for: configuration)
+                                } label: {
+                                    Label(address, systemImage: "safari")
+                                        .lineLimit(1)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(AppTheme.accent)
+                                .help("在默认浏览器打开")
+                                .disabled(!runCoordinator.canOpenWebPage(for: configuration))
+                            } else {
+                                Text("未配置").foregroundStyle(.secondary)
                             }
-                            runDetailRow("运行状态", showsDivider: false) { projectRunState(state).font(.caption) }
-                            if runCoordinator.hasCommandDraft(configurationID: configuration.id) {
-                                Label("命令修改将在成功启动后保存", systemImage: "clock.arrow.circlepath")
-                                    .font(.caption).foregroundStyle(.secondary).padding(.vertical, 10)
+                        }
+                        if configuration.autoOpenWeb, configuration.webURL?.isEmpty == false {
+                            runDetailRow("自动打开") {
+                                Text("运行 \(configuration.autoOpenWebDelaySeconds) 秒后打开")
+                                    .foregroundStyle(.secondary)
                             }
+                        }
+                        runDetailRow("端口", showsDivider: hasLiveExecution || hasFailure) {
+                            Text(runPortsText(configuration)).foregroundStyle(.secondary)
+                        }
+                        if let execution = session?.currentExecution {
+                            runDetailRow("运行目录", showsDivider: hasFailure) {
+                                runDetailField(execution.workingDirectory ?? "尚未解析")
+                            }
+                        }
+                        if let failure = session?.failureMessage {
+                            runDetailRow("异常信息", showsDivider: false) {
+                                Text(failure)
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        if runCoordinator.hasCommandDraft(configurationID: configuration.id) {
+                            Label("命令修改将在成功启动后保存", systemImage: "clock.arrow.circlepath")
+                                .font(.caption).foregroundStyle(.secondary).padding(.vertical, 10)
                         }
                     }
                     .padding(.horizontal, 20).padding(.vertical, 12)
@@ -1523,7 +1124,6 @@ extension ContentView {
             }
         }
         .background(AppTheme.cardSurface)
-        .sheet(item: $expandedTerminalConfiguration) { expandedTerminalView($0) }
     }
 
     func runInspectorHeader(_ configuration: ProjectRunConfiguration) -> some View {
@@ -1532,15 +1132,11 @@ extension ContentView {
         let state = session?.state ?? .inactive
         let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
         let cannotEdit = projectsModel.mutationsArePaused || runCoordinator.activeDeletion?.configurationIDs.contains(configuration.id) == true
-        return VStack(alignment: .leading, spacing: 18) {
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                runConfigurationLogo(configuration, size: 56)
-                Text(configuration.name).font(.system(size: 20, weight: .bold))
+                runConfigurationLogo(configuration, size: 46)
+                Text(configuration.name).font(.system(size: 18, weight: .bold))
                     .lineLimit(2).textSelection(.enabled).layoutPriority(1)
-                Button { beginEditingRunConfiguration(configuration) } label: { Image(systemName: "pencil") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .help("编辑配置").accessibilityLabel("编辑 \(configuration.name)")
-                    .disabled(cannotEdit)
                 if configuration.webURL?.isEmpty == false {
                     Button {
                         _ = runCoordinator.openWebPage(for: configuration)
@@ -1566,37 +1162,6 @@ extension ContentView {
                 .help("关闭详情面板（不会关闭终端）")
                 .accessibilityLabel("关闭运行配置详情面板")
             }
-            HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("关联项目").foregroundStyle(.secondary)
-                    if let project {
-                        Button { runDetailTab = "关联项目" } label: { Label(project.title, systemImage: "folder.fill").lineLimit(1) }
-                            .buttonStyle(.plain).foregroundStyle(AppTheme.accent).help(project.title)
-                    } else {
-                        Text(configuration.projectID == nil ? "未关联" : configuration.missingProjectTitle)
-                            .foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Divider().frame(height: 44)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("命令").foregroundStyle(.secondary)
-                    Text(state.isLive ? (session?.currentExecution?.command ?? configuration.command) : configuration.command)
-                        .font(.caption.monospaced()).lineLimit(1)
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 5))
-                        .help(state.isLive ? (session?.currentExecution?.command ?? configuration.command) : configuration.command)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Divider().frame(height: 44)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("端口").foregroundStyle(.secondary)
-                    Text(runPortsText(configuration)).monospacedDigit().lineLimit(1)
-                        .help(runPortsText(configuration))
-                }
-                .frame(width: 58, alignment: .leading)
-            }
-            .font(.system(size: 12))
             HStack(spacing: 10) {
                 Button { run(configuration, project: project) } label: {
                     Label("启动", systemImage: "play.fill").frame(maxWidth: .infinity)
@@ -1644,15 +1209,14 @@ extension ContentView {
         state: ProjectRunSessionState
     ) -> some View {
         HStack(spacing: 8) {
-            Circle().fill(configuration.isEnabled ? overviewRunColor(state) : Color.secondary).frame(width: 7, height: 7)
+            Text("运行时间").foregroundStyle(.secondary)
             if state == .running, let startedAt = session?.startedAt {
-                Text("运行时间").foregroundStyle(.secondary)
                 Text(startedAt, style: .timer).monospacedDigit().fixedSize()
             } else {
-                Text(configuration.isEnabled ? state.statusTitle : "已禁用").foregroundStyle(.secondary)
+                Text("—").foregroundStyle(.secondary)
             }
             if let exitCode = session?.lastExitCode {
-                Text("配置退出码 \(exitCode)").monospacedDigit().foregroundStyle(.secondary)
+                Text("退出码 \(exitCode)").monospacedDigit().foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             Divider().frame(height: 12)
@@ -1717,6 +1281,7 @@ extension ContentView {
 
     func runTerminalPanel(_ configuration: ProjectRunConfiguration) -> some View {
         let session = runCoordinator.session(for: configuration.id)
+        let state = session?.state ?? .inactive
         let terminal = session?.terminalView as? AdaptiveProjectRunTerminalView
         let hasOutput = session?.hasTerminal == true
         return VStack(spacing: 0) {
@@ -1736,17 +1301,18 @@ extension ContentView {
                 } label: { terminalToolbarIcon("doc.on.doc") }
                 .disabled(!hasOutput || terminal == nil)
                 .help("复制全部终端输出（有选中内容时复制选中）").accessibilityLabel("复制终端输出")
-                Button { expandedTerminalConfiguration = configuration } label: {
+                Button {
+                    focusTerminal(configuration: configuration, exitGridIfNeeded: true)
+                } label: {
                     terminalToolbarIcon("arrow.up.left.and.arrow.down.right")
                 }
-                .disabled(!hasOutput)
-                .help("放大终端").accessibilityLabel("放大终端")
+                .help("在终端舞台中查看").accessibilityLabel("在终端舞台中查看 \(configuration.name)")
                 Button { runCoordinator.clearTerminal(configurationID: configuration.id) } label: {
                     terminalToolbarIcon("trash")
                 }
                 .disabled(!hasOutput)
                 .help("清空终端输出").accessibilityLabel("清空终端输出")
-                if hasOutput {
+                if TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: hasOutput, state: state) {
                     Button { runCoordinator.closeTerminal(configurationID: configuration.id) } label: { terminalToolbarIcon("xmark") }
                         .help("关闭终端").accessibilityLabel("关闭终端")
                 }
@@ -1755,7 +1321,7 @@ extension ContentView {
             .foregroundStyle(.primary.opacity(0.75))
             .padding(.horizontal, 14).frame(height: 38)
             .background(AppTheme.terminalHeader)
-            if let session, hasOutput, expandedTerminalConfiguration?.id != configuration.id {
+            if let session, hasOutput {
                 ProjectTerminalView(terminalView: session.terminalView, autoFocus: !runSearchIsFocused && !sidebarSearchIsFocused)
                     .id(configuration.id)
                     .frame(minHeight: 180, maxHeight: .infinity)
@@ -1764,19 +1330,17 @@ extension ContentView {
                 VStack(spacing: 12) {
                     Image(systemName: "terminal").font(.system(size: 30, weight: .light))
                         .foregroundStyle(.secondary)
-                    Text(hasOutput ? "终端已在独立窗口打开" : "终端会话尚未启动")
+                    Text("终端会话尚未启动")
                         .font(.headline).foregroundStyle(.primary.opacity(0.9))
-                    Text(hasOutput ? "关闭放大窗口后，终端会回到这里" : "打开终端后可直接输入命令，或点击启动执行配置命令")
+                    Text("打开终端后可直接输入命令，或点击启动执行配置命令")
                         .font(.callout).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    if !hasOutput {
-                        Button("打开终端") {
-                            runSearchIsFocused = false
-                            sidebarSearchIsFocused = false
-                            runCoordinator.openTerminal(configuration)
-                        }
-                            .disabled(!configuration.isEnabled || (configuration.projectID != nil && configuration.associatedProject(in: projectsModel.records) == nil))
+                    Button("打开终端") {
+                        runSearchIsFocused = false
+                        sidebarSearchIsFocused = false
+                        runCoordinator.openTerminal(configuration)
                     }
+                    .disabled(!configuration.isEnabled || (configuration.projectID != nil && configuration.associatedProject(in: projectsModel.records) == nil))
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
@@ -1787,32 +1351,6 @@ extension ContentView {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.terminalBorder))
         .environment(\.colorScheme, resolvedTerminalColorScheme)
-    }
-
-    func expandedTerminalView(_ configuration: ProjectRunConfiguration) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(configuration.name).font(.title2.bold())
-                Spacer()
-                Button("清空") { runCoordinator.clearTerminal(configurationID: configuration.id) }
-                    .disabled(runCoordinator.session(for: configuration.id)?.hasTerminal != true)
-                Button("关闭") { expandedTerminalConfiguration = nil }
-                    .keyboardShortcut(.cancelAction)
-            }
-            if let session = runCoordinator.session(for: configuration.id), session.hasTerminal {
-                ProjectTerminalView(terminalView: session.terminalView)
-                    .frame(minWidth: 780, minHeight: 480)
-                    .background(AppTheme.terminalCanvas)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.terminalBorder))
-                    .environment(\.colorScheme, resolvedTerminalColorScheme)
-            } else {
-                ContentUnavailableView("终端会话不可用", systemImage: "terminal")
-                    .frame(minWidth: 780, minHeight: 480)
-            }
-        }
-        .padding(20)
-        .frame(minWidth: 820, minHeight: 560)
     }
 
     func runDetailRow<Content: View>(
@@ -1889,44 +1427,6 @@ extension ContentView {
             .padding(.horizontal, 7)
             .frame(height: 20)
             .background(badge.color.opacity(0.13), in: Capsule())
-    }
-
-    @ViewBuilder
-    func projectRunState(_ state: ProjectRunSessionState) -> some View {
-        switch state {
-        case .inactive:
-            Label("未启动", systemImage: "pause.circle")
-                .foregroundStyle(.secondary)
-        case .starting:
-            Label("正在启动", systemImage: "hourglass")
-                .foregroundStyle(.secondary)
-        case .ready:
-            Label("终端就绪", systemImage: "terminal").foregroundStyle(.blue)
-        case .running:
-            Label("正在运行", systemImage: "play.circle.fill")
-                .foregroundStyle(.green)
-        case .stopping:
-            Label("正在停止", systemImage: "stop.circle")
-                .foregroundStyle(.orange)
-        case let .stopFailed(message):
-            Label("停止失败：\(message)", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-        case .restarting:
-            Label("正在重启", systemImage: "arrow.clockwise.circle.fill")
-                .foregroundStyle(.blue)
-        case let .restartFailed(message):
-            Label("重启失败：\(message)", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-        case let .stopped(code):
-            Label("用户主动停止 · 退出码 \(code)", systemImage: "checkmark.circle")
-                .foregroundStyle(.secondary)
-        case let .exited(code):
-            Label("已退出（退出码 \(code)）", systemImage: code == 0 ? "checkmark.circle" : "xmark.circle")
-                .foregroundStyle(code == 0 ? Color.secondary : Color.orange)
-        case let .launchFailed(message):
-            Label("启动失败：\(message)", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-        }
     }
 
     func run(_ configuration: ProjectRunConfiguration, project: ProjectRecord?) {
