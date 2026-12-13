@@ -137,6 +137,110 @@ enum WindowFillToggle {
     }
 }
 
+/// 将红黄绿标准窗口按钮纵向居中到 46pt 融合顶栏中心（DEC-017: A，对齐 Magpie 单行顶栏比例）。
+/// 通过监听系统标题栏容器与关闭按钮自身的 `frameDidChangeNotification`，在 AppKit 布局重算后即时恢复居中，
+/// 无定时轮询、无私有 API；原生全屏态由系统托管标题栏，不做干预。
+@MainActor
+enum WindowTrafficLightsAligner {
+    private static var isAligning = false
+    private static var observerTokensByWindow: [ObjectIdentifier: [NSObjectProtocol]] = [:]
+
+    static func attach(to window: NSWindow, headerHeight: CGFloat = WindowChromeLayout.topBarHeight) {
+        align(in: window, headerHeight: headerHeight)
+        DispatchQueue.main.async { [weak window] in
+            guard let window else { return }
+            align(in: window, headerHeight: headerHeight)
+        }
+
+        let key = ObjectIdentifier(window)
+        guard observerTokensByWindow[key] == nil,
+              let closeButton = window.standardWindowButton(.closeButton),
+              let titlebarView = closeButton.superview,
+              let titlebarContainer = titlebarView.superview else { return }
+
+        closeButton.postsFrameChangedNotifications = true
+        titlebarContainer.postsFrameChangedNotifications = true
+
+        let center = NotificationCenter.default
+        let realign: @Sendable (Notification) -> Void = { [weak window] _ in
+            Task { @MainActor in
+                guard let window else { return }
+                align(in: window, headerHeight: headerHeight)
+            }
+        }
+        let closeObserver = center.addObserver(
+            forName: NSView.frameDidChangeNotification,
+            object: closeButton,
+            queue: .main,
+            using: realign
+        )
+        let containerObserver = center.addObserver(
+            forName: NSView.frameDidChangeNotification,
+            object: titlebarContainer,
+            queue: .main,
+            using: realign
+        )
+        let cleanupObserver = center.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                detach(key: key)
+            }
+        }
+        observerTokensByWindow[key] = [closeObserver, containerObserver, cleanupObserver]
+    }
+
+    static func align(in window: NSWindow, headerHeight: CGFloat = WindowChromeLayout.topBarHeight) {
+        guard !isAligning, !window.styleMask.contains(.fullScreen) else { return }
+        let buttons: [NSButton] = [
+            window.standardWindowButton(.closeButton),
+            window.standardWindowButton(.miniaturizeButton),
+            window.standardWindowButton(.zoomButton),
+        ].compactMap { $0 }
+        guard let titlebarView = buttons.first?.superview,
+              let titlebarContainer = titlebarView.superview else { return }
+
+        isAligning = true
+        defer { isAligning = false }
+
+        if abs(titlebarContainer.frame.height - headerHeight) > 0.5,
+           let themeFrame = titlebarContainer.superview {
+            let newOriginY = themeFrame.isFlipped ? 0 : (themeFrame.bounds.height - headerHeight)
+            titlebarContainer.frame = NSRect(
+                x: titlebarContainer.frame.origin.x,
+                y: newOriginY,
+                width: titlebarContainer.frame.width,
+                height: headerHeight
+            )
+            titlebarView.frame = titlebarContainer.bounds
+        }
+
+        let targetCenterYFromTop = headerHeight / 2.0
+        for (index, button) in buttons.enumerated() {
+            let size = button.frame.size
+            let x = 14.0 + CGFloat(index) * 20.0
+            let y: CGFloat = if titlebarView.isFlipped {
+                round(targetCenterYFromTop - size.height / 2.0)
+            } else {
+                round(titlebarView.bounds.height - targetCenterYFromTop - size.height / 2.0)
+            }
+            if abs(button.frame.origin.x - x) > 0.5 || abs(button.frame.origin.y - y) > 0.5 {
+                button.setFrameOrigin(NSPoint(x: x, y: y))
+            }
+        }
+    }
+
+    private static func detach(key: ObjectIdentifier) {
+        guard let tokens = observerTokensByWindow.removeValue(forKey: key) else { return }
+        let center = NotificationCenter.default
+        for token in tokens {
+            center.removeObserver(token)
+        }
+    }
+}
+
 @MainActor
 final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     let projectsModel: ProjectsViewModel
@@ -287,10 +391,29 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
             NSWindow.didMiniaturizeNotification,
             NSWindow.willCloseNotification,
         ] {
-            windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                let window = notification.object as? NSWindow
                 Task { @MainActor in
+                    if let window,
+                       window.styleMask.contains(.titled),
+                       !(window is NSPanel) {
+                        Self.configureMainWindow(window)
+                    }
                     await Task.yield()
                     self?.updateDockVisibility()
+                }
+            })
+        }
+        for name in [
+            NSWindow.didResizeNotification,
+            NSWindow.didEndLiveResizeNotification,
+            NSWindow.didExitFullScreenNotification,
+        ] {
+            windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { notification in
+                guard let window = notification.object as? NSWindow else { return }
+                Task { @MainActor in
+                    guard window.styleMask.contains(.titled), !(window is NSPanel) else { return }
+                    Self.alignTrafficLights(in: window)
                 }
             })
         }
@@ -403,12 +526,17 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static func configureMainWindow(_ window: NSWindow) {
-        window.styleMask.formUnion([.titled, .closable, .resizable, .miniaturizable])
+        window.styleMask.formUnion([.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView])
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
         window.title = "DevEnv"
         window.isReleasedWhenClosed = false
+        WindowTrafficLightsAligner.attach(to: window)
+    }
+
+    static func alignTrafficLights(in window: NSWindow, headerHeight: CGFloat = WindowChromeLayout.topBarHeight) {
+        WindowTrafficLightsAligner.align(in: window, headerHeight: headerHeight)
     }
 
     private func deliverPendingMainWindowRequest() {

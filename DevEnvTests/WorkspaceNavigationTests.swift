@@ -24,50 +24,6 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(TerminalStageLayout.load(from: defaults), .single)
     }
 
-    func testAIControlBadgeStateCoversReadyAttentionAndDisabledStates() {
-        XCTAssertEqual(
-            AIControlBadgeState.evaluate(
-                localControlEnabled: true,
-                localControlListening: true,
-                localControlError: nil,
-                skillPrimaryState: .upToDate,
-                skillHasAnyConflict: false,
-                linkedAgentCount: 3
-            ),
-            .ready(summary: "Local Control 监听中 · 已同步 3 个 Agent，点击管理 AI 技能与控制面设置。")
-        )
-
-        let conflictState = AIControlBadgeState.evaluate(
-            localControlEnabled: true,
-            localControlListening: true,
-            localControlError: nil,
-            skillPrimaryState: .locallyModified,
-            skillHasAnyConflict: true,
-            linkedAgentCount: 2
-        )
-        XCTAssertEqual(conflictState.title, "SKILL 冲突")
-
-        let errorState = AIControlBadgeState.evaluate(
-            localControlEnabled: true,
-            localControlListening: false,
-            localControlError: "bind failed",
-            skillPrimaryState: .upToDate,
-            skillHasAnyConflict: false,
-            linkedAgentCount: 0
-        )
-        XCTAssertEqual(errorState.title, "AI 异常")
-
-        let disabledState = AIControlBadgeState.evaluate(
-            localControlEnabled: false,
-            localControlListening: false,
-            localControlError: nil,
-            skillPrimaryState: .upToDate,
-            skillHasAnyConflict: false,
-            linkedAgentCount: 0
-        )
-        XCTAssertEqual(disabledState.title, "AI 已停用")
-    }
-
     func testWorkspaceTreeProjectionFiltersActiveAndSortsFailuresBeforeRunningBeforeInactive() {
         let wsA = Workspace(id: "ws-a", name: "巨航")
         let wsB = Workspace(id: "ws-b", name: "默认")
@@ -270,6 +226,14 @@ final class WorkspaceNavigationTests: XCTestCase {
             WindowChromeLayout.topBarLeadingPadding(isDetailOnly: false, isFullScreen: false, baseLeading: 24),
             24
         )
+        // 展开态侧栏首行与折叠态右侧顶栏共用同一交通灯安全距，保证 [◫] 按钮原地切换零跳动
+        XCTAssertEqual(
+            WindowChromeLayout.sidebarHeaderLeadingPadding(isFullScreen: false),
+            WindowChromeLayout.topBarLeadingPadding(isDetailOnly: true, isFullScreen: false, baseLeading: 14)
+        )
+        XCTAssertEqual(WindowChromeLayout.sidebarHeaderLeadingPadding(isFullScreen: false), 78)
+        // 原生全屏无交通灯时，侧栏首行平滑回退基础边距
+        XCTAssertEqual(WindowChromeLayout.sidebarHeaderLeadingPadding(isFullScreen: true), 12)
     }
 
     func testWorkspaceTileOrderHelperPreservesHiddenConfigurationsWhenFiltered() {

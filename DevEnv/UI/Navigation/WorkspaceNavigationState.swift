@@ -88,55 +88,6 @@ enum SidebarTreeFilter: String, CaseIterable, Sendable {
     }
 }
 
-/// 侧栏顶部的 AI 控制面与 SKILL 极克制状态徽标投影。
-enum AIControlBadgeState: Equatable, Sendable {
-    case ready(summary: String)
-    case attention(title: String, summary: String)
-    case disabled(summary: String)
-
-    var title: String {
-        switch self {
-        case .ready: "AI 就绪"
-        case let .attention(title, _): title
-        case .disabled: "AI 已停用"
-        }
-    }
-
-    var summary: String {
-        switch self {
-        case let .ready(summary), let .attention(_, summary), let .disabled(summary):
-            summary
-        }
-    }
-
-    static func evaluate(
-        localControlEnabled: Bool,
-        localControlListening: Bool,
-        localControlError: String?,
-        skillPrimaryState: SkillPrimaryState,
-        skillHasAnyConflict: Bool,
-        linkedAgentCount: Int
-    ) -> Self {
-        if let localControlError, !localControlError.isEmpty {
-            return .attention(title: "AI 异常", summary: "本地控制服务异常：\(localControlError)")
-        }
-        if !localControlEnabled {
-            return .disabled(summary: "本地控制服务已停用，点击前往「设置 → AI 技能与本地控制」开启。")
-        }
-        if skillHasAnyConflict || skillPrimaryState.isConflict {
-            return .attention(title: "SKILL 冲突", summary: "检测到 devenv SKILL 存在本地修改或非托管冲突，点击前往设置处理。")
-        }
-        if skillPrimaryState == .notInstalled || skillPrimaryState == .bundleSourceMissing {
-            return .attention(title: "SKILL 未同步", summary: "devenv SKILL 尚未安装同步，点击前往设置安装。")
-        }
-        if !localControlListening {
-            return .attention(title: "AI 未监听", summary: "本地控制服务尚未开始监听，点击前往设置检查。")
-        }
-        let agentText = linkedAgentCount > 0 ? "已同步 \(linkedAgentCount) 个 Agent" : "本地控制面监听中"
-        return .ready(summary: "Local Control 监听中 · \(agentText)，点击管理 AI 技能与控制面设置。")
-    }
-}
-
 struct WorkspaceTreeEntry: Identifiable, Equatable {
     var id: String { configuration.id }
     let configuration: ProjectRunConfiguration
@@ -317,9 +268,11 @@ enum WorkspaceTreeProjection {
     }
 }
 
-/// 窗口顶栏在侧栏折叠（`.detailOnly`）时的交通灯安全边距计算（REV-001）。
+/// 窗口顶栏与侧栏首行的交通灯安全边距计算（REV-001 / DEC-017）。
+/// 展开态侧栏的 `[◫ 收起]` 与折叠态右侧顶栏的 `[◫ 展开]` 共用同一 `trafficLightsClearance`，确保原地切换零跳动。
 enum WindowChromeLayout {
-    static let trafficLightsClearance: CGFloat = 82
+    static let topBarHeight: CGFloat = 46
+    static let trafficLightsClearance: CGFloat = 78
 
     static func topBarLeadingPadding(
         isDetailOnly: Bool,
@@ -327,6 +280,13 @@ enum WindowChromeLayout {
         baseLeading: CGFloat = 14
     ) -> CGFloat {
         (isDetailOnly && !isFullScreen) ? max(baseLeading, trafficLightsClearance) : baseLeading
+    }
+
+    static func sidebarHeaderLeadingPadding(
+        isFullScreen: Bool,
+        baseLeading: CGFloat = 12
+    ) -> CGFloat {
+        isFullScreen ? baseLeading : max(baseLeading, trafficLightsClearance)
     }
 }
 

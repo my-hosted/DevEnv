@@ -16,18 +16,6 @@ extension ContentView {
         )
     }
 
-    var aiControlBadgeState: AIControlBadgeState {
-        let linkedAgents = skillController.report.agentLinks.filter { $0.state == .linked }.count
-        return AIControlBadgeState.evaluate(
-            localControlEnabled: localControlController.isEnabled,
-            localControlListening: localControlController.isListening,
-            localControlError: localControlController.lastError,
-            skillPrimaryState: skillController.report.primaryState,
-            skillHasAnyConflict: skillController.report.hasAnyConflict,
-            linkedAgentCount: linkedAgents
-        )
-    }
-
     var sidebarPortCount: Int? {
         guard let listeners = runCoordinator.liveListeners else { return nil }
         return PortOccupancyProjection.rows(
@@ -39,7 +27,6 @@ extension ContentView {
 
     var workspaceTreeSidebar: some View {
         let snapshot = workspaceTreeSnapshot
-        let badge = aiControlBadgeState
         let currentWorkspaceAccountsCount = projectsModel.currentWorkspaceAccounts.count
         let currentWorkspaceProjectsCount = projectsModel.workspaceRecords.count
         let currentWorkspaceConfigsCount = WorkspaceTreeProjection.currentWorkspaceConfigurationCount(
@@ -48,9 +35,9 @@ extension ContentView {
         )
 
         return VStack(spacing: 0) {
-            // 顶部 46pt 留白避开系统交通灯并与右侧 46pt 顶栏水平对齐，右侧提供折叠侧栏按钮 (⌘\)
-            HStack(spacing: 8) {
-                Spacer(minLength: 8)
+            // 单行 46pt 融合顶栏（DEC-017: A，对齐 Magpie 实拍）：
+            // [红绿灯] [◫ 收起侧栏] [DevEnv Logo] DevEnv，与右侧 46pt 顶栏齐平、折叠/展开按钮原地重合。
+            HStack(spacing: 0) {
                 Button {
                     toggleSidebar()
                 } label: {
@@ -65,27 +52,26 @@ extension ContentView {
                 .blocksWindowFillDoubleClick()
                 .help("折叠侧边栏 (⌘\\)")
                 .accessibilityLabel("折叠侧边栏")
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 46)
 
-            // 品牌头 + 极克制 AI 控制面状态徽标
-            HStack(spacing: 8) {
-                Image(nsImage: NSApplication.shared.applicationIconImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 22, height: 22)
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                Text("DevEnv")
-                    .font(.system(size: 14, weight: .bold))
-                    .lineLimit(1)
-                    .fixedSize()
-                Spacer(minLength: 4)
-                aiControlBadgeButton(badge)
-                    .fixedSize()
+                HStack(spacing: 6) {
+                    Image(nsImage: NSApplication.shared.applicationIconImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 20, height: 20)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    Text("DevEnv")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .padding(.leading, 8)
+
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 13)
-            .padding(.bottom, 10)
+            .padding(.leading, WindowChromeLayout.sidebarHeaderLeadingPadding(isFullScreen: isMainWindowFullScreen))
+            .padding(.trailing, 10)
+            .frame(height: WindowChromeLayout.topBarHeight)
+            .overlay(alignment: .bottom) { Divider().opacity(0.45) }
 
             // 活跃终端 / 全部 切换 + 快速定位搜索框
             VStack(spacing: 7) {
@@ -134,6 +120,7 @@ extension ContentView {
                 }
             }
             .padding(.horizontal, 10)
+            .padding(.top, 9)
             .padding(.bottom, 10)
             .blocksWindowFillDoubleClick()
 
@@ -298,35 +285,6 @@ extension ContentView {
         }
         .frame(minWidth: 224)
         .background(AppTheme.sidebar)
-    }
-
-    private func aiControlBadgeButton(_ badge: AIControlBadgeState) -> some View {
-        let tint: Color = switch badge {
-        case .ready: AppTheme.statusRunning
-        case .attention: AppTheme.statusWarning
-        case .disabled: .secondary
-        }
-        return Button {
-            requestRoute(.settings)
-        } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(tint)
-                    .frame(width: 6, height: 6)
-                Text(badge.title)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(tint.opacity(0.13), in: Capsule())
-            .overlay(Capsule().stroke(tint.opacity(0.24)))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .blocksWindowFillDoubleClick()
-        .help(badge.summary)
-        .accessibilityLabel("\(badge.title)，\(badge.summary)")
     }
 
     private func sidebarFilterTab(_ filter: SidebarTreeFilter, title: String, count: Int) -> some View {

@@ -270,7 +270,9 @@ struct ContentView: View {
                 }
             }
             .onAppear {
-                NSApplication.shared.windows.forEach { $0.titlebarSeparatorStyle = .none }
+                NSApplication.shared.windows
+                    .filter { $0.styleMask.contains(.titled) && !($0 is NSPanel) }
+                    .forEach { DevEnvAppDelegate.configureMainWindow($0) }
                 updateFullScreenState()
                 updateRefreshActivity()
                 if selectedRunConfigurationID == nil {
@@ -293,8 +295,13 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in
                 isMainWindowFullScreen = false
             }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { notification in
                 updateFullScreenState()
+                if let window = notification.object as? NSWindow,
+                   window.styleMask.contains(.titled),
+                   !(window is NSPanel) {
+                    DevEnvAppDelegate.alignTrafficLights(in: window)
+                }
             }
             .onChange(of: scenePhase) { _, _ in
                 updateRefreshActivity()
