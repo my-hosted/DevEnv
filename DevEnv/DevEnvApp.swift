@@ -6,12 +6,38 @@ extension Notification.Name {
     static let devEnvStatusBarAction = Notification.Name("DevEnv.statusBarAction")
     static let devEnvCheckForUpdates = Notification.Name("DevEnv.checkForUpdates")
     static let devEnvFocusSearch = Notification.Name("DevEnv.focusSearch")
+    static let devEnvFocusSidebarSearch = Notification.Name("DevEnv.focusSidebarSearch")
     static let devEnvRefresh = Notification.Name("DevEnv.refresh")
+    static let devEnvToggleSidebar = Notification.Name("DevEnv.toggleSidebar")
+    static let devEnvToggleInspector = Notification.Name("DevEnv.toggleInspector")
+    static let devEnvSwitchActiveSession = Notification.Name("DevEnv.switchActiveSession")
 }
 
 enum DevEnvStatusBarAction: String {
     case open
     case showRuns
+}
+
+/// 透明几何标记视图：用于告诉 `WindowFillToggle` 当前区域属于 SwiftUI `.plain` 交互控件，
+/// 避免在 `ScrollView + LazyVStack` 侧栏行或 46pt 顶栏按钮上快速双击时误触发窗口缩放。
+/// `hitTest` 始终返回 `nil`，绝不拦截 SwiftUI 自身的点击、悬停或滚轮事件。
+final class WindowFillInteractiveRegionView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+struct WindowFillExclusionMarker: NSViewRepresentable {
+    func makeNSView(context _: Context) -> WindowFillInteractiveRegionView {
+        WindowFillInteractiveRegionView(frame: .zero)
+    }
+
+    func updateNSView(_: WindowFillInteractiveRegionView, context _: Context) {}
+}
+
+extension View {
+    /// 标记此交互控件/容器不可响应双击铺满窗口（REV-004）。
+    func blocksWindowFillDoubleClick() -> some View {
+        background(WindowFillExclusionMarker())
+    }
 }
 
 /// 双击主窗口顶部或左侧导航空白处，让窗口铺满屏幕 / 还原。
@@ -55,7 +81,7 @@ enum WindowFillToggle {
     @MainActor
     private static func isInEligibleRegion(_ point: NSPoint, in window: NSWindow, contentView: NSView) -> Bool {
         let yFromTop = contentView.isFlipped ? point.y : contentView.bounds.height - point.y
-        let titlebarHeight = max(contentView.safeAreaInsets.top, window.frame.height - window.contentLayoutRect.height)
+        let titlebarHeight = max(46, contentView.safeAreaInsets.top, window.frame.height - window.contentLayoutRect.height)
         if yFromTop <= titlebarHeight {
             // 顶部左端的窗口交通灯按钮交给系统处理，避免抢占。
             return point.x > 88
@@ -99,6 +125,7 @@ enum WindowFillToggle {
     private static func isInteractive(_ view: NSView) -> Bool {
         var current: NSView? = view
         while let candidate = current {
+            if candidate is WindowFillInteractiveRegionView { return true }
             let name = String(describing: type(of: candidate))
             if interactiveViewNameHints.contains(where: { name.contains($0) }) { return true }
             // 列表容器本身覆盖整列，不能整体视为控件；其中的行/单元由上面的名称命中判定。
@@ -107,6 +134,147 @@ enum WindowFillToggle {
             current = candidate.superview
         }
         return false
+    }
+}
+
+/// 将红黄绿标准窗口按钮纵向居中到 46pt 融合顶栏中心（DEC-017: A，对齐 Magpie 单行顶栏比例）。
+/// 通过监听系统标题栏容器与关闭按钮自身的 `frameDidChangeNotification`，在 AppKit 布局重算后即时恢复居中，
+/// 无定时轮询、无私有 API；原生全屏态由系统托管标题栏，不做干预。
+@MainActor
+enum WindowTrafficLightsAligner {
+    private static var isAligning = false
+    private static var observerTokensByWindow: [ObjectIdentifier: [NSObjectProtocol]] = [:]
+
+    static func attach(to window: NSWindow, headerHeight: CGFloat = WindowChromeLayout.topBarHeight) {
+        align(in: window, headerHeight: headerHeight)
+        DispatchQueue.main.async { [weak window] in
+            guard let window else { return }
+            align(in: window, headerHeight: headerHeight)
+        }
+
+        let key = ObjectIdentifier(window)
+        guard observerTokensByWindow[key] == nil,
+              let closeButton = window.standardWindowButton(.closeButton),
+              let titlebarView = closeButton.superview,
+              let titlebarContainer = titlebarView.superview else { return }
+
+        closeButton.postsFrameChangedNotifications = true
+        titlebarContainer.postsFrameChangedNotifications = true
+        let themeFrame = titlebarContainer.superview
+        themeFrame?.postsFrameChangedNotifications = true
+
+        let center = NotificationCenter.default
+        let realign: @Sendable (Notification) -> Void = { [weak window] _ in
+            Task { @MainActor in
+                guard let window else { return }
+                align(in: window, headerHeight: headerHeight)
+            }
+        }
+        var tokens: [NSObjectProtocol] = [
+            center.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: closeButton,
+                queue: .main,
+                using: realign
+            ),
+            center.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: titlebarContainer,
+                queue: .main,
+                using: realign
+            ),
+            center.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    detach(key: key)
+                }
+            },
+        ]
+        if let themeFrame {
+            tokens.append(
+                center.addObserver(
+                    forName: NSView.frameDidChangeNotification,
+                    object: themeFrame,
+                    queue: .main,
+                    using: realign
+                )
+            )
+        }
+        observerTokensByWindow[key] = tokens
+    }
+
+    static func align(in window: NSWindow, headerHeight: CGFloat = WindowChromeLayout.topBarHeight) {
+        guard !isAligning, !window.styleMask.contains(.fullScreen) else { return }
+        let buttons: [NSButton] = [
+            window.standardWindowButton(.closeButton),
+            window.standardWindowButton(.miniaturizeButton),
+            window.standardWindowButton(.zoomButton),
+        ].compactMap { $0 }
+        guard let titlebarView = buttons.first?.superview,
+              let titlebarContainer = titlebarView.superview else { return }
+
+        isAligning = true
+        defer { isAligning = false }
+
+        // 1. 先恢复标题栏容器与三颗标准按钮可见性（AppKit 在修改标准按钮 isHidden 时可能同步重排标题栏，
+        //    因此必须先于 frame / origin 居中赋值执行）。
+        if titlebarContainer.isHidden { titlebarContainer.isHidden = false }
+        if titlebarContainer.alphaValue < 0.99 { titlebarContainer.alphaValue = 1.0 }
+        if titlebarView.isHidden { titlebarView.isHidden = false }
+        if titlebarView.alphaValue < 0.99 { titlebarView.alphaValue = 1.0 }
+        for button in buttons {
+            if button.isHidden { button.isHidden = false }
+            if button.alphaValue < 0.99 { button.alphaValue = 1.0 }
+        }
+
+        // 2. 同步标题栏容器全几何（origin.x / origin.y / width / height），防止窗口缩放或状态恢复时漂移。
+        if let themeFrame = titlebarContainer.superview {
+            let expectedOriginY = themeFrame.isFlipped ? 0 : (themeFrame.bounds.height - headerHeight)
+            let expectedFrame = NSRect(
+                x: 0,
+                y: expectedOriginY,
+                width: themeFrame.bounds.width,
+                height: headerHeight
+            )
+            if abs(titlebarContainer.frame.origin.x - expectedFrame.origin.x) > 0.5
+                || abs(titlebarContainer.frame.origin.y - expectedFrame.origin.y) > 0.5
+                || abs(titlebarContainer.frame.width - expectedFrame.width) > 0.5
+                || abs(titlebarContainer.frame.height - expectedFrame.height) > 0.5 {
+                titlebarContainer.frame = expectedFrame
+            }
+            if abs(titlebarView.frame.origin.x) > 0.5
+                || abs(titlebarView.frame.origin.y) > 0.5
+                || abs(titlebarView.frame.width - titlebarContainer.bounds.width) > 0.5
+                || abs(titlebarView.frame.height - titlebarContainer.bounds.height) > 0.5 {
+                titlebarView.frame = titlebarContainer.bounds
+            }
+        }
+
+        // 3. 将红黄绿按钮居中对齐于 46pt 顶栏中线。
+        let targetCenterYFromTop = headerHeight / 2.0
+        for (index, button) in buttons.enumerated() {
+            let size = button.frame.size
+            let x = 14.0 + CGFloat(index) * 20.0
+            let y: CGFloat = if titlebarView.isFlipped {
+                round(targetCenterYFromTop - size.height / 2.0)
+            } else {
+                round(titlebarView.bounds.height - targetCenterYFromTop - size.height / 2.0)
+            }
+            if abs(button.frame.origin.x - x) > 0.5 || abs(button.frame.origin.y - y) > 0.5 {
+                button.setFrameOrigin(NSPoint(x: x, y: y))
+            }
+        }
+    }
+
+    private static func detach(key: ObjectIdentifier) {
+        guard let tokens = observerTokensByWindow.removeValue(forKey: key) else { return }
+        let center = NotificationCenter.default
+        for token in tokens {
+            center.removeObserver(token)
+        }
     }
 }
 
@@ -260,10 +428,30 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
             NSWindow.didMiniaturizeNotification,
             NSWindow.willCloseNotification,
         ] {
-            windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                let window = notification.object as? NSWindow
                 Task { @MainActor in
+                    if name != NSWindow.willCloseNotification,
+                       let window,
+                       window.styleMask.contains(.titled),
+                       !(window is NSPanel) {
+                        Self.configureMainWindow(window)
+                    }
                     await Task.yield()
                     self?.updateDockVisibility()
+                }
+            })
+        }
+        for name in [
+            NSWindow.didResizeNotification,
+            NSWindow.didEndLiveResizeNotification,
+            NSWindow.didExitFullScreenNotification,
+        ] {
+            windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { notification in
+                guard let window = notification.object as? NSWindow else { return }
+                Task { @MainActor in
+                    guard window.styleMask.contains(.titled), !(window is NSPanel) else { return }
+                    Self.alignTrafficLights(in: window)
                 }
             })
         }
@@ -376,12 +564,17 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static func configureMainWindow(_ window: NSWindow) {
-        window.styleMask.formUnion([.titled, .closable, .resizable, .miniaturizable])
+        window.styleMask.formUnion([.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView])
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
         window.title = "DevEnv"
         window.isReleasedWhenClosed = false
+        WindowTrafficLightsAligner.attach(to: window)
+    }
+
+    static func alignTrafficLights(in window: NSWindow, headerHeight: CGFloat = WindowChromeLayout.topBarHeight) {
+        WindowTrafficLightsAligner.align(in: window, headerHeight: headerHeight)
     }
 
     private func deliverPendingMainWindowRequest() {
@@ -754,10 +947,33 @@ struct DevEnvApp: App {
                     NotificationCenter.default.post(name: .devEnvFocusSearch, object: nil)
                 }
                 .keyboardShortcut("f", modifiers: .command)
+                Button("快速定位终端…") {
+                    NotificationCenter.default.post(name: .devEnvFocusSidebarSearch, object: nil)
+                }
+                .keyboardShortcut("p", modifiers: .command)
                 Button("刷新") {
                     NotificationCenter.default.post(name: .devEnvRefresh, object: nil)
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                Button("切换侧边栏") {
+                    NotificationCenter.default.post(name: .devEnvToggleSidebar, object: nil)
+                }
+                .keyboardShortcut("\\", modifiers: .command)
+                Button("切换配置详情抽屉") {
+                    NotificationCenter.default.post(name: .devEnvToggleInspector, object: nil)
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                Divider()
+                ForEach(1 ... 9, id: \.self) { index in
+                    Button("切换到第 \(index) 个活跃终端") {
+                        NotificationCenter.default.post(
+                            name: .devEnvSwitchActiveSession,
+                            object: nil,
+                            userInfo: ["index": index - 1]
+                        )
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+                }
             }
         }
     }

@@ -121,6 +121,7 @@ TEST_CLASSES=(
     ProjectRunSessionsTests
     SkillInstallerTests
     UpdateCheckerTests
+    WorkspaceNavigationTests
 )
 
 for test_class in "${TEST_CLASSES[@]}"; do

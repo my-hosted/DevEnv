@@ -646,11 +646,82 @@ final class ProjectRunProcessSnapshotMonitor {
 @MainActor
 final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     var onInput: ((ArraySlice<UInt8>) -> Void)?
-    private static let historyGrowthLines = TerminalOptions.default.scrollback
-    private static let maximumHistoryLines = 10_000
+    var onAutoScrollLockChange: ((Bool) -> Void)?
+    private(set) var isAutoScrollLocked = false
+    private(set) var terminalColorSchemePreference = TerminalColorSchemePreference.load()
+    private(set) var appliedTerminalPalette: TerminalPalette?
+    private var isApplyingTerminalTheme = false
+    private var historyGrowthLines = TerminalOptions.default.scrollback
+    private var maximumHistoryLines = 10_000
     private var historyLines = TerminalOptions.default.scrollback
     private var estimatedOutputRows = 0
     private var currentOutputColumn = 0
+    private var isIgnoringScrollCallbacks = false
+    private var isReceivingLockedData = false
+    private var batchScrollCount = 0
+    private var totalScrollEvents = 0
+    private var trackedLinesTop = 0
+
+    func configureHistoryCapacity(initialLines: Int, maximumLines: Int) {
+        let clampedInitial = max(1, initialLines)
+        let clampedMax = max(clampedInitial, maximumLines)
+        historyGrowthLines = clampedInitial
+        maximumHistoryLines = clampedMax
+        historyLines = clampedInitial
+        terminal.changeHistorySize(clampedInitial)
+    }
+
+    func applyTerminalTheme(
+        preference: TerminalColorSchemePreference? = nil,
+        appearanceOverride: NSAppearance? = nil,
+        force: Bool = false
+    ) {
+        if let preference {
+            terminalColorSchemePreference = preference
+        }
+        guard !isApplyingTerminalTheme else { return }
+        isApplyingTerminalTheme = true
+        defer { isApplyingTerminalTheme = false }
+
+        let targetViewAppearance: NSAppearance? = terminalColorSchemePreference == .alwaysDark
+            ? NSAppearance(named: .darkAqua)
+            : nil
+        if appearance?.name != targetViewAppearance?.name {
+            appearance = targetViewAppearance
+        }
+
+        let resolvedAppearance = appearanceOverride
+            ?? (window != nil ? effectiveAppearance : NSApplication.shared.effectiveAppearance)
+        let isDark = terminalColorSchemePreference.resolvesToDark(appearance: resolvedAppearance)
+        let palette: TerminalPalette = isDark ? .dark : .light
+
+        guard force || appliedTerminalPalette != palette else { return }
+        appliedTerminalPalette = palette
+        nativeBackgroundColor = palette.background
+        nativeForegroundColor = palette.foreground
+        caretColor = palette.caret
+        caretTextColor = palette.caretText
+        selectedTextBackgroundColor = palette.selectionBackground
+        installColors(palette.ansiRGB.map { rgb in
+            SwiftTerm.Color(
+                red: UInt16(rgb.red) * 257,
+                green: UInt16(rgb.green) * 257,
+                blue: UInt16(rgb.blue) * 257
+            )
+        })
+        layer?.backgroundColor = palette.background.cgColor
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTerminalTheme()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyTerminalTheme()
+    }
 
     override func send(source: TerminalView, data: ArraySlice<UInt8>) {
         onInput?(data)
@@ -659,14 +730,179 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
 
     override func dataReceived(slice: ArraySlice<UInt8>) {
         growHistory(for: slice)
+        let shouldPinViewport = isAutoScrollLocked
+        let oldTopRow = shouldPinViewport ? terminal.getTopVisibleRow() : 0
+        let oldLinesTop = shouldPinViewport ? resolveCurrentLinesTop() : 0
+
+        let previousIgnore = isIgnoringScrollCallbacks
+        let previousLockedReceive = isReceivingLockedData
+        let previousBatchScrollCount = batchScrollCount
+        isIgnoringScrollCallbacks = true
+        isReceivingLockedData = shouldPinViewport
+        batchScrollCount = 0
+
+        defer {
+            isIgnoringScrollCallbacks = previousIgnore
+            isReceivingLockedData = previousLockedReceive
+            batchScrollCount = previousBatchScrollCount
+        }
+
         super.dataReceived(slice: slice)
+
+        guard shouldPinViewport, batchScrollCount > 0 else { return }
+        guard canScroll else {
+            super.scrolled(source: terminal, yDisp: terminal.getTopVisibleRow())
+            return
+        }
+        let newLinesTop = resolveCurrentLinesTop()
+        let trimmedLines = max(0, newLinesTop - oldLinesTop)
+        let targetTopRow = max(0, oldTopRow - trimmedLines)
+        let currentTopRow = terminal.getTopVisibleRow()
+        if currentTopRow > targetTopRow {
+            scrollUp(lines: currentTopRow - targetTopRow)
+        } else {
+            super.scrolled(source: terminal, yDisp: currentTopRow)
+        }
+    }
+
+    override func scrolled(source terminal: Terminal, yDisp: Int) {
+        totalScrollEvents += 1
+        if isReceivingLockedData {
+            batchScrollCount += 1
+            return
+        }
+        super.scrolled(source: terminal, yDisp: yDisp)
+    }
+
+    override func scrolled(source: TerminalView, position: Double) {
+        super.scrolled(source: source, position: position)
+        guard !isIgnoringScrollCallbacks else { return }
+        guard canScroll else {
+            if isAutoScrollLocked {
+                updateAutoScrollLock(false)
+            }
+            return
+        }
+        let isAtBottom = position >= 1.0 - 1e-9
+        updateAutoScrollLock(!isAtBottom)
+    }
+
+    func setAutoScrollLocked(_ locked: Bool, scrollToBottomIfUnlocked: Bool = true) {
+        updateAutoScrollLock(locked)
+        if !locked, scrollToBottomIfUnlocked {
+            scrollToBottom()
+        }
+    }
+
+    func scrollToBottom() {
+        guard canScroll else { return }
+        let previousIgnore = isIgnoringScrollCallbacks
+        isIgnoringScrollCallbacks = true
+        defer { isIgnoringScrollCallbacks = previousIgnore }
+        scroll(toPosition: 1.0)
+    }
+
+    /// 仅基于 SwiftTerm 公开 API `getScrollInvariantLine(row:)` 精确求取当前 `linesTop`（已裁剪的顶部历史行数）。
+    private func resolveCurrentLinesTop() -> Int {
+        if terminal.getScrollInvariantLine(row: 0) != nil {
+            trackedLinesTop = 0
+            return 0
+        }
+
+        let upperBound = max(totalScrollEvents, trackedLinesTop)
+        let stride = max(terminal.rows - 1, 1)
+
+        if terminal.getScrollInvariantLine(row: trackedLinesTop) != nil {
+            if trackedLinesTop == 0 || terminal.getScrollInvariantLine(row: trackedLinesTop - 1) == nil {
+                return trackedLinesTop
+            }
+            let exact = findFirstValidScrollInvariantRow(in: 0...trackedLinesTop)
+            trackedLinesTop = exact
+            return exact
+        }
+
+        if let found = scanForFirstValidScrollInvariantRow(from: trackedLinesTop, upTo: upperBound, stride: stride) {
+            trackedLinesTop = found
+            return found
+        }
+
+        if trackedLinesTop > 0,
+           let found = scanForFirstValidScrollInvariantRow(from: 0, upTo: trackedLinesTop, stride: stride) {
+            trackedLinesTop = found
+            return found
+        }
+
+        return trackedLinesTop
+    }
+
+    private func scanForFirstValidScrollInvariantRow(from start: Int, upTo end: Int, stride: Int) -> Int? {
+        guard start <= end else { return nil }
+        var previous = start
+        var probe = start
+        while probe <= end {
+            if terminal.getScrollInvariantLine(row: probe) != nil {
+                return findFirstValidScrollInvariantRow(in: previous...probe)
+            }
+            if probe == end { break }
+            previous = probe
+            probe = min(probe + stride, end)
+        }
+        return nil
+    }
+
+    private func findFirstValidScrollInvariantRow(in range: ClosedRange<Int>) -> Int {
+        var low = range.lowerBound
+        var high = range.upperBound
+        while low < high {
+            let mid = low + (high - low) / 2
+            if terminal.getScrollInvariantLine(row: mid) != nil {
+                high = mid
+            } else {
+                low = mid + 1
+            }
+        }
+        return low
+    }
+
+    @discardableResult
+    func searchNext(_ term: String, caseSensitive: Bool = false) -> Bool {
+        let trimmed = term
+        guard !trimmed.isEmpty else {
+            clearLogSearch()
+            return false
+        }
+        return findNext(trimmed, options: SearchOptions(caseSensitive: caseSensitive), scrollToResult: true)
+    }
+
+    @discardableResult
+    func searchPrevious(_ term: String, caseSensitive: Bool = false) -> Bool {
+        let trimmed = term
+        guard !trimmed.isEmpty else {
+            clearLogSearch()
+            return false
+        }
+        return findPrevious(trimmed, options: SearchOptions(caseSensitive: caseSensitive), scrollToResult: true)
+    }
+
+    func clearLogSearch() {
+        clearSearch()
+    }
+
+    private func updateAutoScrollLock(_ locked: Bool) {
+        guard isAutoScrollLocked != locked else { return }
+        isAutoScrollLocked = locked
+        onAutoScrollLockChange?(locked)
     }
 
     func resetHistory() {
-        historyLines = Self.historyGrowthLines
+        historyLines = historyGrowthLines
         estimatedOutputRows = 0
         currentOutputColumn = 0
+        trackedLinesTop = 0
+        totalScrollEvents = 0
+        batchScrollCount = 0
         terminal.changeHistorySize(historyLines)
+        updateAutoScrollLock(false)
     }
 
     /// 供「复制终端输出」使用：去掉宽字符占位产生的 NUL 和滚动历史首尾的空行，
@@ -705,11 +941,11 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
             }
         }
         let targetLines = min(
-            Self.maximumHistoryLines,
+            maximumHistoryLines,
             max(
-                Self.historyGrowthLines,
-                ((estimatedOutputRows + Self.historyGrowthLines - 1) / Self.historyGrowthLines)
-                    * Self.historyGrowthLines
+                historyGrowthLines,
+                ((estimatedOutputRows + historyGrowthLines - 1) / historyGrowthLines)
+                    * historyGrowthLines
             )
         )
         guard targetLines > historyLines else { return }
@@ -718,7 +954,7 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     }
 
     private func recordOutputRow() {
-        estimatedOutputRows = min(estimatedOutputRows + 1, Self.maximumHistoryLines)
+        estimatedOutputRows = min(estimatedOutputRows + 1, maximumHistoryLines)
     }
 }
 
@@ -768,6 +1004,7 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
         if let font = Self.preferredTerminalFont {
             terminal.font = font
         }
+        terminal.applyTerminalTheme(preference: TerminalColorSchemePreference.load(), force: true)
         terminal.processDelegate = self
         terminal.onInput = { [weak self] data in
             guard data.contains(10) || data.contains(13) || data.contains(3) || data.contains(4) else { return }
@@ -1137,6 +1374,8 @@ final class ProjectRunSession: ObservableObject, Identifiable {
     @Published fileprivate(set) var failureAt: Date?
     @Published fileprivate(set) var lastExitCode: Int32?
     @Published fileprivate(set) var hasTerminal = false
+    @Published private(set) var isAutoScrollLocked = false
+    fileprivate var onAutoScrollLockStateChange: (() -> Void)?
     fileprivate var shellID = UUID()
     fileprivate var activityID = UUID()
     fileprivate var executionIsRunning = false
@@ -1163,6 +1402,22 @@ final class ProjectRunSession: ObservableObject, Identifiable {
         id = configurationID
         terminalView = engine.terminalView
         self.engine = engine
+        if let terminal = engine.terminalView as? AdaptiveProjectRunTerminalView {
+            terminal.onAutoScrollLockChange = { [weak self] locked in
+                guard let self else { return }
+                self.isAutoScrollLocked = locked
+                self.onAutoScrollLockStateChange?()
+            }
+        }
+    }
+
+    func setAutoScrollLocked(_ locked: Bool) {
+        if let terminal = terminalView as? AdaptiveProjectRunTerminalView {
+            terminal.setAutoScrollLocked(locked, scrollToBottomIfUnlocked: true)
+        } else if isAutoScrollLocked != locked {
+            isAutoScrollLocked = locked
+            onAutoScrollLockStateChange?()
+        }
     }
 }
 
@@ -1271,6 +1526,8 @@ final class ProjectRunCoordinator: ObservableObject {
     private var batchStartTasks: [UUID: Task<Void, Never>] = [:]
     private var portRefreshTask: Task<Void, Never>?
     private var portRefreshPending = false
+    private var terminalColorSchemePreference = TerminalColorSchemePreference.load()
+    private var activeAppAppearance: AppAppearance = AppAppearance.load()
 
     init(
         projectsModel: ProjectsViewModel,
@@ -2462,8 +2719,36 @@ final class ProjectRunCoordinator: ObservableObject {
         configuration.webURL?.isEmpty == false && sessions[configuration.id]?.state == .running
     }
 
+    func applyTerminalColorSchemePreference(
+        _ preference: TerminalColorSchemePreference,
+        appAppearance: AppAppearance
+    ) {
+        terminalColorSchemePreference = preference
+        activeAppAppearance = appAppearance
+        let appearanceOverride = appAppearance.nsAppearance
+        for session in sessions.values {
+            if let terminal = session.terminalView as? AdaptiveProjectRunTerminalView {
+                terminal.applyTerminalTheme(
+                    preference: preference,
+                    appearanceOverride: appearanceOverride,
+                    force: true
+                )
+            }
+        }
+    }
+
     private func makeSession(for configurationID: String) -> ProjectRunSession {
         let session = ProjectRunSession(configurationID: configurationID, engine: makeEngine())
+        if let terminal = session.terminalView as? AdaptiveProjectRunTerminalView {
+            terminal.applyTerminalTheme(
+                preference: terminalColorSchemePreference,
+                appearanceOverride: activeAppAppearance.nsAppearance,
+                force: true
+            )
+        }
+        session.onAutoScrollLockStateChange = { [weak self] in
+            self?.objectWillChange.send()
+        }
         session.engine.onUserInterrupt = { [weak self, weak session] in
             guard let self, let session, session.state.isLive, !session.isClosing else { return }
             session.pendingLaunch = nil

@@ -1,0 +1,1014 @@
+import AppKit
+import Foundation
+import SwiftUI
+import XCTest
+@testable import DevEnv
+
+final class WorkspaceNavigationTests: XCTestCase {
+    func testTerminalStageLayoutDefaultsToSingleAndPersistsPreference() throws {
+        let suiteName = "TerminalStageLayoutTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(TerminalStageLayout.load(from: defaults), .single)
+
+        TerminalStageLayout.grid.save(to: defaults)
+        XCTAssertEqual(TerminalStageLayout.load(from: defaults), .grid)
+
+        TerminalStageLayout.split.save(to: defaults)
+        XCTAssertEqual(TerminalStageLayout.load(from: defaults), .split)
+
+        TerminalStageLayout.director.save(to: defaults)
+        XCTAssertEqual(TerminalStageLayout.load(from: defaults), .director)
+
+        defaults.set("unsupported_future_mode", forKey: TerminalStageLayout.storageKey)
+        XCTAssertEqual(TerminalStageLayout.load(from: defaults), .single)
+    }
+
+    func testWorkspaceTreeProjectionFiltersActiveAndSortsFailuresBeforeRunningBeforeInactive() {
+        let wsA = Workspace(id: "ws-a", name: "巨航")
+        let wsB = Workspace(id: "ws-b", name: "默认")
+        let wsEmpty = Workspace(id: "ws-empty", name: "空工作区")
+
+        let web = ProjectRunConfiguration(
+            id: "cfg-web",
+            projectID: nil,
+            name: "Web Dev",
+            command: "pnpm dev --port 5173",
+            workingDirectory: "/tmp/web",
+            workspaceID: wsA.id
+        )
+        let pay = ProjectRunConfiguration(
+            id: "cfg-pay",
+            projectID: nil,
+            name: "Payment Sync",
+            command: "cargo run",
+            workingDirectory: "/tmp/pay",
+            workspaceID: wsA.id
+        )
+        let admin = ProjectRunConfiguration(
+            id: "cfg-admin",
+            projectID: nil,
+            name: "Admin Web",
+            command: "pnpm dev --port 5174",
+            workingDirectory: "/tmp/admin",
+            workspaceID: wsA.id
+        )
+        let gateway = ProjectRunConfiguration(
+            id: "cfg-gw",
+            projectID: nil,
+            name: "Local Gateway",
+            command: "go run .",
+            workingDirectory: "/tmp/gw",
+            workspaceID: wsB.id
+        )
+
+        let states: [String: ProjectRunSessionState] = [
+            web.id: .running,
+            pay.id: .exited(1),
+            admin.id: .inactive,
+            gateway.id: .ready,
+        ]
+        let failures: Set<String> = [pay.id]
+        let ports: [String: [Int]] = [web.id: [5173]]
+
+        let activeSnapshot = WorkspaceTreeProjection.build(
+            workspaces: [wsA, wsB, wsEmpty],
+            configurations: [admin, web, pay, gateway],
+            projectsByID: [:],
+            stateForConfig: { states[$0] ?? .inactive },
+            hasFailureForConfig: { failures.contains($0) },
+            portsForConfig: { ports[$0] ?? [] },
+            filter: .active,
+            query: ""
+        )
+
+        XCTAssertEqual(activeSnapshot.activeTotalCount, 3)
+        XCTAssertEqual(activeSnapshot.allTotalCount, 4)
+        XCTAssertEqual(activeSnapshot.totalRunningCount, 1)
+        XCTAssertEqual(activeSnapshot.totalReadyCount, 1)
+        XCTAssertEqual(activeSnapshot.totalFailedCount, 1)
+        // 空工作区在「活跃终端」筛选下不占用侧栏高度
+        XCTAssertEqual(activeSnapshot.sections.map(\.workspace.id), [wsA.id, wsB.id])
+        // 异常项置顶于运行中之前，未启动项被过滤
+        XCTAssertEqual(activeSnapshot.sections[0].entries.map(\.id), [pay.id, web.id])
+        XCTAssertEqual(activeSnapshot.sections[1].entries.map(\.id), [gateway.id])
+
+        // 「全部」模式下无搜索词保留空工作区
+        let allSnapshot = WorkspaceTreeProjection.build(
+            workspaces: [wsA, wsB, wsEmpty],
+            configurations: [admin, web, pay, gateway],
+            projectsByID: [:],
+            stateForConfig: { states[$0] ?? .inactive },
+            hasFailureForConfig: { failures.contains($0) },
+            portsForConfig: { ports[$0] ?? [] },
+            filter: .all,
+            query: ""
+        )
+        XCTAssertEqual(allSnapshot.sections.map(\.workspace.id), [wsA.id, wsB.id, wsEmpty.id])
+        XCTAssertEqual(allSnapshot.sections[0].entries.map(\.id), [pay.id, web.id, admin.id])
+
+        // 关键词按端口号精准命中跨工作区条目
+        let portSearch = WorkspaceTreeProjection.build(
+            workspaces: [wsA, wsB, wsEmpty],
+            configurations: [admin, web, pay, gateway],
+            projectsByID: [:],
+            stateForConfig: { states[$0] ?? .inactive },
+            hasFailureForConfig: { failures.contains($0) },
+            portsForConfig: { ports[$0] ?? [] },
+            filter: .all,
+            query: "5173"
+        )
+        XCTAssertEqual(portSearch.sections.map(\.workspace.id), [wsA.id])
+        XCTAssertEqual(portSearch.sections[0].entries.map(\.id), [web.id])
+    }
+
+    func testResolveFocusedConfigurationIDPrefersValidSelectionThenLiveSessionThenFallback() {
+        let wsA = Workspace(id: "ws-a", name: "巨航")
+        let wsB = Workspace(id: "ws-b", name: "默认")
+
+        let idleA = ProjectRunConfiguration(
+            id: "idle-a",
+            projectID: nil,
+            name: "Idle A",
+            command: "echo a",
+            workingDirectory: "/tmp",
+            workspaceID: wsA.id
+        )
+        let liveB = ProjectRunConfiguration(
+            id: "live-b",
+            projectID: nil,
+            name: "Live B",
+            command: "echo b",
+            workingDirectory: "/tmp",
+            workspaceID: wsB.id
+        )
+        let liveA = ProjectRunConfiguration(
+            id: "live-a",
+            projectID: nil,
+            name: "Live A",
+            command: "echo c",
+            workingDirectory: "/tmp",
+            workspaceID: wsA.id
+        )
+
+        // 1. 已有合法选中项时原样保持
+        XCTAssertEqual(
+            WorkspaceTreeProjection.resolveFocusedConfigurationID(
+                currentSelection: idleA.id,
+                currentWorkspaceID: wsA.id,
+                allConfigurations: [idleA, liveB, liveA],
+                isLiveOrFailed: { $0 == liveA.id || $0 == liveB.id }
+            ),
+            idleA.id
+        )
+
+        // 2. 无选中项时优先取当前工作区内的活跃会话
+        XCTAssertEqual(
+            WorkspaceTreeProjection.resolveFocusedConfigurationID(
+                currentSelection: nil,
+                currentWorkspaceID: wsA.id,
+                allConfigurations: [idleA, liveB, liveA],
+                isLiveOrFailed: { $0 == liveA.id || $0 == liveB.id }
+            ),
+            liveA.id
+        )
+
+        // 3. 当前工作区无活跃会话时回退跨工作区活跃会话
+        XCTAssertEqual(
+            WorkspaceTreeProjection.resolveFocusedConfigurationID(
+                currentSelection: "deleted-id",
+                currentWorkspaceID: wsA.id,
+                allConfigurations: [idleA, liveB],
+                isLiveOrFailed: { $0 == liveB.id }
+            ),
+            liveB.id
+        )
+
+        // 4. 全局无活跃会话时回退当前工作区首个配置
+        XCTAssertEqual(
+            WorkspaceTreeProjection.resolveFocusedConfigurationID(
+                currentSelection: nil,
+                currentWorkspaceID: wsA.id,
+                allConfigurations: [liveB, idleA],
+                isLiveOrFailed: { _ in false }
+            ),
+            idleA.id
+        )
+    }
+
+    func testMainRouteWorkspaceScopeClassification() {
+        XCTAssertFalse(MainRoute.terminalStage.isWorkspaceScoped)
+        XCTAssertTrue(MainRoute.configurations.isWorkspaceScoped)
+        XCTAssertTrue(MainRoute.projects.isWorkspaceScoped)
+        XCTAssertTrue(MainRoute.accounts.isWorkspaceScoped)
+        XCTAssertFalse(MainRoute.activeRuns.isWorkspaceScoped)
+        XCTAssertFalse(MainRoute.portOccupancy.isWorkspaceScoped)
+        XCTAssertFalse(MainRoute.settings.isWorkspaceScoped)
+    }
+
+    func testWindowChromeLayoutReservesTrafficLightsClearanceOnlyWhenCollapsedAndNotFullScreen() {
+        // 侧栏折叠且非全屏时必须预留交通灯安全边距
+        XCTAssertEqual(
+            WindowChromeLayout.topBarLeadingPadding(isDetailOnly: true, isFullScreen: false, baseLeading: 14),
+            WindowChromeLayout.trafficLightsClearance
+        )
+        XCTAssertEqual(
+            WindowChromeLayout.topBarLeadingPadding(isDetailOnly: true, isFullScreen: false, baseLeading: 24),
+            WindowChromeLayout.trafficLightsClearance
+        )
+        // 原生全屏时取消多余交通灯留白
+        XCTAssertEqual(
+            WindowChromeLayout.topBarLeadingPadding(isDetailOnly: true, isFullScreen: true, baseLeading: 14),
+            14
+        )
+        // 侧栏展开时保持基础内边距
+        XCTAssertEqual(
+            WindowChromeLayout.topBarLeadingPadding(isDetailOnly: false, isFullScreen: false, baseLeading: 24),
+            24
+        )
+        // 展开态侧栏首行与折叠态右侧顶栏共用同一交通灯安全距，保证 [◫] 按钮原地切换零跳动
+        XCTAssertEqual(
+            WindowChromeLayout.sidebarHeaderLeadingPadding(isFullScreen: false),
+            WindowChromeLayout.topBarLeadingPadding(isDetailOnly: true, isFullScreen: false, baseLeading: 14)
+        )
+        XCTAssertEqual(WindowChromeLayout.sidebarHeaderLeadingPadding(isFullScreen: false), 78)
+        // 原生全屏无交通灯时，侧栏首行平滑回退基础边距
+        XCTAssertEqual(WindowChromeLayout.sidebarHeaderLeadingPadding(isFullScreen: true), 12)
+    }
+
+    func testWorkspaceTileOrderHelperPreservesHiddenConfigurationsWhenFiltered() {
+        // 全量工作区顺序为 [a, b, c, d]，配置页筛选后仅可见 [a, c, d]
+        let reordered = WorkspaceTileOrderHelper.reordering(
+            "d",
+            onto: "a",
+            after: false,
+            visibleOrder: ["a", "c", "d"],
+            storedOrder: ["a", "b", "c", "d"],
+            allWorkspaceIDs: ["a", "b", "c", "d"]
+        )
+        XCTAssertEqual(reordered, ["d", "a", "b", "c"])
+
+        // 终端舞台网格全量拖拽不受配置页筛选影响
+        let stageReordered = WorkspaceTileOrderHelper.reordering(
+            "b",
+            onto: "d",
+            after: true,
+            visibleOrder: ["a", "b", "c", "d"],
+            storedOrder: [],
+            allWorkspaceIDs: ["a", "b", "c", "d"]
+        )
+        XCTAssertEqual(stageReordered, ["a", "c", "d", "b"])
+    }
+
+    func testCurrentWorkspaceConfigurationCountMatchesCurrentWorkspaceOnly() {
+        let wsA = Workspace(id: "ws-a", name: "巨航")
+        let wsB = Workspace(id: "ws-b", name: "默认")
+        let configs = [
+            ProjectRunConfiguration(id: "c1", projectID: nil, name: "Web", command: "pnpm dev", workingDirectory: "/tmp", workspaceID: wsA.id),
+            ProjectRunConfiguration(id: "c2", projectID: nil, name: "API", command: "go run .", workingDirectory: "/tmp", workspaceID: wsA.id),
+            ProjectRunConfiguration(id: "c3", projectID: nil, name: "GW", command: "cargo run", workingDirectory: "/tmp", workspaceID: wsB.id),
+        ]
+        XCTAssertEqual(
+            WorkspaceTreeProjection.currentWorkspaceConfigurationCount(in: configs, workspaceID: wsA.id),
+            2
+        )
+        XCTAssertEqual(
+            WorkspaceTreeProjection.currentWorkspaceConfigurationCount(in: configs, workspaceID: wsB.id),
+            1
+        )
+    }
+
+    @MainActor
+    func testWindowFillToggleIgnoresDoubleClicksInsideMarkedInteractiveRegionsAndAllowsEmptyArea() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+        let splitView = NSSplitView(frame: root.bounds)
+        splitView.isVertical = true
+        let sidebar = NSView(frame: NSRect(x: 0, y: 0, width: 236, height: 700))
+        let detail = NSView(frame: NSRect(x: 236, y: 0, width: 764, height: 700))
+        let rowMarker = WindowFillInteractiveRegionView(frame: NSRect(x: 10, y: 500, width: 216, height: 34))
+        sidebar.addSubview(rowMarker)
+        splitView.addSubview(sidebar)
+        splitView.addSubview(detail)
+        root.addSubview(splitView)
+        window.contentView = root
+
+        // 命中侧栏交互行标记区域：绝不触发窗口缩放
+        XCTAssertFalse(WindowFillToggle.shouldToggle(at: NSPoint(x: 100, y: 515), in: window))
+        // 命中侧栏真正空白处：允许双击铺满还原
+        XCTAssertTrue(WindowFillToggle.shouldToggle(at: NSPoint(x: 100, y: 200), in: window))
+        // 命中 46pt 顶栏下半区（yFromTop = 36，x > 88）空白处：即使隐藏系统 toolbar 仍支持双击铺满
+        XCTAssertTrue(WindowFillToggle.shouldToggle(at: NSPoint(x: 500, y: 700 - 36), in: window))
+        // 命中 46pt 顶栏内已标记交互区域：绝不误触发窗口缩放
+        let topBarButtonMarker = WindowFillInteractiveRegionView(frame: NSRect(x: 600, y: 700 - 44, width: 90, height: 32))
+        detail.addSubview(topBarButtonMarker)
+        XCTAssertFalse(WindowFillToggle.shouldToggle(at: NSPoint(x: 860, y: 700 - 36), in: window))
+        // WindowFillInteractiveRegionView 自身不拦截点击事件
+        XCTAssertNil(rowMarker.hitTest(NSPoint(x: 50, y: 15)))
+    }
+
+    // MARK: - 阶段 2：四态槽位单宿主去重、主副互换、日志搜索与自动滚动锁
+
+    func testTerminalStageSlotsSplitDeduplicatesAutoFillsAndSwapsAtomically() {
+        let wsA = "ws-a"
+        let wsB = "ws-b"
+        let configs = [
+            ProjectRunConfiguration(id: "a1", projectID: nil, name: "Web", command: "pnpm dev", workingDirectory: "/tmp", workspaceID: wsA),
+            ProjectRunConfiguration(id: "a2", projectID: nil, name: "API", command: "go run .", workingDirectory: "/tmp", workspaceID: wsA),
+            ProjectRunConfiguration(id: "b1", projectID: nil, name: "Worker", command: "python worker.py", workingDirectory: "/tmp", workspaceID: wsB),
+        ]
+
+        // 1. primary 与 secondary 相同 ID 时必须去重并自动补选次活跃服务
+        let deduped = TerminalStageSlots.resolveSplit(
+            primaryID: "a1",
+            secondaryID: "a1",
+            currentWorkspaceID: wsA,
+            allConfigurations: configs,
+            isLiveOrFailed: { $0 == "b1" }
+        )
+        XCTAssertEqual(deduped, TerminalSplitAssignment(primaryID: "a1", secondaryID: "b1"))
+
+        // 2. 合法的不同 secondary 被保留
+        let preserved = TerminalStageSlots.resolveSplit(
+            primaryID: "a1",
+            secondaryID: "a2",
+            currentWorkspaceID: wsA,
+            allConfigurations: configs,
+            isLiveOrFailed: { $0 == "b1" }
+        )
+        XCTAssertEqual(preserved, TerminalSplitAssignment(primaryID: "a1", secondaryID: "a2"))
+
+        // 3. 左右原子互换
+        XCTAssertEqual(
+            TerminalStageSlots.swapSplit(preserved),
+            TerminalSplitAssignment(primaryID: "a2", secondaryID: "a1")
+        )
+
+        // 4. 在左槽位选择右槽位当前配置时原子互换，杜绝双挂载
+        XCTAssertEqual(
+            TerminalStageSlots.assignSplitSlot(.primary, configurationID: "a2", current: preserved),
+            TerminalSplitAssignment(primaryID: "a2", secondaryID: "a1")
+        )
+        XCTAssertEqual(
+            TerminalStageSlots.assignSplitSlot(.secondary, configurationID: "a1", current: preserved),
+            TerminalSplitAssignment(primaryID: "a2", secondaryID: "a1")
+        )
+
+        // 5. 仅 1 个配置时 secondary 为 nil，绝不重复挂载 primary
+        let singleOnly = TerminalStageSlots.resolveSplit(
+            primaryID: "a1",
+            secondaryID: "a1",
+            currentWorkspaceID: wsA,
+            allConfigurations: [configs[0]],
+            isLiveOrFailed: { _ in true }
+        )
+        XCTAssertEqual(singleOnly, TerminalSplitAssignment(primaryID: "a1", secondaryID: nil))
+
+        // 6. secondary 配置被删除后自动回退到其余可用配置
+        let afterDelete = TerminalStageSlots.resolveSplit(
+            primaryID: "a1",
+            secondaryID: "deleted-id",
+            currentWorkspaceID: wsA,
+            allConfigurations: [configs[0], configs[1]],
+            isLiveOrFailed: { _ in false }
+        )
+        XCTAssertEqual(afterDelete, TerminalSplitAssignment(primaryID: "a1", secondaryID: "a2"))
+    }
+
+    func testTerminalStageSlotsDirectorCapsStackDeduplicatesAndPromotesAtomically() {
+        let wsA = "ws-a"
+        let configs = (1...5).map { idx in
+            ProjectRunConfiguration(
+                id: "c\(idx)",
+                projectID: nil,
+                name: "Service \(idx)",
+                command: "echo \(idx)",
+                workingDirectory: "/tmp",
+                workspaceID: wsA
+            )
+        }
+
+        // 1. 副屏最多 3 路、严格去重（含忽略主屏 ID 与已删除 ID）
+        let initial = TerminalStageSlots.resolveDirector(
+            masterID: "c1",
+            preferredStackIDs: ["c1", "deleted", "c3", "c3", "c2"],
+            currentWorkspaceID: wsA,
+            allConfigurations: configs,
+            isLiveOrFailed: { $0 == "c5" },
+            maxStackCount: 3
+        )
+        XCTAssertEqual(initial.masterID, "c1")
+        XCTAssertEqual(initial.stackIDs, ["c3", "c2", "c5"])
+        XCTAssertFalse(initial.stackIDs.contains("c1"))
+        XCTAssertEqual(Set(initial.stackIDs).count, initial.stackIDs.count)
+
+        // 2. 导播台「⇄ 推入主屏」：副屏第 1 项 c2 推入主屏，原主屏 c1 精准落回原槽位
+        let promoted = TerminalStageSlots.promoteToMaster("c2", current: initial)
+        XCTAssertEqual(promoted.masterID, "c2")
+        XCTAssertEqual(promoted.stackIDs, ["c3", "c1", "c5"])
+        XCTAssertFalse(promoted.stackIDs.contains("c2"))
+
+        // 3. 从侧栏点击非副屏配置 c4 切为主屏：原主屏 c2 插入副屏首位，且再次 resolve 自动裁剪回最多 3 路
+        let promotedExternal = TerminalStageSlots.promoteToMaster("c4", current: promoted)
+        XCTAssertEqual(promotedExternal.masterID, "c4")
+        XCTAssertEqual(promotedExternal.stackIDs.first, "c2")
+        let resolvedAfterExternal = TerminalStageSlots.resolveDirector(
+            masterID: promotedExternal.masterID,
+            preferredStackIDs: promotedExternal.stackIDs,
+            currentWorkspaceID: wsA,
+            allConfigurations: configs,
+            isLiveOrFailed: { _ in false },
+            maxStackCount: 3
+        )
+        XCTAssertEqual(resolvedAfterExternal.masterID, "c4")
+        XCTAssertEqual(resolvedAfterExternal.stackIDs, ["c2", "c3", "c1"])
+
+        // 4. 仅 1 个配置时副屏为空数组
+        let singleOnly = TerminalStageSlots.resolveDirector(
+            masterID: "c1",
+            preferredStackIDs: ["c1"],
+            currentWorkspaceID: wsA,
+            allConfigurations: [configs[0]],
+            isLiveOrFailed: { _ in true }
+        )
+        XCTAssertEqual(singleOnly, TerminalDirectorAssignment(masterID: "c1", stackIDs: []))
+    }
+
+    func testTerminalBufferSearchHelperCountsMatchesAndStepsIndicesWithWrapAround() {
+        let log = """
+        [INFO] server started on :8080
+        [ERROR] payment timeout
+        [error] retry payment failed
+        """
+
+        XCTAssertEqual(TerminalBufferSearchHelper.matchCount(in: log, query: "", caseSensitive: false), 0)
+        XCTAssertEqual(TerminalBufferSearchHelper.matchCount(in: "", query: "error", caseSensitive: false), 0)
+        XCTAssertEqual(TerminalBufferSearchHelper.matchCount(in: log, query: "error", caseSensitive: false), 2)
+        XCTAssertEqual(TerminalBufferSearchHelper.matchCount(in: log, query: "ERROR", caseSensitive: true), 1)
+        XCTAssertEqual(TerminalBufferSearchHelper.matchCount(in: log, query: "payment", caseSensitive: false), 2)
+
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 0, total: 0, forward: true), 0)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 0, total: 3, forward: true), 1)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 0, total: 3, forward: false), 3)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 3, total: 3, forward: true), 1)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 1, total: 3, forward: false), 3)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 2, total: 3, forward: true), 3)
+        XCTAssertEqual(TerminalBufferSearchHelper.stepIndex(current: 2, total: 3, forward: false), 1)
+    }
+
+    @MainActor
+    func testAdaptiveTerminalSearchAndAutoScrollLockStateTransitions() {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        var lockEvents: [Bool] = []
+        terminal.onAutoScrollLockChange = { lockEvents.append($0) }
+
+        // 灌入多行日志触发滚动历史
+        let lines = (1...80).map { idx in
+            idx == 15 || idx == 60
+                ? "line-\(idx) ERROR payment failed\r\n"
+                : "line-\(idx) info ok\r\n"
+        }.joined()
+        terminal.feed(text: lines)
+
+        // 1. SwiftTerm 公开搜索 API：大小写不敏感命中 & 上/下跳转 & 未命中返回 false
+        XCTAssertTrue(terminal.searchNext("error", caseSensitive: false))
+        XCTAssertTrue(terminal.searchPrevious("error", caseSensitive: false))
+        XCTAssertFalse(terminal.searchNext("NON_EXISTENT_TOKEN_XYZ", caseSensitive: false))
+        terminal.clearLogSearch()
+
+        // 2. 自动滚动锁显式切换与回调通知
+        terminal.setAutoScrollLocked(true, scrollToBottomIfUnlocked: false)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+        XCTAssertEqual(lockEvents.last, true)
+
+        // 锁定态下重置历史自动解除锁定
+        terminal.resetHistory()
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+        XCTAssertEqual(lockEvents.last, false)
+
+        // 手动解锁并滚回底部
+        terminal.setAutoScrollLocked(true)
+        terminal.setAutoScrollLocked(false, scrollToBottomIfUnlocked: true)
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+    }
+
+    @MainActor
+    func testAdaptiveTerminalAutoScrollLockPinsContentWithoutDriftAtFullScrollback() {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 200))
+        terminal.configureHistoryCapacity(initialLines: 30, maximumLines: 30)
+
+        func streamLines(_ range: ClosedRange<Int>) {
+            let chunk = range.map { "LOG_ROW_\($0)\r\n" }.joined()
+            terminal.dataReceived(slice: Array(chunk.utf8)[...])
+        }
+
+        func topVisibleLineText() -> String {
+            terminal.terminal.getLine(row: 0)?.translateToString(trimRight: true) ?? ""
+        }
+
+        // 1. 灌满 30 行 scrollback 并触发顶部裁剪
+        streamLines(1...90)
+        XCTAssertTrue(terminal.canScroll)
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+
+        // 2. 满缓冲状态下向上滚 12 行自动锁定，继续写入 8 行新日志（触发 8 行顶部裁剪）：视口首行文案必须零漂移
+        terminal.scrollUp(lines: 12)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+        let pinnedUpText = topVisibleLineText()
+        XCTAssertTrue(pinnedUpText.hasPrefix("LOG_ROW_"), "unexpected top line: \(pinnedUpText)")
+
+        streamLines(91...98)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+        XCTAssertEqual(topVisibleLineText(), pinnedUpText)
+
+        // 3. 满缓冲状态下滚回底部并手动锁定，再写入 6 行新日志：必须停在手动锁定时冻结的精确行，而非随底部冲走
+        terminal.setAutoScrollLocked(false, scrollToBottomIfUnlocked: true)
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+        XCTAssertEqual(terminal.scrollPosition, 1.0, accuracy: 1e-9)
+
+        let lockedBottomText = topVisibleLineText()
+        XCTAssertTrue(lockedBottomText.hasPrefix("LOG_ROW_"), "unexpected bottom line: \(lockedBottomText)")
+
+        terminal.setAutoScrollLocked(true, scrollToBottomIfUnlocked: false)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+
+        streamLines(99...104)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+        XCTAssertEqual(topVisibleLineText(), lockedBottomText)
+        XCTAssertLessThan(terminal.scrollPosition, 1.0)
+    }
+
+    @MainActor
+    func testAdaptiveTerminalAutoScrollLockUsesExactBottomDetectionInLargeHistory() {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 200))
+        terminal.configureHistoryCapacity(initialLines: 3_000, maximumLines: 3_000)
+
+        let chunk = (1...2_500).map { "BIG_HISTORY_\($0)\r\n" }.joined()
+        terminal.dataReceived(slice: Array(chunk.utf8)[...])
+        XCTAssertTrue(terminal.canScroll)
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+
+        // 1. 大历史缓冲下仅向上滚 1 行（position > 0.999）：必须立即自动锁定，无盲区
+        terminal.scrollUp(lines: 1)
+        XCTAssertGreaterThan(terminal.scrollPosition, 0.999)
+        XCTAssertLessThan(terminal.scrollPosition, 1.0)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+
+        // 2. 滚回最底行（position == 1.0）：自动解锁恢复跟随
+        terminal.scrollDown(lines: 1)
+        XCTAssertEqual(terminal.scrollPosition, 1.0, accuracy: 1e-9)
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+
+        // 3. 在底部手动锁定后再微幅向上滚 1 行（position > 0.999）：绝不能误解除手动锁
+        terminal.setAutoScrollLocked(true, scrollToBottomIfUnlocked: false)
+        terminal.scrollUp(lines: 1)
+        XCTAssertGreaterThan(terminal.scrollPosition, 0.999)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+    }
+
+    // MARK: - DEC-018：浅色终端色板、终端外观偏好与 SwiftTerm 零重启热切换
+
+    func testTerminalColorSchemePreferenceDefaultsToFollowAppAndResolvesCorrectly() throws {
+        let suiteName = "TerminalColorSchemePreferenceTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(TerminalColorSchemePreference.load(from: defaults), .followApp)
+
+        defaults.set("invalid", forKey: TerminalColorSchemePreference.storageKey)
+        XCTAssertEqual(TerminalColorSchemePreference.load(from: defaults), .followApp)
+
+        defaults.set(TerminalColorSchemePreference.alwaysDark.rawValue, forKey: TerminalColorSchemePreference.storageKey)
+        XCTAssertEqual(TerminalColorSchemePreference.load(from: defaults), .alwaysDark)
+
+        XCTAssertEqual(TerminalColorSchemePreference.followApp.resolvedColorScheme(appColorScheme: .light), .light)
+        XCTAssertEqual(TerminalColorSchemePreference.followApp.resolvedColorScheme(appColorScheme: .dark), .dark)
+        XCTAssertEqual(TerminalColorSchemePreference.alwaysDark.resolvedColorScheme(appColorScheme: .light), .dark)
+        XCTAssertEqual(TerminalColorSchemePreference.alwaysDark.resolvedColorScheme(appColorScheme: .dark), .dark)
+
+        let aqua = NSAppearance(named: .aqua)
+        let darkAqua = NSAppearance(named: .darkAqua)
+        XCTAssertFalse(TerminalColorSchemePreference.followApp.resolvesToDark(appearance: aqua))
+        XCTAssertTrue(TerminalColorSchemePreference.followApp.resolvesToDark(appearance: darkAqua))
+        XCTAssertTrue(TerminalColorSchemePreference.alwaysDark.resolvesToDark(appearance: aqua))
+        XCTAssertTrue(TerminalColorSchemePreference.alwaysDark.resolvesToDark(appearance: darkAqua))
+    }
+
+    func testTerminalPalettesProvide16AnsiColorsAndHighContrastOnLightCanvas() throws {
+        XCTAssertEqual(TerminalPalette.light.ansiRGB.count, 16)
+        XCTAssertEqual(TerminalPalette.dark.ansiRGB.count, 16)
+
+        func relativeLuminance(r: Double, g: Double, b: Double) -> Double {
+            func linearize(_ c: Double) -> Double {
+                c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+        }
+
+        func contrastRatio(_ l1: Double, _ l2: Double) -> Double {
+            let lighter = max(l1, l2)
+            let darker = min(l1, l2)
+            return (lighter + 0.05) / (darker + 0.05)
+        }
+
+        func srgbComponents(_ color: NSColor) throws -> (Double, Double, Double) {
+            let converted = try XCTUnwrap(color.usingColorSpace(.sRGB))
+            return (Double(converted.redComponent), Double(converted.greenComponent), Double(converted.blueComponent))
+        }
+
+        // 1. 浅色画布本身高亮柔和、前景与全部 16 色 ANSI 在浅底均满足 WCAG AA (>= 4.5:1)
+        let lightBgRGB = try srgbComponents(TerminalPalette.light.background)
+        let lightFgRGB = try srgbComponents(TerminalPalette.light.foreground)
+        let lightBgL = relativeLuminance(r: lightBgRGB.0, g: lightBgRGB.1, b: lightBgRGB.2)
+        let lightFgL = relativeLuminance(r: lightFgRGB.0, g: lightFgRGB.1, b: lightFgRGB.2)
+        XCTAssertGreaterThan(lightBgL, 0.90)
+        XCTAssertGreaterThanOrEqual(contrastRatio(lightBgL, lightFgL), 10.0)
+
+        for (index, ansi) in TerminalPalette.light.ansiRGB.enumerated() {
+            let ansiL = relativeLuminance(
+                r: Double(ansi.red) / 255.0,
+                g: Double(ansi.green) / 255.0,
+                b: Double(ansi.blue) / 255.0
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrastRatio(lightBgL, ansiL),
+                4.5,
+                "Light ANSI[\(index)] contrast too low on light canvas"
+            )
+        }
+
+        // 2. 深色画布对齐 #0A0F17（非纯黑 #000000），前景对比度 >= 10:1
+        let darkBgRGB = try srgbComponents(TerminalPalette.dark.background)
+        let darkFgRGB = try srgbComponents(TerminalPalette.dark.foreground)
+        XCTAssertGreaterThan(darkBgRGB.2, 0.05, "Dark terminal background should match mineral slate #0A0F17 rather than pitch black")
+        let darkBgL = relativeLuminance(r: darkBgRGB.0, g: darkBgRGB.1, b: darkBgRGB.2)
+        let darkFgL = relativeLuminance(r: darkFgRGB.0, g: darkFgRGB.1, b: darkFgRGB.2)
+        XCTAssertGreaterThanOrEqual(contrastRatio(darkBgL, darkFgL), 10.0)
+    }
+
+    @MainActor
+    func testAdaptiveTerminalHotSwitchesLightAndDarkPalettesWithoutRestart() {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        let aqua = NSAppearance(named: .aqua)
+        let darkAqua = NSAppearance(named: .darkAqua)
+
+        // 1. 浅色应用 + 跟随应用 -> 浅色画布 + 同步 layer 背景色 + 不锁死视图 appearance
+        terminal.applyTerminalTheme(preference: .followApp, appearanceOverride: aqua, force: true)
+        XCTAssertEqual(terminal.appliedTerminalPalette, .light)
+        XCTAssertEqual(terminal.nativeBackgroundColor, TerminalPalette.light.background)
+        XCTAssertEqual(terminal.nativeForegroundColor, TerminalPalette.light.foreground)
+        XCTAssertEqual(terminal.layer?.backgroundColor, TerminalPalette.light.background.cgColor)
+        XCTAssertNil(terminal.appearance)
+
+        // 2. 浅色应用 + 始终深色 -> 热切为深色画布 + 同步 layer 背景色 + darkAqua 滚动条
+        terminal.applyTerminalTheme(preference: .alwaysDark, appearanceOverride: aqua)
+        XCTAssertEqual(terminal.appliedTerminalPalette, .dark)
+        XCTAssertEqual(terminal.nativeBackgroundColor, TerminalPalette.dark.background)
+        XCTAssertEqual(terminal.nativeForegroundColor, TerminalPalette.dark.foreground)
+        XCTAssertEqual(terminal.layer?.backgroundColor, TerminalPalette.dark.background.cgColor)
+        XCTAssertEqual(terminal.appearance?.name, .darkAqua)
+
+        // 3. 切回跟随应用（仍处于浅色）-> 立即还原浅色画布与默认 appearance
+        terminal.applyTerminalTheme(preference: .followApp, appearanceOverride: aqua)
+        XCTAssertEqual(terminal.appliedTerminalPalette, .light)
+        XCTAssertEqual(terminal.nativeBackgroundColor, TerminalPalette.light.background)
+        XCTAssertEqual(terminal.layer?.backgroundColor, TerminalPalette.light.background.cgColor)
+        XCTAssertNil(terminal.appearance)
+
+        // 4. 系统/应用切深色 + 跟随应用 -> 自动切换为协调深色矿物炭蓝画布
+        terminal.applyTerminalTheme(preference: .followApp, appearanceOverride: darkAqua)
+        XCTAssertEqual(terminal.appliedTerminalPalette, .dark)
+        XCTAssertEqual(terminal.nativeBackgroundColor, TerminalPalette.dark.background)
+        XCTAssertEqual(terminal.layer?.backgroundColor, TerminalPalette.dark.background.cgColor)
+        XCTAssertNil(terminal.appearance)
+    }
+
+    // MARK: - Task-TrafficLightsFix-006：交通灯可见性与窗口缩放同步回归单测
+
+    @MainActor
+    func testWindowTrafficLightsAlignerKeepsButtonsVisibleAndCenteredAcrossResizes() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.close() }
+        DevEnvAppDelegate.configureMainWindow(window)
+
+        let closeButton = try XCTUnwrap(window.standardWindowButton(.closeButton))
+        let minimizeButton = try XCTUnwrap(window.standardWindowButton(.miniaturizeButton))
+        let zoomButton = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        let titlebarView = try XCTUnwrap(closeButton.superview)
+        let titlebarContainer = try XCTUnwrap(titlebarView.superview)
+        let themeFrame = try XCTUnwrap(titlebarContainer.superview)
+
+        func assertAligned(expectedSize: NSSize, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertFalse(titlebarContainer.isHidden, file: file, line: line)
+            XCTAssertEqual(titlebarContainer.alphaValue, 1.0, accuracy: 0.01, file: file, line: line)
+            XCTAssertFalse(titlebarView.isHidden, file: file, line: line)
+            XCTAssertEqual(titlebarView.alphaValue, 1.0, accuracy: 0.01, file: file, line: line)
+
+            let expectedOriginY = themeFrame.isFlipped ? 0 : (expectedSize.height - WindowChromeLayout.topBarHeight)
+            XCTAssertEqual(titlebarContainer.frame.origin.x, 0, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(titlebarContainer.frame.origin.y, expectedOriginY, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(titlebarContainer.frame.width, expectedSize.width, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(titlebarContainer.frame.height, WindowChromeLayout.topBarHeight, accuracy: 0.5, file: file, line: line)
+
+            for (index, button) in [closeButton, minimizeButton, zoomButton].enumerated() {
+                XCTAssertFalse(button.isHidden, file: file, line: line)
+                XCTAssertEqual(button.alphaValue, 1.0, accuracy: 0.01, file: file, line: line)
+                let rectInWindow = button.convert(button.bounds, to: nil)
+                let centerYFromTop = expectedSize.height - rectInWindow.midY
+                XCTAssertEqual(rectInWindow.origin.x, 14.0 + CGFloat(index) * 20.0, accuracy: 0.5, file: file, line: line)
+                XCTAssertEqual(centerYFromTop, WindowChromeLayout.topBarHeight / 2.0, accuracy: 1.0, file: file, line: line)
+            }
+        }
+
+        // 1. 初始 1280×800 对齐
+        WindowTrafficLightsAligner.align(in: window)
+        assertAligned(expectedSize: NSSize(width: 1280, height: 800))
+
+        // 2. 模拟 SwiftUI 隐藏标题栏容器缺陷（isHidden = true / alphaValue = 0），验证防御性恢复
+        titlebarContainer.isHidden = true
+        titlebarView.alphaValue = 0.0
+        closeButton.isHidden = true
+        WindowTrafficLightsAligner.align(in: window)
+        assertAligned(expectedSize: NSSize(width: 1280, height: 800))
+
+        // 3. 窗口调高与调窄（1280×800 -> 1237×949），即便 titlebarContainer.height 已为 46 也必须同步 origin.y 与 width
+        window.setContentSize(NSSize(width: 1237, height: 949))
+        titlebarContainer.frame.origin.y = 800 - WindowChromeLayout.topBarHeight
+        titlebarContainer.frame.size.width = 1280
+        WindowTrafficLightsAligner.align(in: window)
+        assertAligned(expectedSize: NSSize(width: 1237, height: 949))
+
+        // 4. 窗口调矮（1237×949 -> 1020×700）同样不漂移
+        window.setContentSize(NSSize(width: 1020, height: 700))
+        WindowTrafficLightsAligner.align(in: window)
+        assertAligned(expectedSize: NSSize(width: 1020, height: 700))
+    }
+
+    // MARK: - Task-TerminalPadding-001：终端两档内边距、右缘滚动条贴边、聚焦与热切换护栏
+
+    func testTerminalContentPaddingStyleValuesMatchTwoTierSpec() {
+        XCTAssertEqual(
+            TerminalContentPaddingStyle.regular.edgeInsets,
+            EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 0)
+        )
+        XCTAssertEqual(
+            TerminalContentPaddingStyle.compact.edgeInsets,
+            EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 0)
+        )
+    }
+
+    @MainActor
+    func testProjectTerminalViewAppliesInsetsResizeAndDoubleClickIsolation() throws {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        let host = NSHostingController(
+            rootView: AnyView(
+                ProjectTerminalView(terminalView: terminal, autoFocus: false, paddingStyle: .regular)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.colorScheme, .dark)
+            )
+        )
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 600, height: 400))
+        window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        let contentView = try XCTUnwrap(window.contentView)
+        let initialContainer = try XCTUnwrap(terminal.superview as? ProjectTerminalContainerView)
+
+        // 1. regular 档位：左 12 / 上 10 / 下 10 / 右 0（滚动条紧贴右缘）
+        let regularRect = terminal.convert(terminal.bounds, to: contentView)
+        XCTAssertEqual(regularRect.minX, 12, accuracy: 0.5)
+        XCTAssertEqual(regularRect.maxX, 600, accuracy: 0.5)
+        XCTAssertEqual(regularRect.minY, 10, accuracy: 0.5)
+        XCTAssertEqual(regularRect.maxY, 390, accuracy: 0.5)
+
+        // 2. 顶部与左侧留白区双击不可误触发窗口铺满
+        let topMarginPoint = NSPoint(x: 160, y: 396)
+        XCTAssertFalse(
+            WindowFillToggle.shouldToggle(at: topMarginPoint, in: window),
+            "双击终端顶部留白区不得触发窗口铺满"
+        )
+
+        // 3. 窗口缩放后正常重算终端尺寸与 PTY 行列
+        let initialCols = terminal.terminal.cols
+        let initialRows = terminal.terminal.rows
+        window.setContentSize(NSSize(width: 840, height: 560))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let resizedRect = terminal.convert(terminal.bounds, to: contentView)
+        XCTAssertEqual(resizedRect.minX, 12, accuracy: 0.5)
+        XCTAssertEqual(resizedRect.maxX, 840, accuracy: 0.5)
+        XCTAssertEqual(resizedRect.minY, 10, accuracy: 0.5)
+        XCTAssertEqual(resizedRect.maxY, 550, accuracy: 0.5)
+        XCTAssertGreaterThan(terminal.terminal.cols, initialCols)
+        XCTAssertGreaterThan(terminal.terminal.rows, initialRows)
+
+        // 4. 切换 compact 档位：左 8 / 上 6 / 下 6 / 右 0，且保持同一宿主容器实例不重建
+        host.rootView = AnyView(
+            ProjectTerminalView(terminalView: terminal, autoFocus: false, paddingStyle: .compact)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.colorScheme, .light)
+        )
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(
+            terminal.superview === initialContainer,
+            "热切换外观与内边距档位时不得卸载重建终端容器（DEC-018）"
+        )
+        let compactRect = terminal.convert(terminal.bounds, to: contentView)
+        XCTAssertEqual(compactRect.minX, 8, accuracy: 0.5)
+        XCTAssertEqual(compactRect.maxX, 840, accuracy: 0.5)
+        XCTAssertEqual(compactRect.minY, 6, accuracy: 0.5)
+        XCTAssertEqual(compactRect.maxY, 554, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testProjectTerminalViewPaddingTapFocusRespectsActiveTextInput() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 320),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 320))
+        window.contentView = rootView
+
+        let searchField = NSTextField(frame: NSRect(x: 12, y: 270, width: 200, height: 28))
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 12, y: 10, width: 480, height: 240))
+        rootView.addSubview(searchField)
+        rootView.addSubview(terminal)
+
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        // 场景 1：无文本输入焦点时，点击留白区应聚焦终端
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertTrue(ProjectTerminalView.focusTerminalIfAllowed(terminal))
+        XCTAssertTrue(window.firstResponder === terminal)
+
+        // 场景 2：搜索框正在输入（NSText 字段编辑器持有焦点）时，不得抢占焦点
+        XCTAssertTrue(window.makeFirstResponder(searchField))
+        let fieldEditor = window.firstResponder
+        XCTAssertTrue(fieldEditor is NSText)
+        XCTAssertFalse(ProjectTerminalView.focusTerminalIfAllowed(terminal))
+        XCTAssertTrue(window.firstResponder === fieldEditor)
+    }
+
+    // MARK: - Task-NavDedup-002：管理页顶栏去重、折叠态分组标题下拉与双击铺满隔离
+
+    func testManagementTopBarNavigationRouteGroupsCoverAllManagementRoutesCleanly() {
+        let groups = ManagementTopBarNavigation.routeGroups
+        XCTAssertEqual(groups.count, 2)
+
+        let workspaceGroup = groups[0]
+        XCTAssertEqual(workspaceGroup.id, "workspace")
+        XCTAssertEqual(workspaceGroup.title, "工作区管理")
+        XCTAssertTrue(workspaceGroup.isWorkspaceScoped)
+        XCTAssertEqual(workspaceGroup.routes, [.configurations, .projects, .accounts])
+        XCTAssertTrue(workspaceGroup.routes.allSatisfy(\.isWorkspaceScoped))
+
+        let globalGroup = groups[1]
+        XCTAssertEqual(globalGroup.id, "global")
+        XCTAssertEqual(globalGroup.title, "全局视图")
+        XCTAssertFalse(globalGroup.isWorkspaceScoped)
+        XCTAssertEqual(globalGroup.routes, [.activeRuns, .portOccupancy, .settings])
+        XCTAssertTrue(globalGroup.routes.allSatisfy { !$0.isWorkspaceScoped })
+
+        let flattened = groups.flatMap(\.routes)
+        XCTAssertEqual(Set(flattened).count, flattened.count, "管理页路由分组不得出现重复项")
+        XCTAssertFalse(flattened.contains(.terminalStage), "终端舞台已由顶栏「返回终端」承载，不得混入管理页分组")
+        XCTAssertEqual(
+            Set(flattened),
+            Set(MainRoute.allCases.filter(\.isManagementRoute)),
+            "分组并集必须完整覆盖全部 6 个全幅管理页"
+        )
+    }
+
+    func testManagementTopBarNavigationCollapsedSwitcherAndWorkspaceContextPolicy() {
+        // 展开态（侧栏可见）：所有路由均不显示顶栏下拉切换器，彻底消除与侧栏 2×2 的重复导航
+        for route in MainRoute.allCases {
+            XCTAssertFalse(
+                ManagementTopBarNavigation.showsCollapsedRouteSwitcher(for: route, isSidebarCollapsed: false),
+                "侧栏展开态下 \(route) 不应显示顶栏路由下拉切换器"
+            )
+        }
+
+        // 折叠态（.detailOnly）：仅 6 个管理页升级为分组下拉切换器，终端舞台除外
+        XCTAssertFalse(ManagementTopBarNavigation.showsCollapsedRouteSwitcher(for: .terminalStage, isSidebarCollapsed: true))
+        for route in MainRoute.allCases where route.isManagementRoute {
+            XCTAssertTrue(
+                ManagementTopBarNavigation.showsCollapsedRouteSwitcher(for: route, isSidebarCollapsed: true),
+                "侧栏折叠态下 \(route) 应显示顶栏分组下拉切换器"
+            )
+        }
+
+        // 工作区上下文仅出现在 3 个工作区级管理页，全局 3 页与终端舞台不显示工作区切换器
+        XCTAssertTrue(ManagementTopBarNavigation.showsWorkspaceContext(for: .configurations))
+        XCTAssertTrue(ManagementTopBarNavigation.showsWorkspaceContext(for: .projects))
+        XCTAssertTrue(ManagementTopBarNavigation.showsWorkspaceContext(for: .accounts))
+        XCTAssertFalse(ManagementTopBarNavigation.showsWorkspaceContext(for: .activeRuns))
+        XCTAssertFalse(ManagementTopBarNavigation.showsWorkspaceContext(for: .portOccupancy))
+        XCTAssertFalse(ManagementTopBarNavigation.showsWorkspaceContext(for: .settings))
+        XCTAssertFalse(ManagementTopBarNavigation.showsWorkspaceContext(for: .terminalStage))
+    }
+
+    @MainActor
+    func testManagementTopBarInteractiveZonesBlockDoubleClickFillWhileBlankSpacerAllowsIt() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevEnvNavDedup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectRecordStore(fileURL: tempDir.appendingPathComponent("project-records.json"))
+        let projectsModel = ProjectsViewModel(store: store)
+        let runCoordinator = ProjectRunCoordinator(projectsModel: projectsModel)
+        let content = ContentView(projectsModel: projectsModel, runCoordinator: runCoordinator)
+
+        let host = NSHostingController(
+            rootView: VStack(spacing: 0) {
+                content.workspaceNavigation
+                Spacer()
+            }
+            .frame(width: 1020, height: 680)
+            .ignoresSafeArea(.container, edges: .top)
+        )
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 1020, height: 680))
+        window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        let contentHeight = try XCTUnwrap(window.contentView).bounds.height
+        let barMidY: CGFloat = contentHeight - WindowChromeLayout.topBarHeight / 2
+
+        // 左侧标题 / 工作区切换区（已标记 blocksWindowFillDoubleClick）：双击不得触发窗口铺满
+        XCTAssertFalse(
+            WindowFillToggle.shouldToggle(at: NSPoint(x: 130, y: barMidY), in: window),
+            "双击顶栏左侧工作区切换区域不得误触发窗口铺满"
+        )
+        // 右侧主操作与「返回终端」区：双击不得触发窗口铺满
+        XCTAssertFalse(
+            WindowFillToggle.shouldToggle(at: NSPoint(x: 960, y: barMidY), in: window),
+            "双击顶栏右侧返回终端按钮区域不得误触发窗口铺满"
+        )
+        // 顶栏中段空白区（移除分段 Tab 后释放的充裕留白）：双击应允许铺满/还原
+        XCTAssertTrue(
+            WindowFillToggle.shouldToggle(at: NSPoint(x: 520, y: barMidY), in: window),
+            "双击 46pt 管理页顶栏空白区应保留双击铺满能力"
+        )
+    }
+
+    // MARK: - Task-UIDedupAudit-003：同屏去重策略与运行口径对齐回归单测
+
+    func testTerminalCloseButtonPolicyHidesStandaloneCloseInReadyStateAndWhenNoTerminal() {
+        let allStates: [ProjectRunSessionState] = [
+            .inactive, .starting, .running, .ready, .stopping,
+            .stopFailed("err"), .restarting, .restartFailed("err"),
+            .stopped(0), .exited(1), .launchFailed("err"),
+        ]
+        for state in allStates {
+            XCTAssertFalse(
+                TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: false, state: state),
+                "无终端会话时不应展示独立关闭按钮（state=\(state)）"
+            )
+        }
+
+        // .ready 态主操作按钮本身已切换为「✕ 关闭」，不得重复展示第二个「✕」
+        XCTAssertFalse(TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: true, state: .ready))
+
+        // 其余有终端画布的状态保留独立关闭终端入口
+        for state in allStates where state != .ready {
+            XCTAssertTrue(
+                TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: true, state: state),
+                "非 .ready 态且存在终端时应保留独立关闭终端按钮（state=\(state)）"
+            )
+        }
+    }
+
+    func testTerminalInspectorPolicyHidesDuplicateMoreMenuOnlyInSingleLayout() {
+        XCTAssertFalse(
+            TerminalInspectorPolicy.showsMoreMenu(for: .single),
+            "单屏顶栏已有完整 ⋯ 菜单，抽屉底部不得重复展示"
+        )
+        XCTAssertTrue(TerminalInspectorPolicy.showsMoreMenu(for: .split))
+        XCTAssertTrue(TerminalInspectorPolicy.showsMoreMenu(for: .director))
+        XCTAssertTrue(TerminalInspectorPolicy.showsMoreMenu(for: .grid))
+    }
+}

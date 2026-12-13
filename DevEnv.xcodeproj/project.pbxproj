@@ -31,6 +31,22 @@
 		1000000000000000000000DA /* LocalControlServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000C8 /* LocalControlServerTests.swift */; };
 		1000000000000000000000F3 /* PortScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000F1 /* PortScanner.swift */; };
 		1000000000000000000000F4 /* PortScannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1000000000000000000000F2 /* PortScannerTests.swift */; };
+		100000000000000000000101 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000111 /* AppTheme.swift */; };
+		100000000000000000000102 /* ViewProjections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000112 /* ViewProjections.swift */; };
+		100000000000000000000103 /* WorkspaceNavigationState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000113 /* WorkspaceNavigationState.swift */; };
+		100000000000000000000104 /* WorkspaceTreeSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000114 /* WorkspaceTreeSidebar.swift */; };
+		100000000000000000000105 /* ProjectTerminalContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000115 /* ProjectTerminalContainerView.swift */; };
+		100000000000000000000106 /* TerminalStageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000116 /* TerminalStageView.swift */; };
+		100000000000000000000107 /* RunConfigurationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000117 /* RunConfigurationsView.swift */; };
+		100000000000000000000108 /* ProjectsManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000118 /* ProjectsManagementView.swift */; };
+		100000000000000000000109 /* WorkspaceAccountsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000119 /* WorkspaceAccountsView.swift */; };
+		10000000000000000000010A /* RunMonitorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011A /* RunMonitorViews.swift */; };
+		10000000000000000000010B /* SettingsManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011B /* SettingsManagementView.swift */; };
+		10000000000000000000010C /* SharedViewHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011C /* SharedViewHelpers.swift */; };
+		10000000000000000000010D /* WorkspaceNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011D /* WorkspaceNavigationTests.swift */; };
+		10000000000000000000010E /* TerminalStageState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011E /* TerminalStageState.swift */; };
+		10000000000000000000010F /* TerminalAccountQuickPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011F /* TerminalAccountQuickPopover.swift */; };
+		100000000000000000000120 /* TerminalInspectorDrawer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000121 /* TerminalInspectorDrawer.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -82,6 +98,22 @@
 		1000000000000000000000C8 /* LocalControlServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalControlServerTests.swift; sourceTree = "<group>"; };
 		1000000000000000000000F1 /* PortScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortScanner.swift; sourceTree = "<group>"; };
 		1000000000000000000000F2 /* PortScannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortScannerTests.swift; sourceTree = "<group>"; };
+		100000000000000000000111 /* AppTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppTheme.swift; path = UI/DesignSystem/AppTheme.swift; sourceTree = "<group>"; };
+		100000000000000000000112 /* ViewProjections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ViewProjections.swift; path = UI/Models/ViewProjections.swift; sourceTree = "<group>"; };
+		100000000000000000000113 /* WorkspaceNavigationState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkspaceNavigationState.swift; path = UI/Navigation/WorkspaceNavigationState.swift; sourceTree = "<group>"; };
+		100000000000000000000114 /* WorkspaceTreeSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkspaceTreeSidebar.swift; path = UI/Navigation/WorkspaceTreeSidebar.swift; sourceTree = "<group>"; };
+		100000000000000000000115 /* ProjectTerminalContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ProjectTerminalContainerView.swift; path = UI/Terminal/ProjectTerminalContainerView.swift; sourceTree = "<group>"; };
+		100000000000000000000116 /* TerminalStageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalStageView.swift; path = UI/Terminal/TerminalStageView.swift; sourceTree = "<group>"; };
+		100000000000000000000117 /* RunConfigurationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RunConfigurationsView.swift; path = UI/Runs/RunConfigurationsView.swift; sourceTree = "<group>"; };
+		100000000000000000000118 /* ProjectsManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ProjectsManagementView.swift; path = UI/Projects/ProjectsManagementView.swift; sourceTree = "<group>"; };
+		100000000000000000000119 /* WorkspaceAccountsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkspaceAccountsView.swift; path = UI/Accounts/WorkspaceAccountsView.swift; sourceTree = "<group>"; };
+		10000000000000000000011A /* RunMonitorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RunMonitorViews.swift; path = UI/Monitor/RunMonitorViews.swift; sourceTree = "<group>"; };
+		10000000000000000000011B /* SettingsManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SettingsManagementView.swift; path = UI/Settings/SettingsManagementView.swift; sourceTree = "<group>"; };
+		10000000000000000000011C /* SharedViewHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SharedViewHelpers.swift; path = UI/Common/SharedViewHelpers.swift; sourceTree = "<group>"; };
+		10000000000000000000011D /* WorkspaceNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceNavigationTests.swift; sourceTree = "<group>"; };
+		10000000000000000000011E /* TerminalStageState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalStageState.swift; path = UI/Terminal/TerminalStageState.swift; sourceTree = "<group>"; };
+		10000000000000000000011F /* TerminalAccountQuickPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalAccountQuickPopover.swift; path = UI/Terminal/TerminalAccountQuickPopover.swift; sourceTree = "<group>"; };
+		100000000000000000000121 /* TerminalInspectorDrawer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalInspectorDrawer.swift; path = UI/Terminal/TerminalInspectorDrawer.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -125,6 +157,7 @@
 			children = (
 				100000000000000000000011 /* DevEnvApp.swift */,
 				100000000000000000000012 /* ContentView.swift */,
+				100000000000000000000130 /* UI */,
 				1000000000000000000000F1 /* PortScanner.swift */,
 				100000000000000000000019 /* ProjectRecords.swift */,
 				10000000000000000000001D /* ProjectRunSessions.swift */,
@@ -167,8 +200,31 @@
 				1000000000000000000000C7 /* SkillInstallerTests.swift */,
 				1000000000000000000000C8 /* LocalControlServerTests.swift */,
 				1000000000000000000000F2 /* PortScannerTests.swift */,
+				10000000000000000000011D /* WorkspaceNavigationTests.swift */,
 			);
 			path = DevEnvTests;
+			sourceTree = "<group>";
+		};
+		100000000000000000000130 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				100000000000000000000111 /* AppTheme.swift */,
+				100000000000000000000112 /* ViewProjections.swift */,
+				100000000000000000000113 /* WorkspaceNavigationState.swift */,
+				100000000000000000000114 /* WorkspaceTreeSidebar.swift */,
+				100000000000000000000115 /* ProjectTerminalContainerView.swift */,
+				100000000000000000000116 /* TerminalStageView.swift */,
+				10000000000000000000011E /* TerminalStageState.swift */,
+				10000000000000000000011F /* TerminalAccountQuickPopover.swift */,
+				100000000000000000000121 /* TerminalInspectorDrawer.swift */,
+				100000000000000000000117 /* RunConfigurationsView.swift */,
+				100000000000000000000118 /* ProjectsManagementView.swift */,
+				100000000000000000000119 /* WorkspaceAccountsView.swift */,
+				10000000000000000000011A /* RunMonitorViews.swift */,
+				10000000000000000000011B /* SettingsManagementView.swift */,
+				10000000000000000000011C /* SharedViewHelpers.swift */,
+			);
+			name = UI;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -293,6 +349,21 @@
 			files = (
 				100000000000000000000001 /* DevEnvApp.swift in Sources */,
 				100000000000000000000002 /* ContentView.swift in Sources */,
+				100000000000000000000101 /* AppTheme.swift in Sources */,
+				100000000000000000000102 /* ViewProjections.swift in Sources */,
+				100000000000000000000103 /* WorkspaceNavigationState.swift in Sources */,
+				100000000000000000000104 /* WorkspaceTreeSidebar.swift in Sources */,
+				100000000000000000000105 /* ProjectTerminalContainerView.swift in Sources */,
+				100000000000000000000106 /* TerminalStageView.swift in Sources */,
+				10000000000000000000010E /* TerminalStageState.swift in Sources */,
+				10000000000000000000010F /* TerminalAccountQuickPopover.swift in Sources */,
+				100000000000000000000120 /* TerminalInspectorDrawer.swift in Sources */,
+				100000000000000000000107 /* RunConfigurationsView.swift in Sources */,
+				100000000000000000000108 /* ProjectsManagementView.swift in Sources */,
+				100000000000000000000109 /* WorkspaceAccountsView.swift in Sources */,
+				10000000000000000000010A /* RunMonitorViews.swift in Sources */,
+				10000000000000000000010B /* SettingsManagementView.swift in Sources */,
+				10000000000000000000010C /* SharedViewHelpers.swift in Sources */,
 				1000000000000000000000F3 /* PortScanner.swift in Sources */,
 				100000000000000000000008 /* ProjectRecords.swift in Sources */,
 				10000000000000000000000C /* ProjectRunSessions.swift in Sources */,
@@ -325,6 +396,7 @@
 				1000000000000000000000D9 /* SkillInstallerTests.swift in Sources */,
 				1000000000000000000000DA /* LocalControlServerTests.swift in Sources */,
 				1000000000000000000000F4 /* PortScannerTests.swift in Sources */,
+				10000000000000000000010D /* WorkspaceNavigationTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -402,14 +474,14 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.5.0;
+				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.zh826256645.DevEnv;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = macosx;
@@ -425,14 +497,14 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 0.5.0;
+				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.zh826256645.DevEnv;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = macosx;
