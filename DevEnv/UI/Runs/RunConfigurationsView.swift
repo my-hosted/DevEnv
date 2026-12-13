@@ -5,10 +5,20 @@ import UniformTypeIdentifiers
 extension ContentView {
     var workspaceNavigation: some View {
         managementTopBar {
+            managementPageTitle(selectedRoute)
+            if let count = currentWorkspaceRouteItemCount {
+                Text("\(count)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(AppTheme.innerCard, in: Capsule())
+            }
+            Divider().frame(height: 16).opacity(0.45)
             workspaceSwitcher
             workspaceSettingsMenu
-            Divider().frame(height: 16).opacity(0.45)
-            workspaceTabs
         } trailing: {
             switch selectedRoute {
             case .configurations:
@@ -20,6 +30,7 @@ extension ContentView {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .fixedSize()
                 .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
             case .projects:
                 Button(action: runCoordinator.refreshProjects) {
@@ -40,6 +51,7 @@ extension ContentView {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .fixedSize()
                 .focused($projectAddIsFocused)
                 .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
             case .accounts:
@@ -48,11 +60,29 @@ extension ContentView {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .fixedSize()
                 .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
             default:
                 EmptyView()
             }
             returnToTerminalTopBarButton
+        }
+    }
+
+    private var currentWorkspaceRouteItemCount: Int? {
+        guard !projectsModel.document.workspaces.isEmpty else { return nil }
+        switch selectedRoute {
+        case .configurations:
+            return WorkspaceTreeProjection.currentWorkspaceConfigurationCount(
+                in: projectsModel.document.runConfigurations,
+                workspaceID: projectsModel.currentWorkspace.id
+            )
+        case .projects:
+            return projectsModel.workspaceRecords.count
+        case .accounts:
+            return projectsModel.currentWorkspaceAccounts.count
+        default:
+            return nil
         }
     }
 
@@ -65,9 +95,11 @@ extension ContentView {
             }
         } label: {
             Label(isRunTiled ? "列表" : "平铺", systemImage: isRunTiled ? "list.bullet" : "square.grid.2x2")
+                .lineLimit(1)
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .fixedSize()
         .help(isRunTiled ? "恢复运行配置列表与详情" : "平铺所有运行配置（同时查看多个终端）")
         .accessibilityLabel(isRunTiled ? "恢复运行配置列表与详情" : "平铺所有运行配置")
     }
@@ -124,6 +156,7 @@ extension ContentView {
         .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
         .contentShape(Rectangle())
+        .blocksWindowFillDoubleClick()
         .disabled(projectsModel.mutationsArePaused)
     }
 
@@ -142,18 +175,14 @@ extension ContentView {
             .disabled(projectsModel.document.workspaces.isEmpty)
             Button("添加项目…") { chooseProjectDirectories() }
                 .disabled(projectsModel.document.workspaces.isEmpty)
-            Button("关联账号") {
-                requestRoute(.accounts)
-            }
-            .disabled(projectsModel.document.workspaces.isEmpty)
             Divider()
             Button("删除工作区", role: .destructive) {
                 runCoordinator.requestDeletion(workspaceID: projectsModel.currentWorkspace.id)
             }
             .disabled(projectsModel.document.workspaces.isEmpty || runCoordinator.activeDeletion != nil)
         } label: {
-            Image(systemName: "gearshape")
-                .font(.system(size: 12, weight: .medium))
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 27, height: 27)
                 .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
@@ -163,50 +192,10 @@ extension ContentView {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("工作区设置")
-        .accessibilityLabel("工作区设置")
+        .blocksWindowFillDoubleClick()
+        .help("工作区操作")
+        .accessibilityLabel("工作区操作")
         .disabled(projectsModel.mutationsArePaused)
-    }
-
-    var workspaceTabs: some View {
-        HStack(spacing: 2) {
-            workspaceTab(.configurations, title: "运行配置", count: projectsModel.document.runConfigurations.filter {
-                $0.workspaceID == projectsModel.currentWorkspace.id
-            }.count, symbol: "play")
-            workspaceTab(.projects, title: "项目", count: projectsModel.workspaceRecords.count, symbol: "folder")
-            workspaceTab(.accounts, title: "关联账号", count: projectsModel.currentWorkspaceAccounts.count, symbol: "person.2")
-        }
-        .padding(2)
-        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(AppTheme.border))
-    }
-
-    func workspaceTab(_ route: MainRoute, title: String, count: Int, symbol: String) -> some View {
-        let isSelected = selectedRoute == route
-        return Button { requestRoute(route) } label: {
-            HStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text("\(title)")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
-                Text("\(count)")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
-                    .lineLimit(1)
-            }
-            .fixedSize()
-            .foregroundStyle(isSelected ? .white : .primary.opacity(0.85))
-            .padding(.horizontal, 9)
-            .frame(height: 23)
-            .background(
-                isSelected ? AppTheme.accentProminent : Color.clear,
-                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     var workspaceEditor: some View {

@@ -44,12 +44,13 @@ extension ContentView {
     func activeRunsTopBar(liveCount: Int, failedCount: Int) -> some View {
         let isRefreshing = projectsModel.isRefreshingProjects || runCoordinator.isRefreshingListeningPorts
         return managementTopBar {
-            Text("全部运行中")
-                .font(.system(size: 13.5, weight: .bold))
+            managementPageTitle(.activeRuns)
             if liveCount > 0 {
                 Text("\(liveCount) 运行中")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppTheme.statusRunning)
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2.5)
                     .background(AppTheme.statusRunning.opacity(0.14), in: Capsule())
@@ -58,6 +59,8 @@ extension ContentView {
                 Text("\(failedCount) 异常")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppTheme.statusError)
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2.5)
                     .background(AppTheme.statusError.opacity(0.14), in: Capsule())
@@ -535,12 +538,13 @@ extension ContentView {
 
     func portOccupancyTopBar(totalCount: Int, managedCount: Int, externalCount: Int) -> some View {
         managementTopBar {
-            Text("端口占用")
-                .font(.system(size: 13.5, weight: .bold))
+            managementPageTitle(.portOccupancy)
             if runCoordinator.liveListeners != nil {
                 Text("\(managedCount) 托管 · \(externalCount) 外部")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2.5)
                     .background(AppTheme.innerCard, in: Capsule())

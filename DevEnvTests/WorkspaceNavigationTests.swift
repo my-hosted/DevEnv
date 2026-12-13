@@ -866,4 +866,112 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertFalse(ProjectTerminalView.focusTerminalIfAllowed(terminal))
         XCTAssertTrue(window.firstResponder === fieldEditor)
     }
+
+    // MARK: - Task-NavDedup-002：管理页顶栏去重、折叠态分组标题下拉与双击铺满隔离
+
+    func testManagementTopBarNavigationRouteGroupsCoverAllManagementRoutesCleanly() {
+        let groups = ManagementTopBarNavigation.routeGroups
+        XCTAssertEqual(groups.count, 2)
+
+        let workspaceGroup = groups[0]
+        XCTAssertEqual(workspaceGroup.id, "workspace")
+        XCTAssertEqual(workspaceGroup.title, "工作区管理")
+        XCTAssertTrue(workspaceGroup.isWorkspaceScoped)
+        XCTAssertEqual(workspaceGroup.routes, [.configurations, .projects, .accounts])
+        XCTAssertTrue(workspaceGroup.routes.allSatisfy(\.isWorkspaceScoped))
+
+        let globalGroup = groups[1]
+        XCTAssertEqual(globalGroup.id, "global")
+        XCTAssertEqual(globalGroup.title, "全局视图")
+        XCTAssertFalse(globalGroup.isWorkspaceScoped)
+        XCTAssertEqual(globalGroup.routes, [.activeRuns, .portOccupancy, .settings])
+        XCTAssertTrue(globalGroup.routes.allSatisfy { !$0.isWorkspaceScoped })
+
+        let flattened = groups.flatMap(\.routes)
+        XCTAssertEqual(Set(flattened).count, flattened.count, "管理页路由分组不得出现重复项")
+        XCTAssertFalse(flattened.contains(.terminalStage), "终端舞台已由顶栏「返回终端」承载，不得混入管理页分组")
+        XCTAssertEqual(
+            Set(flattened),
+            Set(MainRoute.allCases.filter(\.isManagementRoute)),
+            "分组并集必须完整覆盖全部 6 个全幅管理页"
+        )
+    }
+
+    func testManagementTopBarNavigationCollapsedSwitcherAndWorkspaceContextPolicy() {
+        // 展开态（侧栏可见）：所有路由均不显示顶栏下拉切换器，彻底消除与侧栏 2×2 的重复导航
+        for route in MainRoute.allCases {
+            XCTAssertFalse(
+                ManagementTopBarNavigation.showsCollapsedRouteSwitcher(for: route, isSidebarCollapsed: false),
+                "侧栏展开态下 \(route) 不应显示顶栏路由下拉切换器"
+            )
+        }
+
+        // 折叠态（.detailOnly）：仅 6 个管理页升级为分组下拉切换器，终端舞台除外
+        XCTAssertFalse(ManagementTopBarNavigation.showsCollapsedRouteSwitcher(for: .terminalStage, isSidebarCollapsed: true))
+        for route in MainRoute.allCases where route.isManagementRoute {
+            XCTAssertTrue(
+                ManagementTopBarNavigation.showsCollapsedRouteSwitcher(for: route, isSidebarCollapsed: true),
+                "侧栏折叠态下 \(route) 应显示顶栏分组下拉切换器"
+            )
+        }
+
+        // 工作区上下文仅出现在 3 个工作区级管理页，全局 3 页与终端舞台不显示工作区切换器
+        XCTAssertTrue(ManagementTopBarNavigation.showsWorkspaceContext(for: .configurations))
+        XCTAssertTrue(ManagementTopBarNavigation.showsWorkspaceContext(for: .projects))
+        XCTAssertTrue(ManagementTopBarNavigation.showsWorkspaceContext(for: .accounts))
+        XCTAssertFalse(ManagementTopBarNavigation.showsWorkspaceContext(for: .activeRuns))
+        XCTAssertFalse(ManagementTopBarNavigation.showsWorkspaceContext(for: .portOccupancy))
+        XCTAssertFalse(ManagementTopBarNavigation.showsWorkspaceContext(for: .settings))
+        XCTAssertFalse(ManagementTopBarNavigation.showsWorkspaceContext(for: .terminalStage))
+    }
+
+    @MainActor
+    func testManagementTopBarInteractiveZonesBlockDoubleClickFillWhileBlankSpacerAllowsIt() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevEnvNavDedup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectRecordStore(fileURL: tempDir.appendingPathComponent("project-records.json"))
+        let projectsModel = ProjectsViewModel(store: store)
+        let runCoordinator = ProjectRunCoordinator(projectsModel: projectsModel)
+        let content = ContentView(projectsModel: projectsModel, runCoordinator: runCoordinator)
+
+        let host = NSHostingController(
+            rootView: VStack(spacing: 0) {
+                content.workspaceNavigation
+                Spacer()
+            }
+            .frame(width: 1020, height: 680)
+            .ignoresSafeArea(.container, edges: .top)
+        )
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 1020, height: 680))
+        window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        let contentHeight = try XCTUnwrap(window.contentView).bounds.height
+        let barMidY: CGFloat = contentHeight - WindowChromeLayout.topBarHeight / 2
+
+        // 左侧标题 / 工作区切换区（已标记 blocksWindowFillDoubleClick）：双击不得触发窗口铺满
+        XCTAssertFalse(
+            WindowFillToggle.shouldToggle(at: NSPoint(x: 130, y: barMidY), in: window),
+            "双击顶栏左侧工作区切换区域不得误触发窗口铺满"
+        )
+        // 右侧主操作与「返回终端」区：双击不得触发窗口铺满
+        XCTAssertFalse(
+            WindowFillToggle.shouldToggle(at: NSPoint(x: 960, y: barMidY), in: window),
+            "双击顶栏右侧返回终端按钮区域不得误触发窗口铺满"
+        )
+        // 顶栏中段空白区（移除分段 Tab 后释放的充裕留白）：双击应允许铺满/还原
+        XCTAssertTrue(
+            WindowFillToggle.shouldToggle(at: NSPoint(x: 520, y: barMidY), in: window),
+            "双击 46pt 管理页顶栏空白区应保留双击铺满能力"
+        )
+    }
 }

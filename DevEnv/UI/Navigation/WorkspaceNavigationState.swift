@@ -37,6 +37,47 @@ enum MainRoute: Hashable, CaseIterable, Sendable {
     var isWorkspaceScoped: Bool {
         self == .configurations || self == .projects || self == .accounts
     }
+
+    var isManagementRoute: Bool {
+        self != .terminalStage
+    }
+}
+
+/// 侧栏折叠态顶栏管理页下拉切换器的分组定义（DEC-004: A）。
+struct ManagementRouteGroup: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let isWorkspaceScoped: Bool
+    let routes: [MainRoute]
+}
+
+/// 全幅管理页顶栏导航与作用域策略（DEC-003 / DEC-004）。
+/// 展开态由侧栏底部 2×2 承担唯一路由职责，顶栏仅展示静态页面标题（工作区页附工作区切换器）；
+/// 侧栏折叠态（`.detailOnly`）时，全部 6 个管理页的顶栏标题升级为分组下拉切换器，实现零重复且一步可达。
+enum ManagementTopBarNavigation {
+    static let workspaceGroup = ManagementRouteGroup(
+        id: "workspace",
+        title: "工作区管理",
+        isWorkspaceScoped: true,
+        routes: [.configurations, .projects, .accounts]
+    )
+
+    static let globalGroup = ManagementRouteGroup(
+        id: "global",
+        title: "全局视图",
+        isWorkspaceScoped: false,
+        routes: [.activeRuns, .portOccupancy, .settings]
+    )
+
+    static let routeGroups: [ManagementRouteGroup] = [workspaceGroup, globalGroup]
+
+    static func showsCollapsedRouteSwitcher(for route: MainRoute, isSidebarCollapsed: Bool) -> Bool {
+        isSidebarCollapsed && route.isManagementRoute
+    }
+
+    static func showsWorkspaceContext(for route: MainRoute) -> Bool {
+        route.isWorkspaceScoped
+    }
 }
 
 /// 终端舞台四态布局模式（DEC-011: A）：单屏 / 双屏 / 导播台(主+副) / 网格，默认单屏并持久化偏好。

@@ -659,6 +659,59 @@ struct ContentView: View {
         .help("返回终端舞台查看活跃会话")
     }
 
+    /// 管理页顶栏页面标题（DEC-003 / DEC-004）：
+    /// 侧栏展开态展示纯静态标题（与侧栏单一真源路由零重复）；侧栏折叠态升级为分组下拉切换器，一步直达全部 6 个管理页。
+    @ViewBuilder
+    func managementPageTitle(_ route: MainRoute) -> some View {
+        if ManagementTopBarNavigation.showsCollapsedRouteSwitcher(
+            for: route,
+            isSidebarCollapsed: columnVisibility == .detailOnly
+        ) {
+            Menu {
+                ForEach(ManagementTopBarNavigation.routeGroups) { group in
+                    Section(group.title) {
+                        ForEach(group.routes, id: \.self) { targetRoute in
+                            Button {
+                                requestRoute(targetRoute)
+                            } label: {
+                                Label(
+                                    targetRoute.title,
+                                    systemImage: targetRoute == selectedRoute ? "checkmark" : targetRoute.systemImage
+                                )
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(route.title)
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 27)
+                .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .blocksWindowFillDoubleClick()
+            .help("切换管理视图")
+            .accessibilityLabel("切换管理视图，当前：\(route.title)")
+        } else {
+            Text(route.title)
+                .font(.system(size: 13.5, weight: .bold))
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+
     /// 统一 46pt 管理页顶栏骨架（对齐方案 T1 终端舞台顶栏高度、发丝分隔线与折叠交通灯安全边距）。
     func managementTopBar<Leading: View, Trailing: View>(
         @ViewBuilder leading: () -> Leading,

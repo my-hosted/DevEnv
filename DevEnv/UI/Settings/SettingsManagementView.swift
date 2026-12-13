@@ -6,12 +6,13 @@ extension ContentView {
         let hasUnsavedDraft = settingsDraft != autoRefreshSettings
         return VStack(spacing: 0) {
             managementTopBar {
-                Text("设置")
-                    .font(.system(size: 13.5, weight: .bold))
+                managementPageTitle(.settings)
                 if hasUnsavedDraft {
                     Text("端口刷新设置未保存")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(AppTheme.statusWarning)
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2.5)
                         .background(AppTheme.statusWarning.opacity(0.14), in: Capsule())
@@ -23,12 +24,14 @@ extension ContentView {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .fixedSize()
 
                     Button("保存设置") {
                         saveSettings()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .fixedSize()
                 }
                 returnToTerminalTopBarButton
             }
