@@ -576,7 +576,8 @@ extension ContentView {
                 session: session,
                 hasOutput: hasOutput,
                 expandedElsewhere: expandedTerminalConfiguration?.id == configuration.id,
-                autoFocus: !runSearchIsFocused && !sidebarSearchIsFocused
+                autoFocus: !runSearchIsFocused && !sidebarSearchIsFocused,
+                paddingStyle: .regular
             )
         }
         .background(AppTheme.terminalCardSurface)
@@ -842,10 +843,15 @@ extension ContentView {
         session: ProjectRunSession?,
         hasOutput: Bool,
         expandedElsewhere: Bool,
-        autoFocus: Bool = false
+        autoFocus: Bool = false,
+        paddingStyle: TerminalContentPaddingStyle = .compact
     ) -> some View {
         if let session, hasOutput, !expandedElsewhere {
-            ProjectTerminalView(terminalView: session.terminalView, autoFocus: autoFocus)
+            ProjectTerminalView(
+                terminalView: session.terminalView,
+                autoFocus: autoFocus,
+                paddingStyle: paddingStyle
+            )
                 .id(configuration.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityLabel("运行配置 \(configuration.name) 的终端")

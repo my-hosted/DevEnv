@@ -754,4 +754,116 @@ final class WorkspaceNavigationTests: XCTestCase {
         WindowTrafficLightsAligner.align(in: window)
         assertAligned(expectedSize: NSSize(width: 1020, height: 700))
     }
+
+    // MARK: - Task-TerminalPadding-001：终端两档内边距、右缘滚动条贴边、聚焦与热切换护栏
+
+    func testTerminalContentPaddingStyleValuesMatchTwoTierSpec() {
+        XCTAssertEqual(
+            TerminalContentPaddingStyle.regular.edgeInsets,
+            EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 0)
+        )
+        XCTAssertEqual(
+            TerminalContentPaddingStyle.compact.edgeInsets,
+            EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 0)
+        )
+    }
+
+    @MainActor
+    func testProjectTerminalViewAppliesInsetsResizeAndDoubleClickIsolation() throws {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        let host = NSHostingController(
+            rootView: AnyView(
+                ProjectTerminalView(terminalView: terminal, autoFocus: false, paddingStyle: .regular)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.colorScheme, .dark)
+            )
+        )
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 600, height: 400))
+        window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        let contentView = try XCTUnwrap(window.contentView)
+        let initialContainer = try XCTUnwrap(terminal.superview as? ProjectTerminalContainerView)
+
+        // 1. regular 档位：左 12 / 上 10 / 下 10 / 右 0（滚动条紧贴右缘）
+        let regularRect = terminal.convert(terminal.bounds, to: contentView)
+        XCTAssertEqual(regularRect.minX, 12, accuracy: 0.5)
+        XCTAssertEqual(regularRect.maxX, 600, accuracy: 0.5)
+        XCTAssertEqual(regularRect.minY, 10, accuracy: 0.5)
+        XCTAssertEqual(regularRect.maxY, 390, accuracy: 0.5)
+
+        // 2. 顶部与左侧留白区双击不可误触发窗口铺满
+        let topMarginPoint = NSPoint(x: 160, y: 396)
+        XCTAssertFalse(
+            WindowFillToggle.shouldToggle(at: topMarginPoint, in: window),
+            "双击终端顶部留白区不得触发窗口铺满"
+        )
+
+        // 3. 窗口缩放后正常重算终端尺寸与 PTY 行列
+        let initialCols = terminal.terminal.cols
+        let initialRows = terminal.terminal.rows
+        window.setContentSize(NSSize(width: 840, height: 560))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let resizedRect = terminal.convert(terminal.bounds, to: contentView)
+        XCTAssertEqual(resizedRect.minX, 12, accuracy: 0.5)
+        XCTAssertEqual(resizedRect.maxX, 840, accuracy: 0.5)
+        XCTAssertEqual(resizedRect.minY, 10, accuracy: 0.5)
+        XCTAssertEqual(resizedRect.maxY, 550, accuracy: 0.5)
+        XCTAssertGreaterThan(terminal.terminal.cols, initialCols)
+        XCTAssertGreaterThan(terminal.terminal.rows, initialRows)
+
+        // 4. 切换 compact 档位：左 8 / 上 6 / 下 6 / 右 0，且保持同一宿主容器实例不重建
+        host.rootView = AnyView(
+            ProjectTerminalView(terminalView: terminal, autoFocus: false, paddingStyle: .compact)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.colorScheme, .light)
+        )
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(
+            terminal.superview === initialContainer,
+            "热切换外观与内边距档位时不得卸载重建终端容器（DEC-018）"
+        )
+        let compactRect = terminal.convert(terminal.bounds, to: contentView)
+        XCTAssertEqual(compactRect.minX, 8, accuracy: 0.5)
+        XCTAssertEqual(compactRect.maxX, 840, accuracy: 0.5)
+        XCTAssertEqual(compactRect.minY, 6, accuracy: 0.5)
+        XCTAssertEqual(compactRect.maxY, 554, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testProjectTerminalViewPaddingTapFocusRespectsActiveTextInput() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 320),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 320))
+        window.contentView = rootView
+
+        let searchField = NSTextField(frame: NSRect(x: 12, y: 270, width: 200, height: 28))
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 12, y: 10, width: 480, height: 240))
+        rootView.addSubview(searchField)
+        rootView.addSubview(terminal)
+
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        // 场景 1：无文本输入焦点时，点击留白区应聚焦终端
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertTrue(ProjectTerminalView.focusTerminalIfAllowed(terminal))
+        XCTAssertTrue(window.firstResponder === terminal)
+
+        // 场景 2：搜索框正在输入（NSText 字段编辑器持有焦点）时，不得抢占焦点
+        XCTAssertTrue(window.makeFirstResponder(searchField))
+        let fieldEditor = window.firstResponder
+        XCTAssertTrue(fieldEditor is NSText)
+        XCTAssertFalse(ProjectTerminalView.focusTerminalIfAllowed(terminal))
+        XCTAssertTrue(window.firstResponder === fieldEditor)
+    }
 }

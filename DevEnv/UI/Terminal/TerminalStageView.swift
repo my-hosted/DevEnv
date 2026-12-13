@@ -316,7 +316,7 @@ extension ContentView {
                         if isTerminalSearchVisible {
                             floatingTerminalSearchBar
                                 .padding(.top, 10)
-                                .padding(.trailing, 14)
+                                .padding(.trailing, 18)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -754,7 +754,7 @@ extension ContentView {
                 if isFocusedPane && isTerminalSearchVisible {
                     floatingTerminalSearchBar
                         .padding(.top, 10)
-                        .padding(.trailing, 12)
+                        .padding(.trailing, 18)
                 }
             }
             .simultaneousGesture(
@@ -936,7 +936,7 @@ extension ContentView {
                 if isTerminalSearchVisible {
                     floatingTerminalSearchBar
                         .padding(.top, 10)
-                        .padding(.trailing, 12)
+                        .padding(.trailing, 18)
                 }
             }
         }
@@ -1306,7 +1306,8 @@ extension ContentView {
                 session: session,
                 hasOutput: hasOutput,
                 expandedElsewhere: false,
-                autoFocus: !isAnyTextInputFocused
+                autoFocus: !isAnyTextInputFocused,
+                paddingStyle: .regular
             )
         }
         .background(AppTheme.terminalCardSurface)
@@ -1690,7 +1691,11 @@ extension ContentView {
         let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
 
         if let session, hasOutput {
-            ProjectTerminalView(terminalView: session.terminalView, autoFocus: autoFocus)
+            ProjectTerminalView(
+                terminalView: session.terminalView,
+                autoFocus: autoFocus,
+                paddingStyle: .regular
+            )
                 .id(configuration.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityLabel("运行配置 \(configuration.name) 的终端")

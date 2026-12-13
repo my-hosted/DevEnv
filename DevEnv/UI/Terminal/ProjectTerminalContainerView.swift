@@ -94,7 +94,25 @@ final class ProjectTerminalContainerView: NSView {
     }
 }
 
-struct ProjectTerminalView: NSViewRepresentable {
+/// 终端内容区两档内边距（DEC-001: A + DEC-002: A）：
+/// - `regular`：大画布（单屏 / 双屏及放大 / 导播台主屏 / 全屏卡片 / 详情终端面板 / 放大弹窗）
+/// - `compact`：紧凑小卡片（导播台副屏 / 网格卡片 / 配置管理页平铺卡片）
+/// 右侧恒定 `trailing: 0`，保持 SwiftTerm 内置 `.legacy` 滚动条紧贴容器右缘。
+enum TerminalContentPaddingStyle: Equatable, Sendable {
+    case regular
+    case compact
+
+    var edgeInsets: EdgeInsets {
+        switch self {
+        case .regular:
+            EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 0)
+        case .compact:
+            EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 0)
+        }
+    }
+}
+
+private struct ProjectTerminalRepresentable: NSViewRepresentable {
     let terminalView: NSView
     var autoFocus: Bool = true
 
@@ -110,5 +128,37 @@ struct ProjectTerminalView: NSViewRepresentable {
 
     static func dismantleNSView(_ container: ProjectTerminalContainerView, coordinator _: ()) {
         container.unmount()
+    }
+}
+
+struct ProjectTerminalView: View {
+    let terminalView: NSView
+    var autoFocus: Bool = true
+    var paddingStyle: TerminalContentPaddingStyle = .regular
+
+    var body: some View {
+        ZStack {
+            // 留白区域强制与终端画布同色（DEC-018），消除深色卡片底色差拼缝；
+            // 点击留白区可聚焦终端，且不抢占正在编辑的文本输入框焦点。
+            AppTheme.terminalCanvas
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    Self.focusTerminalIfAllowed(terminalView)
+                }
+
+            ProjectTerminalRepresentable(terminalView: terminalView, autoFocus: autoFocus)
+                .padding(paddingStyle.edgeInsets)
+        }
+        .blocksWindowFillDoubleClick()
+    }
+
+    @MainActor
+    @discardableResult
+    static func focusTerminalIfAllowed(_ terminalView: NSView) -> Bool {
+        guard let window = terminalView.window,
+              ProjectTerminalContainerView.shouldStealFocus(from: window.firstResponder) else {
+            return false
+        }
+        return window.makeFirstResponder(terminalView)
     }
 }
