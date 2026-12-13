@@ -551,7 +551,6 @@ struct ContentView: View {
             populatedRoute(selectedRoute)
                 .ignoresSafeArea(.container, edges: .top)
         }
-        .toolbarVisibility(.hidden, for: .windowToolbar)
         .navigationTitle("")
         .background(AppTheme.canvas)
     }

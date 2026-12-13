@@ -160,6 +160,8 @@ enum WindowTrafficLightsAligner {
 
         closeButton.postsFrameChangedNotifications = true
         titlebarContainer.postsFrameChangedNotifications = true
+        let themeFrame = titlebarContainer.superview
+        themeFrame?.postsFrameChangedNotifications = true
 
         let center = NotificationCenter.default
         let realign: @Sendable (Notification) -> Void = { [weak window] _ in
@@ -168,28 +170,40 @@ enum WindowTrafficLightsAligner {
                 align(in: window, headerHeight: headerHeight)
             }
         }
-        let closeObserver = center.addObserver(
-            forName: NSView.frameDidChangeNotification,
-            object: closeButton,
-            queue: .main,
-            using: realign
-        )
-        let containerObserver = center.addObserver(
-            forName: NSView.frameDidChangeNotification,
-            object: titlebarContainer,
-            queue: .main,
-            using: realign
-        )
-        let cleanupObserver = center.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: window,
-            queue: .main
-        ) { _ in
-            Task { @MainActor in
-                detach(key: key)
-            }
+        var tokens: [NSObjectProtocol] = [
+            center.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: closeButton,
+                queue: .main,
+                using: realign
+            ),
+            center.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: titlebarContainer,
+                queue: .main,
+                using: realign
+            ),
+            center.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    detach(key: key)
+                }
+            },
+        ]
+        if let themeFrame {
+            tokens.append(
+                center.addObserver(
+                    forName: NSView.frameDidChangeNotification,
+                    object: themeFrame,
+                    queue: .main,
+                    using: realign
+                )
+            )
         }
-        observerTokensByWindow[key] = [closeObserver, containerObserver, cleanupObserver]
+        observerTokensByWindow[key] = tokens
     }
 
     static func align(in window: NSWindow, headerHeight: CGFloat = WindowChromeLayout.topBarHeight) {
@@ -205,18 +219,41 @@ enum WindowTrafficLightsAligner {
         isAligning = true
         defer { isAligning = false }
 
-        if abs(titlebarContainer.frame.height - headerHeight) > 0.5,
-           let themeFrame = titlebarContainer.superview {
-            let newOriginY = themeFrame.isFlipped ? 0 : (themeFrame.bounds.height - headerHeight)
-            titlebarContainer.frame = NSRect(
-                x: titlebarContainer.frame.origin.x,
-                y: newOriginY,
-                width: titlebarContainer.frame.width,
-                height: headerHeight
-            )
-            titlebarView.frame = titlebarContainer.bounds
+        // 1. 先恢复标题栏容器与三颗标准按钮可见性（AppKit 在修改标准按钮 isHidden 时可能同步重排标题栏，
+        //    因此必须先于 frame / origin 居中赋值执行）。
+        if titlebarContainer.isHidden { titlebarContainer.isHidden = false }
+        if titlebarContainer.alphaValue < 0.99 { titlebarContainer.alphaValue = 1.0 }
+        if titlebarView.isHidden { titlebarView.isHidden = false }
+        if titlebarView.alphaValue < 0.99 { titlebarView.alphaValue = 1.0 }
+        for button in buttons {
+            if button.isHidden { button.isHidden = false }
+            if button.alphaValue < 0.99 { button.alphaValue = 1.0 }
         }
 
+        // 2. 同步标题栏容器全几何（origin.x / origin.y / width / height），防止窗口缩放或状态恢复时漂移。
+        if let themeFrame = titlebarContainer.superview {
+            let expectedOriginY = themeFrame.isFlipped ? 0 : (themeFrame.bounds.height - headerHeight)
+            let expectedFrame = NSRect(
+                x: 0,
+                y: expectedOriginY,
+                width: themeFrame.bounds.width,
+                height: headerHeight
+            )
+            if abs(titlebarContainer.frame.origin.x - expectedFrame.origin.x) > 0.5
+                || abs(titlebarContainer.frame.origin.y - expectedFrame.origin.y) > 0.5
+                || abs(titlebarContainer.frame.width - expectedFrame.width) > 0.5
+                || abs(titlebarContainer.frame.height - expectedFrame.height) > 0.5 {
+                titlebarContainer.frame = expectedFrame
+            }
+            if abs(titlebarView.frame.origin.x) > 0.5
+                || abs(titlebarView.frame.origin.y) > 0.5
+                || abs(titlebarView.frame.width - titlebarContainer.bounds.width) > 0.5
+                || abs(titlebarView.frame.height - titlebarContainer.bounds.height) > 0.5 {
+                titlebarView.frame = titlebarContainer.bounds
+            }
+        }
+
+        // 3. 将红黄绿按钮居中对齐于 46pt 顶栏中线。
         let targetCenterYFromTop = headerHeight / 2.0
         for (index, button) in buttons.enumerated() {
             let size = button.frame.size
@@ -394,7 +431,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
             windowObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 let window = notification.object as? NSWindow
                 Task { @MainActor in
-                    if let window,
+                    if name != NSWindow.willCloseNotification,
+                       let window,
                        window.styleMask.contains(.titled),
                        !(window is NSPanel) {
                         Self.configureMainWindow(window)

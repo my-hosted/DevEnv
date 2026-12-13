@@ -688,4 +688,70 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(terminal.layer?.backgroundColor, TerminalPalette.dark.background.cgColor)
         XCTAssertNil(terminal.appearance)
     }
+
+    // MARK: - Task-TrafficLightsFix-006：交通灯可见性与窗口缩放同步回归单测
+
+    @MainActor
+    func testWindowTrafficLightsAlignerKeepsButtonsVisibleAndCenteredAcrossResizes() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.close() }
+        DevEnvAppDelegate.configureMainWindow(window)
+
+        let closeButton = try XCTUnwrap(window.standardWindowButton(.closeButton))
+        let minimizeButton = try XCTUnwrap(window.standardWindowButton(.miniaturizeButton))
+        let zoomButton = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        let titlebarView = try XCTUnwrap(closeButton.superview)
+        let titlebarContainer = try XCTUnwrap(titlebarView.superview)
+        let themeFrame = try XCTUnwrap(titlebarContainer.superview)
+
+        func assertAligned(expectedSize: NSSize, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertFalse(titlebarContainer.isHidden, file: file, line: line)
+            XCTAssertEqual(titlebarContainer.alphaValue, 1.0, accuracy: 0.01, file: file, line: line)
+            XCTAssertFalse(titlebarView.isHidden, file: file, line: line)
+            XCTAssertEqual(titlebarView.alphaValue, 1.0, accuracy: 0.01, file: file, line: line)
+
+            let expectedOriginY = themeFrame.isFlipped ? 0 : (expectedSize.height - WindowChromeLayout.topBarHeight)
+            XCTAssertEqual(titlebarContainer.frame.origin.x, 0, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(titlebarContainer.frame.origin.y, expectedOriginY, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(titlebarContainer.frame.width, expectedSize.width, accuracy: 0.5, file: file, line: line)
+            XCTAssertEqual(titlebarContainer.frame.height, WindowChromeLayout.topBarHeight, accuracy: 0.5, file: file, line: line)
+
+            for (index, button) in [closeButton, minimizeButton, zoomButton].enumerated() {
+                XCTAssertFalse(button.isHidden, file: file, line: line)
+                XCTAssertEqual(button.alphaValue, 1.0, accuracy: 0.01, file: file, line: line)
+                let rectInWindow = button.convert(button.bounds, to: nil)
+                let centerYFromTop = expectedSize.height - rectInWindow.midY
+                XCTAssertEqual(rectInWindow.origin.x, 14.0 + CGFloat(index) * 20.0, accuracy: 0.5, file: file, line: line)
+                XCTAssertEqual(centerYFromTop, WindowChromeLayout.topBarHeight / 2.0, accuracy: 1.0, file: file, line: line)
+            }
+        }
+
+        // 1. 初始 1280×800 对齐
+        WindowTrafficLightsAligner.align(in: window)
+        assertAligned(expectedSize: NSSize(width: 1280, height: 800))
+
+        // 2. 模拟 SwiftUI 隐藏标题栏容器缺陷（isHidden = true / alphaValue = 0），验证防御性恢复
+        titlebarContainer.isHidden = true
+        titlebarView.alphaValue = 0.0
+        closeButton.isHidden = true
+        WindowTrafficLightsAligner.align(in: window)
+        assertAligned(expectedSize: NSSize(width: 1280, height: 800))
+
+        // 3. 窗口调高与调窄（1280×800 -> 1237×949），即便 titlebarContainer.height 已为 46 也必须同步 origin.y 与 width
+        window.setContentSize(NSSize(width: 1237, height: 949))
+        titlebarContainer.frame.origin.y = 800 - WindowChromeLayout.topBarHeight
+        titlebarContainer.frame.size.width = 1280
+        WindowTrafficLightsAligner.align(in: window)
+        assertAligned(expectedSize: NSSize(width: 1237, height: 949))
+
+        // 4. 窗口调矮（1237×949 -> 1020×700）同样不漂移
+        window.setContentSize(NSSize(width: 1020, height: 700))
+        WindowTrafficLightsAligner.align(in: window)
+        assertAligned(expectedSize: NSSize(width: 1020, height: 700))
+    }
 }
