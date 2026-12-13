@@ -582,7 +582,7 @@ extension ContentView {
         .background(AppTheme.terminalCardSurface)
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(AppTheme.terminalBorder))
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, resolvedTerminalColorScheme)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onExitCommand { fullscreenRunConfigurationID = nil }
     }
@@ -622,7 +622,7 @@ extension ContentView {
         .overlay {
             RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(AppTheme.terminalBorder)
         }
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, resolvedTerminalColorScheme)
         .overlay(alignment: runTileDropAfter ? .trailing : .leading) {
             if isDropTarget {
                 Capsule()
@@ -853,10 +853,10 @@ extension ContentView {
             VStack(spacing: 10) {
                 Image(systemName: "terminal")
                     .font(.system(size: 24, weight: .light))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(.secondary)
                 Text(expandedElsewhere ? "终端已在独立窗口打开" : "终端会话尚未启动")
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(.primary.opacity(0.85))
                     .multilineTextAlignment(.center)
                 if !expandedElsewhere {
                     Button("打开终端") {
@@ -871,7 +871,7 @@ extension ContentView {
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AppTheme.terminalCanvas)
-            .environment(\.colorScheme, .dark)
+            .environment(\.colorScheme, resolvedTerminalColorScheme)
         }
     }
 
@@ -899,17 +899,17 @@ extension ContentView {
             .frame(height: 46)
             Divider().opacity(0.5)
             ZStack {
-                Color(red: 0.055, green: 0.065, blue: 0.075)
+                AppTheme.terminalCanvas
                 Image(systemName: "terminal")
                     .font(.system(size: 24, weight: .light))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(width: 300, height: 190)
         .background(AppTheme.terminalCardSurface)
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(AppTheme.accent.opacity(0.45), lineWidth: 1.5))
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, resolvedTerminalColorScheme)
         .shadow(color: Color.black.opacity(0.28), radius: 14, x: 0, y: 8)
     }
 
@@ -1757,7 +1757,7 @@ extension ContentView {
                 }
             }
             .buttonStyle(.borderless)
-            .foregroundStyle(.white.opacity(0.75))
+            .foregroundStyle(.primary.opacity(0.75))
             .padding(.horizontal, 14).frame(height: 38)
             .background(AppTheme.terminalHeader)
             if let session, hasOutput, expandedTerminalConfiguration?.id != configuration.id {
@@ -1768,11 +1768,11 @@ extension ContentView {
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "terminal").font(.system(size: 30, weight: .light))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .foregroundStyle(.secondary)
                     Text(hasOutput ? "终端已在独立窗口打开" : "终端会话尚未启动")
-                        .font(.headline).foregroundStyle(.white.opacity(0.9))
+                        .font(.headline).foregroundStyle(.primary.opacity(0.9))
                     Text(hasOutput ? "关闭放大窗口后，终端会回到这里" : "打开终端后可直接输入命令，或点击启动执行配置命令")
-                        .font(.callout).foregroundStyle(.white.opacity(0.5))
+                        .font(.callout).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                     if !hasOutput {
                         Button("打开终端") {
@@ -1791,7 +1791,7 @@ extension ContentView {
         .background(AppTheme.terminalCanvas)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.terminalBorder))
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, resolvedTerminalColorScheme)
     }
 
     func expandedTerminalView(_ configuration: ProjectRunConfiguration) -> some View {
@@ -1809,7 +1809,8 @@ extension ContentView {
                     .frame(minWidth: 780, minHeight: 480)
                     .background(AppTheme.terminalCanvas)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .environment(\.colorScheme, .dark)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.terminalBorder))
+                    .environment(\.colorScheme, resolvedTerminalColorScheme)
             } else {
                 ContentUnavailableView("终端会话不可用", systemImage: "terminal")
                     .frame(minWidth: 780, minHeight: 480)

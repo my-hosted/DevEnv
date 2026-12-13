@@ -211,6 +211,7 @@ struct TerminalLogSearchBar: View {
     @Binding var caseSensitive: Bool
     let currentMatch: Int
     let totalMatches: Int
+    let terminalColorScheme: ColorScheme
     let isSearchFocused: FocusState<Bool>.Binding
     let onSubmitNext: () -> Void
     let onPrevious: () -> Void
@@ -244,7 +245,7 @@ struct TerminalLogSearchBar: View {
                     .foregroundStyle(caseSensitive ? AppTheme.accent : .secondary)
                     .frame(width: 24, height: 22)
                     .background(
-                        caseSensitive ? AppTheme.accent.opacity(0.18) : Color.white.opacity(0.06),
+                        caseSensitive ? AppTheme.accent.opacity(0.18) : AppTheme.terminalControlFill,
                         in: RoundedRectangle(cornerRadius: 5)
                     )
                     .contentShape(Rectangle())
@@ -264,8 +265,13 @@ struct TerminalLogSearchBar: View {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(AppTheme.accent.opacity(0.38))
         }
-        .shadow(color: .black.opacity(0.42), radius: 14, x: 0, y: 6)
-        .environment(\.colorScheme, .dark)
+        .shadow(
+            color: .black.opacity(terminalColorScheme == .dark ? 0.42 : 0.14),
+            radius: terminalColorScheme == .dark ? 14 : 10,
+            x: 0,
+            y: 6
+        )
+        .environment(\.colorScheme, terminalColorScheme)
         .onExitCommand(perform: onClose)
         .blocksWindowFillDoubleClick()
     }
@@ -288,7 +294,7 @@ struct TerminalLogSearchBar: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(.primary.opacity(disabled ? 0.35 : 0.85))
                 .frame(width: 22, height: 22)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                .background(AppTheme.terminalControlFill, in: RoundedRectangle(cornerRadius: 5))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

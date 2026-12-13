@@ -37,8 +37,10 @@ struct ContentView: View {
     }
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.colorScheme) var appColorScheme
     @Environment(\.scenePhase) var scenePhase
     @AppStorage(AppAppearance.storageKey) var appAppearance = AppAppearance.load()
+    @AppStorage(TerminalColorSchemePreference.storageKey) var terminalColorSchemePreference = TerminalColorSchemePreference.load()
     @ObservedObject var projectsModel: ProjectsViewModel
     @ObservedObject var runCoordinator: ProjectRunCoordinator
     @ObservedObject var localControlController: LocalControlController
@@ -254,6 +256,22 @@ struct ContentView: View {
             }
             .onChange(of: appAppearance, initial: true) { _, appearance in
                 appearance.apply()
+                runCoordinator.applyTerminalColorSchemePreference(
+                    terminalColorSchemePreference,
+                    appAppearance: appearance
+                )
+            }
+            .onChange(of: terminalColorSchemePreference, initial: true) { _, preference in
+                runCoordinator.applyTerminalColorSchemePreference(
+                    preference,
+                    appAppearance: appAppearance
+                )
+            }
+            .onChange(of: appColorScheme) { _, _ in
+                runCoordinator.applyTerminalColorSchemePreference(
+                    terminalColorSchemePreference,
+                    appAppearance: appAppearance
+                )
             }
             .tint(AppTheme.accent)
             .containerBackground(AppTheme.canvas, for: .window)
@@ -750,6 +768,10 @@ struct ContentView: View {
             settingsDraft = autoRefreshSettings
             skillController.refresh()
         }
+    }
+
+    var resolvedTerminalColorScheme: ColorScheme {
+        terminalColorSchemePreference.resolvedColorScheme(appColorScheme: appColorScheme)
     }
 
     private var projectRemovalConfirmationTitle: String {

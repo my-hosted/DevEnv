@@ -48,19 +48,37 @@ extension ContentView {
 
     var settingsPage: some View {
         VStack(alignment: .leading, spacing: 20) {
-            settingsFormSection(title: "外观", subtitle: "选择应用界面的显示模式（浅色外框搭配深炭终端画布）") {
-                settingsFormRow(
-                    title: "主题模式",
-                    subtitle: "选择后立即生效"
-                ) {
-                    Picker("主题模式", selection: $appAppearance) {
-                        ForEach(AppAppearance.allCases, id: \.self) { appearance in
-                            Text(appearance.title).tag(appearance)
+            settingsFormSection(title: "外观", subtitle: "选择应用界面与终端画布的显示模式，切换后对所有运行中终端即时生效") {
+                VStack(spacing: 0) {
+                    settingsFormRow(
+                        title: "主题模式",
+                        subtitle: "选择后立即生效"
+                    ) {
+                        Picker("主题模式", selection: $appAppearance) {
+                            ForEach(AppAppearance.allCases, id: \.self) { appearance in
+                                Text(appearance.title).tag(appearance)
+                            }
                         }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 248)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 248)
+
+                    Divider().opacity(0.45).padding(.leading, 14)
+
+                    settingsFormRow(
+                        title: "终端外观",
+                        subtitle: "默认跟随应用浅/深色；开启「始终深色」可在浅色界面中保留深炭终端"
+                    ) {
+                        Picker("终端外观", selection: $terminalColorSchemePreference) {
+                            ForEach(TerminalColorSchemePreference.allCases, id: \.self) { preference in
+                                Text(preference.title).tag(preference)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 196)
+                    }
                 }
             }
 

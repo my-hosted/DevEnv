@@ -34,9 +34,139 @@ enum AppAppearance: String, CaseIterable {
     }
 }
 
-/// DevEnv 视觉设计系统（DEC-013: A）：
-/// - 深色模式：矿物炭蓝 Sequoia 质感（对齐 t1-tree-focus）
-/// - 浅色模式：清爽浅色外框 + 深炭高对比终端画布（对齐 t3-master-stack）
+/// 终端外观偏好（DEC-018: C）：默认跟随应用浅/深色，可选「始终深色」即时热切换。
+enum TerminalColorSchemePreference: String, CaseIterable {
+    case followApp
+    case alwaysDark
+
+    static let storageKey = "terminalColorSchemePreference"
+
+    var title: String {
+        switch self {
+        case .followApp: "跟随应用"
+        case .alwaysDark: "始终深色"
+        }
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: storageKey).flatMap(Self.init(rawValue:)) ?? .followApp
+    }
+
+    func resolvedColorScheme(appColorScheme: ColorScheme) -> ColorScheme {
+        switch self {
+        case .followApp: appColorScheme
+        case .alwaysDark: .dark
+        }
+    }
+
+    func resolvesToDark(appearance: NSAppearance?) -> Bool {
+        switch self {
+        case .alwaysDark:
+            return true
+        case .followApp:
+            guard let appearance else { return false }
+            return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+    }
+}
+
+/// 8-bit sRGB 颜色元组（供 SwiftTerm 16-bit ANSI 调色板转换与单元测试复用）。
+struct TerminalRGB: Equatable, Sendable {
+    let red: UInt8
+    let green: UInt8
+    let blue: UInt8
+
+    init(_ red: UInt8, _ green: UInt8, _ blue: UInt8) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+}
+
+/// SwiftTerm 实体 sRGB 色板（浅色高对比柔和画布 & 深色矿物炭蓝画布）。
+struct TerminalPalette: Equatable {
+    enum Style: Equatable {
+        case light
+        case dark
+    }
+
+    let style: Style
+    let background: NSColor
+    let foreground: NSColor
+    let caret: NSColor
+    let caretText: NSColor
+    let selectionBackground: NSColor
+    let ansiRGB: [TerminalRGB]
+
+    static func == (lhs: TerminalPalette, rhs: TerminalPalette) -> Bool {
+        lhs.style == rhs.style
+    }
+
+    /// 浅色模式终端色板：柔和冷白画布 `#FAFBFD` + 深石板墨字 `#1E293B` +
+    /// 专为浅底压深调校的 GitHub / Xcode Light 高对比 ANSI 16 色板（WCAG AA+ 可读，绝不发白）。
+    static let light = TerminalPalette(
+        style: .light,
+        background: NSColor(srgbRed: 0.980, green: 0.984, blue: 0.992, alpha: 1),
+        foreground: NSColor(srgbRed: 0.118, green: 0.161, blue: 0.231, alpha: 1),
+        caret: NSColor(srgbRed: 0.000, green: 0.478, blue: 1.000, alpha: 1),
+        caretText: NSColor(srgbRed: 0.980, green: 0.984, blue: 0.992, alpha: 1),
+        selectionBackground: NSColor(srgbRed: 0.000, green: 0.478, blue: 1.000, alpha: 0.24),
+        ansiRGB: [
+            // Normal 0...7
+            TerminalRGB(0x1E, 0x29, 0x3B), // Black
+            TerminalRGB(0xCF, 0x22, 0x2E), // Red
+            TerminalRGB(0x11, 0x63, 0x29), // Green
+            TerminalRGB(0x9A, 0x67, 0x00), // Yellow / Amber
+            TerminalRGB(0x09, 0x69, 0xDA), // Blue
+            TerminalRGB(0x82, 0x50, 0xDF), // Magenta
+            TerminalRGB(0x1B, 0x7C, 0x83), // Cyan
+            TerminalRGB(0x57, 0x60, 0x6A), // White (Muted Slate)
+            // Bright 8...15 (SwiftTerm useBrightColors 将粗体映射至此，须保持高对比不发白)
+            TerminalRGB(0x64, 0x74, 0x8B), // Bright Black
+            TerminalRGB(0xA4, 0x0E, 0x26), // Bright Red
+            TerminalRGB(0x1A, 0x7F, 0x37), // Bright Green
+            TerminalRGB(0x7D, 0x4E, 0x00), // Bright Yellow
+            TerminalRGB(0x05, 0x50, 0xAE), // Bright Blue
+            TerminalRGB(0x66, 0x39, 0xBA), // Bright Magenta
+            TerminalRGB(0x0D, 0x6E, 0x75), // Bright Cyan
+            TerminalRGB(0x33, 0x41, 0x55), // Bright White (Deep Slate)
+        ]
+    )
+
+    /// 深色模式终端色板：与 `AppTheme.terminalCanvas` 深色 `#0A0F17` 无缝融合，消除 `#000000` 拼缝。
+    static let dark = TerminalPalette(
+        style: .dark,
+        background: NSColor(srgbRed: 0.039, green: 0.059, blue: 0.090, alpha: 1),
+        foreground: NSColor(srgbRed: 0.886, green: 0.910, blue: 0.941, alpha: 1),
+        caret: NSColor(srgbRed: 0.220, green: 0.741, blue: 0.973, alpha: 1),
+        caretText: NSColor(srgbRed: 0.039, green: 0.059, blue: 0.090, alpha: 1),
+        selectionBackground: NSColor(srgbRed: 0.220, green: 0.741, blue: 0.973, alpha: 0.30),
+        ansiRGB: [
+            // Normal 0...7
+            TerminalRGB(0x33, 0x41, 0x55), // Black
+            TerminalRGB(0xF8, 0x71, 0x71), // Red
+            TerminalRGB(0x4A, 0xDE, 0x80), // Green
+            TerminalRGB(0xFB, 0xBF, 0x24), // Yellow
+            TerminalRGB(0x60, 0xA5, 0xFA), // Blue
+            TerminalRGB(0xC0, 0x84, 0xFC), // Magenta
+            TerminalRGB(0x22, 0xD3, 0xEE), // Cyan
+            TerminalRGB(0xCB, 0xD5, 0xE1), // White
+            // Bright 8...15
+            TerminalRGB(0x64, 0x74, 0x8B), // Bright Black
+            TerminalRGB(0xFC, 0xA5, 0xA5), // Bright Red
+            TerminalRGB(0x86, 0xEF, 0xAC), // Bright Green
+            TerminalRGB(0xFD, 0xE0, 0x47), // Bright Yellow
+            TerminalRGB(0x93, 0xC5, 0xFD), // Bright Blue
+            TerminalRGB(0xD8, 0xB4, 0xFE), // Bright Magenta
+            TerminalRGB(0x67, 0xE8, 0xF9), // Bright Cyan
+            TerminalRGB(0xF8, 0xFA, 0xFC), // Bright White
+        ]
+    )
+}
+
+/// DevEnv 视觉设计系统（DEC-013 + DEC-018）：
+/// - 深色模式：矿物炭蓝 Sequoia 质感 + `#0A0F17` 协调深色终端
+/// - 浅色模式：清透浅色外框 + 默认柔和浅色终端（可选「始终深色」热切换）
 enum AppTheme {
     static let accent = adaptive(
         light: NSColor(red: 0.00, green: 0.48, blue: 1.00, alpha: 1),
@@ -75,26 +205,38 @@ enum AppTheme {
         dark: NSColor(red: 0.58, green: 0.64, blue: 0.72, alpha: 0.16)
     )
 
-    // 深炭高对比终端画布（浅色与深色模式下均保持高可读深炭质感）
+    // 终端画布与工具条（默认原生自适应浅/深色；选择「始终深色」时由容器环境切换为暗色语义）
     static let terminalCanvas = adaptive(
-        light: NSColor(red: 0.067, green: 0.090, blue: 0.133, alpha: 1),
-        dark: NSColor(red: 0.039, green: 0.059, blue: 0.090, alpha: 1)
+        light: TerminalPalette.light.background,
+        dark: TerminalPalette.dark.background
     )
     static let terminalHeader = adaptive(
-        light: NSColor(red: 0.102, green: 0.137, blue: 0.196, alpha: 1),
-        dark: NSColor(red: 0.071, green: 0.098, blue: 0.145, alpha: 1)
+        light: NSColor(srgbRed: 0.945, green: 0.961, blue: 0.976, alpha: 1),
+        dark: NSColor(srgbRed: 0.071, green: 0.098, blue: 0.145, alpha: 1)
     )
     static let terminalFooter = adaptive(
-        light: NSColor(red: 0.086, green: 0.118, blue: 0.173, alpha: 1),
-        dark: NSColor(red: 0.063, green: 0.090, blue: 0.137, alpha: 1)
+        light: NSColor(srgbRed: 0.945, green: 0.961, blue: 0.976, alpha: 1),
+        dark: NSColor(srgbRed: 0.063, green: 0.090, blue: 0.137, alpha: 1)
     )
     static let terminalCardSurface = adaptive(
-        light: NSColor(red: 0.071, green: 0.094, blue: 0.137, alpha: 1),
-        dark: NSColor(red: 0.043, green: 0.067, blue: 0.106, alpha: 1)
+        light: TerminalPalette.light.background,
+        dark: NSColor(srgbRed: 0.043, green: 0.067, blue: 0.106, alpha: 1)
     )
     static let terminalBorder = adaptive(
-        light: NSColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 0.18),
+        light: NSColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 0.12),
         dark: NSColor(red: 0.58, green: 0.64, blue: 0.72, alpha: 0.18)
+    )
+    static let terminalErrorHeader = adaptive(
+        light: NSColor(srgbRed: 0.996, green: 0.941, blue: 0.941, alpha: 1),
+        dark: NSColor(srgbRed: 0.350, green: 0.110, blue: 0.130, alpha: 1)
+    )
+    static let terminalErrorText = adaptive(
+        light: NSColor(srgbRed: 0.600, green: 0.106, blue: 0.106, alpha: 1),
+        dark: NSColor(srgbRed: 1.000, green: 0.880, blue: 0.880, alpha: 1)
+    )
+    static let terminalControlFill = adaptive(
+        light: NSColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 0.065),
+        dark: NSColor(white: 1, alpha: 0.07)
     )
 
     static let statusRunning = adaptive(

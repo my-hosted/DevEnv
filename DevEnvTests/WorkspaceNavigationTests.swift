@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import DevEnv
 
@@ -569,5 +570,122 @@ final class WorkspaceNavigationTests: XCTestCase {
         terminal.scrollUp(lines: 1)
         XCTAssertGreaterThan(terminal.scrollPosition, 0.999)
         XCTAssertTrue(terminal.isAutoScrollLocked)
+    }
+
+    // MARK: - DEC-018：浅色终端色板、终端外观偏好与 SwiftTerm 零重启热切换
+
+    func testTerminalColorSchemePreferenceDefaultsToFollowAppAndResolvesCorrectly() throws {
+        let suiteName = "TerminalColorSchemePreferenceTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(TerminalColorSchemePreference.load(from: defaults), .followApp)
+
+        defaults.set("invalid", forKey: TerminalColorSchemePreference.storageKey)
+        XCTAssertEqual(TerminalColorSchemePreference.load(from: defaults), .followApp)
+
+        defaults.set(TerminalColorSchemePreference.alwaysDark.rawValue, forKey: TerminalColorSchemePreference.storageKey)
+        XCTAssertEqual(TerminalColorSchemePreference.load(from: defaults), .alwaysDark)
+
+        XCTAssertEqual(TerminalColorSchemePreference.followApp.resolvedColorScheme(appColorScheme: .light), .light)
+        XCTAssertEqual(TerminalColorSchemePreference.followApp.resolvedColorScheme(appColorScheme: .dark), .dark)
+        XCTAssertEqual(TerminalColorSchemePreference.alwaysDark.resolvedColorScheme(appColorScheme: .light), .dark)
+        XCTAssertEqual(TerminalColorSchemePreference.alwaysDark.resolvedColorScheme(appColorScheme: .dark), .dark)
+
+        let aqua = NSAppearance(named: .aqua)
+        let darkAqua = NSAppearance(named: .darkAqua)
+        XCTAssertFalse(TerminalColorSchemePreference.followApp.resolvesToDark(appearance: aqua))
+        XCTAssertTrue(TerminalColorSchemePreference.followApp.resolvesToDark(appearance: darkAqua))
+        XCTAssertTrue(TerminalColorSchemePreference.alwaysDark.resolvesToDark(appearance: aqua))
+        XCTAssertTrue(TerminalColorSchemePreference.alwaysDark.resolvesToDark(appearance: darkAqua))
+    }
+
+    func testTerminalPalettesProvide16AnsiColorsAndHighContrastOnLightCanvas() throws {
+        XCTAssertEqual(TerminalPalette.light.ansiRGB.count, 16)
+        XCTAssertEqual(TerminalPalette.dark.ansiRGB.count, 16)
+
+        func relativeLuminance(r: Double, g: Double, b: Double) -> Double {
+            func linearize(_ c: Double) -> Double {
+                c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+        }
+
+        func contrastRatio(_ l1: Double, _ l2: Double) -> Double {
+            let lighter = max(l1, l2)
+            let darker = min(l1, l2)
+            return (lighter + 0.05) / (darker + 0.05)
+        }
+
+        func srgbComponents(_ color: NSColor) throws -> (Double, Double, Double) {
+            let converted = try XCTUnwrap(color.usingColorSpace(.sRGB))
+            return (Double(converted.redComponent), Double(converted.greenComponent), Double(converted.blueComponent))
+        }
+
+        // 1. 浅色画布本身高亮柔和、前景与全部 16 色 ANSI 在浅底均满足 WCAG AA (>= 4.5:1)
+        let lightBgRGB = try srgbComponents(TerminalPalette.light.background)
+        let lightFgRGB = try srgbComponents(TerminalPalette.light.foreground)
+        let lightBgL = relativeLuminance(r: lightBgRGB.0, g: lightBgRGB.1, b: lightBgRGB.2)
+        let lightFgL = relativeLuminance(r: lightFgRGB.0, g: lightFgRGB.1, b: lightFgRGB.2)
+        XCTAssertGreaterThan(lightBgL, 0.90)
+        XCTAssertGreaterThanOrEqual(contrastRatio(lightBgL, lightFgL), 10.0)
+
+        for (index, ansi) in TerminalPalette.light.ansiRGB.enumerated() {
+            let ansiL = relativeLuminance(
+                r: Double(ansi.red) / 255.0,
+                g: Double(ansi.green) / 255.0,
+                b: Double(ansi.blue) / 255.0
+            )
+            XCTAssertGreaterThanOrEqual(
+                contrastRatio(lightBgL, ansiL),
+                4.5,
+                "Light ANSI[\(index)] contrast too low on light canvas"
+            )
+        }
+
+        // 2. 深色画布对齐 #0A0F17（非纯黑 #000000），前景对比度 >= 10:1
+        let darkBgRGB = try srgbComponents(TerminalPalette.dark.background)
+        let darkFgRGB = try srgbComponents(TerminalPalette.dark.foreground)
+        XCTAssertGreaterThan(darkBgRGB.2, 0.05, "Dark terminal background should match mineral slate #0A0F17 rather than pitch black")
+        let darkBgL = relativeLuminance(r: darkBgRGB.0, g: darkBgRGB.1, b: darkBgRGB.2)
+        let darkFgL = relativeLuminance(r: darkFgRGB.0, g: darkFgRGB.1, b: darkFgRGB.2)
+        XCTAssertGreaterThanOrEqual(contrastRatio(darkBgL, darkFgL), 10.0)
+    }
+
+    @MainActor
+    func testAdaptiveTerminalHotSwitchesLightAndDarkPalettesWithoutRestart() {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        let aqua = NSAppearance(named: .aqua)
+        let darkAqua = NSAppearance(named: .darkAqua)
+
+        // 1. 浅色应用 + 跟随应用 -> 浅色画布 + 同步 layer 背景色 + 不锁死视图 appearance
+        terminal.applyTerminalTheme(preference: .followApp, appearanceOverride: aqua, force: true)
+        XCTAssertEqual(terminal.appliedTerminalPalette, .light)
+        XCTAssertEqual(terminal.nativeBackgroundColor, TerminalPalette.light.background)
+        XCTAssertEqual(terminal.nativeForegroundColor, TerminalPalette.light.foreground)
+        XCTAssertEqual(terminal.layer?.backgroundColor, TerminalPalette.light.background.cgColor)
+        XCTAssertNil(terminal.appearance)
+
+        // 2. 浅色应用 + 始终深色 -> 热切为深色画布 + 同步 layer 背景色 + darkAqua 滚动条
+        terminal.applyTerminalTheme(preference: .alwaysDark, appearanceOverride: aqua)
+        XCTAssertEqual(terminal.appliedTerminalPalette, .dark)
+        XCTAssertEqual(terminal.nativeBackgroundColor, TerminalPalette.dark.background)
+        XCTAssertEqual(terminal.nativeForegroundColor, TerminalPalette.dark.foreground)
+        XCTAssertEqual(terminal.layer?.backgroundColor, TerminalPalette.dark.background.cgColor)
+        XCTAssertEqual(terminal.appearance?.name, .darkAqua)
+
+        // 3. 切回跟随应用（仍处于浅色）-> 立即还原浅色画布与默认 appearance
+        terminal.applyTerminalTheme(preference: .followApp, appearanceOverride: aqua)
+        XCTAssertEqual(terminal.appliedTerminalPalette, .light)
+        XCTAssertEqual(terminal.nativeBackgroundColor, TerminalPalette.light.background)
+        XCTAssertEqual(terminal.layer?.backgroundColor, TerminalPalette.light.background.cgColor)
+        XCTAssertNil(terminal.appearance)
+
+        // 4. 系统/应用切深色 + 跟随应用 -> 自动切换为协调深色矿物炭蓝画布
+        terminal.applyTerminalTheme(preference: .followApp, appearanceOverride: darkAqua)
+        XCTAssertEqual(terminal.appliedTerminalPalette, .dark)
+        XCTAssertEqual(terminal.nativeBackgroundColor, TerminalPalette.dark.background)
+        XCTAssertEqual(terminal.layer?.backgroundColor, TerminalPalette.dark.background.cgColor)
+        XCTAssertNil(terminal.appearance)
     }
 }

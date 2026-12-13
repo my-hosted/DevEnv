@@ -311,7 +311,7 @@ extension ContentView {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .background(AppTheme.terminalCanvas)
-                        .environment(\.colorScheme, .dark)
+                        .environment(\.colorScheme, resolvedTerminalColorScheme)
 
                         if isTerminalSearchVisible {
                             floatingTerminalSearchBar
@@ -328,7 +328,7 @@ extension ContentView {
 
                 Divider().opacity(0.4)
                 terminalStageSessionStrip(focusedConfiguration: configuration)
-                    .environment(\.colorScheme, .dark)
+                    .environment(\.colorScheme, resolvedTerminalColorScheme)
             }
         } else {
             terminalStageEmptyWorkspaceView(showsHeader: true)
@@ -509,6 +509,7 @@ extension ContentView {
                             )
                         }
                         .background(AppTheme.terminalCanvas)
+                        .environment(\.colorScheme, resolvedTerminalColorScheme)
                     } else {
                         // 仅存在 1 个配置时优雅展示单屏并提示新建
                         VStack(spacing: 0) {
@@ -517,7 +518,7 @@ extension ContentView {
                                     .foregroundStyle(AppTheme.accent)
                                 Text("当前仅有 1 个运行配置，再新建一个配置即可开启左右双屏并排查看。")
                                     .font(.caption)
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .foregroundStyle(.primary.opacity(0.75))
                                 Spacer()
                                 Button("新建配置", action: beginCreatingRunConfiguration)
                                     .buttonStyle(.bordered)
@@ -527,7 +528,7 @@ extension ContentView {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
                             .background(AppTheme.terminalHeader)
-                            .environment(\.colorScheme, .dark)
+                            .environment(\.colorScheme, resolvedTerminalColorScheme)
 
                             splitPaneCard(
                                 configuration: primary,
@@ -546,7 +547,7 @@ extension ContentView {
 
                 Divider().opacity(0.4)
                 terminalStageSessionStrip(focusedConfiguration: inspectorTarget)
-                    .environment(\.colorScheme, .dark)
+                    .environment(\.colorScheme, resolvedTerminalColorScheme)
             }
         } else {
             terminalStageEmptyWorkspaceView(showsHeader: true)
@@ -652,11 +653,11 @@ extension ContentView {
                     HStack(spacing: 4) {
                         Text(configuration.name)
                             .font(.system(size: 12.5, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(.primary.opacity(0.55))
                     }
                 }
                 .menuStyle(.borderlessButton)
@@ -676,12 +677,12 @@ extension ContentView {
                 Spacer(minLength: 4)
 
                 if configuration.webURL?.isEmpty == false {
-                    stageDarkIconButton("globe", tint: AppTheme.accent, disabled: !runCoordinator.canOpenWebPage(for: configuration), help: "打开网页") {
+                    stageTerminalIconButton("globe", tint: AppTheme.accent, disabled: !runCoordinator.canOpenWebPage(for: configuration), help: "打开网页") {
                         _ = runCoordinator.openWebPage(for: configuration)
                     }
                 }
 
-                stageDarkIconButton(
+                stageTerminalIconButton(
                     session?.isAutoScrollLocked == true ? "arrow.down.to.line" : "arrow.down",
                     tint: session?.isAutoScrollLocked == true ? AppTheme.statusWarning : AppTheme.statusRunning,
                     disabled: !hasOutput,
@@ -690,7 +691,7 @@ extension ContentView {
                     session?.setAutoScrollLocked(!(session?.isAutoScrollLocked ?? false))
                 }
 
-                stageDarkIconButton("magnifyingglass", tint: (isFocusedPane && isTerminalSearchVisible) ? AppTheme.accent : .white.opacity(0.75), disabled: !hasOutput, help: "搜索日志 (⌘F)") {
+                stageTerminalIconButton("magnifyingglass", tint: (isFocusedPane && isTerminalSearchVisible) ? AppTheme.accent : .primary.opacity(0.75), disabled: !hasOutput, help: "搜索日志 (⌘F)") {
                     activeSplitSlot = slot
                     if isFocusedPane && isTerminalSearchVisible {
                         closeTerminalLogSearch()
@@ -700,26 +701,26 @@ extension ContentView {
                 }
 
                 if state.isLive {
-                    stageDarkIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
+                    stageTerminalIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
                         runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
                     }
                 } else {
-                    stageDarkIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
+                    stageTerminalIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
                         run(configuration, project: project)
                     }
                 }
 
-                stageDarkIconButton("arrow.clockwise", tint: .white.opacity(0.78), disabled: !canRestart, help: "重启") {
+                stageTerminalIconButton("arrow.clockwise", tint: .primary.opacity(0.78), disabled: !canRestart, help: "重启") {
                     runCoordinator.restart(configuration, project: project)
                 }
 
-                stageDarkIconButton("doc.on.doc", tint: .white.opacity(0.75), disabled: !hasOutput || terminal == nil, help: "复制终端输出") {
+                stageTerminalIconButton("doc.on.doc", tint: .primary.opacity(0.75), disabled: !hasOutput || terminal == nil, help: "复制终端输出") {
                     copyTerminalOutput(terminal)
                 }
 
-                stageDarkIconButton(
+                stageTerminalIconButton(
                     isZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                    tint: .white.opacity(0.78),
+                    tint: .primary.opacity(0.78),
                     disabled: false,
                     help: isZoomed ? "还原双屏" : "放大此终端"
                 ) {
@@ -729,7 +730,7 @@ extension ContentView {
             }
             .padding(.horizontal, 10)
             .frame(height: 36)
-            .background(hasFailure ? Color(red: 0.35, green: 0.11, blue: 0.13) : AppTheme.terminalHeader)
+            .background(hasFailure ? AppTheme.terminalErrorHeader : AppTheme.terminalHeader)
             .overlay(alignment: .top) {
                 if isFocusedPane {
                     Rectangle().fill(AppTheme.accent).frame(height: 2)
@@ -766,7 +767,7 @@ extension ContentView {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppTheme.terminalCanvas)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, resolvedTerminalColorScheme)
     }
 
     // MARK: - 模式 3：主从导播台视图（Director，对齐 t3-master-stack.png）
@@ -813,7 +814,7 @@ extension ContentView {
 
                 Divider().opacity(0.4)
                 terminalStageSessionStrip(focusedConfiguration: master)
-                    .environment(\.colorScheme, .dark)
+                    .environment(\.colorScheme, resolvedTerminalColorScheme)
             }
         } else {
             terminalStageEmptyWorkspaceView(showsHeader: true)
@@ -876,7 +877,7 @@ extension ContentView {
                 runConfigurationLogo(configuration, size: 22)
                 Text(configuration.name)
                     .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
                 stageWebOrPortBadge(configuration: configuration, ports: ports)
@@ -891,7 +892,7 @@ extension ContentView {
                     canStop: canStop
                 )
 
-                stageDarkIconButton("arrow.clockwise", tint: .white.opacity(0.8), disabled: !canRestart, help: "重启") {
+                stageTerminalIconButton("arrow.clockwise", tint: .primary.opacity(0.8), disabled: !canRestart, help: "重启") {
                     runCoordinator.restart(configuration, project: project)
                 }
 
@@ -911,10 +912,10 @@ extension ContentView {
                     }
                 }
 
-                stageDarkIconButton("doc.on.doc", tint: .white.opacity(0.78), disabled: !hasOutput || terminal == nil, help: "复制输出") {
+                stageTerminalIconButton("doc.on.doc", tint: .primary.opacity(0.78), disabled: !hasOutput || terminal == nil, help: "复制输出") {
                     copyTerminalOutput(terminal)
                 }
-                stageDarkIconButton("trash", tint: .white.opacity(0.78), disabled: !hasOutput, help: "清空终端") {
+                stageTerminalIconButton("trash", tint: .primary.opacity(0.78), disabled: !hasOutput, help: "清空终端") {
                     runCoordinator.clearTerminal(configurationID: configuration.id)
                 }
             }
@@ -945,7 +946,7 @@ extension ContentView {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .stroke(AppTheme.terminalBorder)
         }
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, resolvedTerminalColorScheme)
     }
 
     private func directorStackCard(
@@ -968,7 +969,7 @@ extension ContentView {
                 runConfigurationLogo(configuration, size: 18)
                 Text(configuration.name)
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(hasFailure ? Color(red: 1, green: 0.88, blue: 0.88) : .white)
+                    .foregroundStyle(hasFailure ? AppTheme.terminalErrorText : .primary)
                     .lineLimit(1)
 
                 if hasFailure {
@@ -1004,7 +1005,7 @@ extension ContentView {
                 } label: {
                     Label("推入主屏", systemImage: "arrow.left.arrow.right")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(hasFailure ? Color(red: 1, green: 0.82, blue: 0.82) : AppTheme.accent)
+                        .foregroundStyle(hasFailure ? AppTheme.terminalErrorText : AppTheme.accent)
                         .padding(.horizontal, 7)
                         .frame(height: 22)
                         .background(
@@ -1020,24 +1021,24 @@ extension ContentView {
                 .help("将 \(configuration.name) 与主屏终端互换")
 
                 if state.isLive {
-                    stageDarkIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
+                    stageTerminalIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
                         runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
                     }
                 } else {
-                    stageDarkIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
+                    stageTerminalIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
                         run(configuration, project: project)
                     }
                 }
 
                 if hasFailure || state.isLive {
-                    stageDarkIconButton("arrow.clockwise", tint: hasFailure ? AppTheme.statusRunning : .white.opacity(0.75), disabled: !canRestart, help: "重启") {
+                    stageTerminalIconButton("arrow.clockwise", tint: hasFailure ? AppTheme.statusRunning : .primary.opacity(0.75), disabled: !canRestart, help: "重启") {
                         runCoordinator.restart(configuration, project: project)
                     }
                 }
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
-            .background(hasFailure ? Color(red: 0.35, green: 0.11, blue: 0.13) : AppTheme.terminalHeader)
+            .background(hasFailure ? AppTheme.terminalErrorHeader : AppTheme.terminalHeader)
             .contextMenu { runConfigurationMenu(configuration) }
 
             Divider().opacity(0.45)
@@ -1060,7 +1061,7 @@ extension ContentView {
                     lineWidth: hasFailure ? 1.5 : 1
                 )
         }
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, resolvedTerminalColorScheme)
     }
 
     // MARK: - 模式 4：网格巡检终端态（Grid）
@@ -1106,19 +1107,19 @@ extension ContentView {
                 HStack(spacing: 5) {
                     Circle().fill(AppTheme.statusRunning).frame(width: 6, height: 6)
                     Text("共 \(gridConfigs.count) 个终端卡片")
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(.primary.opacity(0.78))
                 }
                 Text("点击卡片右上放大按钮可原地全屏，拖动卡片头可调整顺序")
-                    .foregroundStyle(.white.opacity(0.48))
+                    .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
                 Text(localControlController.isListening ? "AI Local Control 监听中" : "Local Control 未监听")
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(.secondary)
             }
             .font(.system(size: 11, design: .monospaced))
             .padding(.horizontal, 14)
             .frame(height: 30)
             .background(AppTheme.terminalFooter)
-            .environment(\.colorScheme, .dark)
+            .environment(\.colorScheme, resolvedTerminalColorScheme)
         }
     }
 
@@ -1255,7 +1256,7 @@ extension ContentView {
                     .padding(.vertical, 10)
             }
         }
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, resolvedTerminalColorScheme)
         .onHover { hovering in
             if hovering {
                 hoveredRunTileConfigurationID = configuration.id
@@ -1315,7 +1316,7 @@ extension ContentView {
                 .stroke(hasFailure ? AppTheme.statusError.opacity(0.65) : AppTheme.terminalBorder)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, resolvedTerminalColorScheme)
         .onExitCommand { fullscreenRunConfigurationID = nil }
     }
 
@@ -1339,7 +1340,7 @@ extension ContentView {
             if !fullscreen {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.secondary)
                     .frame(width: 14, height: 22)
                     .contentShape(Rectangle())
                     .help("拖动调整卡片顺序")
@@ -1353,7 +1354,7 @@ extension ContentView {
             runConfigurationLogo(configuration, size: 18)
             Text(configuration.name)
                 .font(.system(size: 12.5, weight: .bold))
-                .foregroundStyle(hasFailure ? Color(red: 1, green: 0.88, blue: 0.88) : .white)
+                .foregroundStyle(hasFailure ? AppTheme.terminalErrorText : .primary)
                 .lineLimit(1)
 
             if hasFailure {
@@ -1381,27 +1382,27 @@ extension ContentView {
             Spacer(minLength: 4)
 
             if configuration.webURL?.isEmpty == false {
-                stageDarkIconButton("globe", tint: AppTheme.accent, disabled: !runCoordinator.canOpenWebPage(for: configuration), help: "打开网页") {
+                stageTerminalIconButton("globe", tint: AppTheme.accent, disabled: !runCoordinator.canOpenWebPage(for: configuration), help: "打开网页") {
                     _ = runCoordinator.openWebPage(for: configuration)
                 }
             }
             if state.isLive {
-                stageDarkIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
+                stageTerminalIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
                     runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
                 }
             } else {
-                stageDarkIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
+                stageTerminalIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
                     run(configuration, project: project)
                 }
             }
             if cardWidth >= 320 || fullscreen {
-                stageDarkIconButton("arrow.clockwise", tint: .white.opacity(0.78), disabled: !canRestart, help: "重启") {
+                stageTerminalIconButton("arrow.clockwise", tint: .primary.opacity(0.78), disabled: !canRestart, help: "重启") {
                     runCoordinator.restart(configuration, project: project)
                 }
             }
-            stageDarkIconButton(
+            stageTerminalIconButton(
                 fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                tint: .white.opacity(0.78),
+                tint: .primary.opacity(0.78),
                 disabled: false,
                 help: fullscreen ? "退出全屏" : "放大此终端"
             ) {
@@ -1410,7 +1411,7 @@ extension ContentView {
         }
         .padding(.horizontal, 10)
         .frame(height: 36)
-        .background(hasFailure ? Color(red: 0.35, green: 0.11, blue: 0.13) : AppTheme.terminalHeader)
+        .background(hasFailure ? AppTheme.terminalErrorHeader : AppTheme.terminalHeader)
     }
 
     // MARK: - 共享终端组件与控件
@@ -1421,6 +1422,7 @@ extension ContentView {
             caseSensitive: $terminalSearchCaseSensitive,
             currentMatch: terminalSearchCurrentIndex,
             totalMatches: terminalSearchTotalMatches,
+            terminalColorScheme: resolvedTerminalColorScheme,
             isSearchFocused: $terminalSearchIsFocused,
             onSubmitNext: { performTerminalLogSearch(forward: true) },
             onPrevious: { performTerminalLogSearch(forward: false) },
@@ -1661,7 +1663,7 @@ extension ContentView {
                 .foregroundStyle(AppTheme.statusError)
             Text(message)
                 .font(.system(size: 11.5))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(.primary.opacity(0.92))
                 .lineLimit(2)
                 .textSelection(.enabled)
             Spacer(minLength: 8)
@@ -1697,18 +1699,18 @@ extension ContentView {
                 runConfigurationLogo(configuration, size: 46)
                 Text(configuration.name)
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(.primary.opacity(0.92))
                 Text(configuration.command)
                     .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.62))
+                    .foregroundStyle(.primary.opacity(0.68))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                    .background(AppTheme.terminalControlFill, in: RoundedRectangle(cornerRadius: 6))
                     .lineLimit(2)
                     .textSelection(.enabled)
                 Text("终端会话尚未启动。点击「启动运行」执行配置命令，或直接打开空闲交互终端。")
                     .font(.callout)
-                    .foregroundStyle(.white.opacity(0.54))
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 HStack(spacing: 10) {
                     Button {
@@ -1764,7 +1766,7 @@ extension ContentView {
                     if activeItems.isEmpty {
                         Text("暂无活跃终端会话")
                             .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.48))
+                            .foregroundStyle(.secondary)
                     } else {
                         ForEach(Array(activeItems.enumerated()), id: \.element.id) { index, item in
                             terminalSessionStripPill(
@@ -1778,26 +1780,26 @@ extension ContentView {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Divider().frame(height: 14).overlay(Color.white.opacity(0.16))
+            Divider().frame(height: 14).overlay(AppTheme.terminalBorder)
 
             HStack(spacing: 10) {
                 if state == .running, let startedAt = session?.startedAt {
                     Text(startedAt, style: .timer)
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(.primary.opacity(0.78))
                 } else {
                     Text(focusedConfiguration.isEnabled ? state.statusTitle : "已禁用")
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.secondary)
                 }
                 if state.isLive, let bytes = session?.physicalMemoryBytes {
                     Text(byteCount(bytes))
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(.primary.opacity(0.68))
                 }
                 if let exitCode = session?.lastExitCode {
                     Text("exit \(exitCode)")
                         .monospacedDigit()
-                        .foregroundStyle(exitCode == 0 ? .white.opacity(0.5) : AppTheme.statusError)
+                        .foregroundStyle(exitCode == 0 ? .secondary : AppTheme.statusError)
                 }
             }
             .font(.system(size: 11, design: .monospaced))
@@ -1822,15 +1824,15 @@ extension ContentView {
                 runConfigurationLogo(item.configuration, size: 14)
                 Text(item.configuration.name)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(item.hasFailure ? AppTheme.statusError : (isSelected ? .white : .white.opacity(0.78)))
+                    .foregroundStyle(item.hasFailure ? AppTheme.statusError : (isSelected ? .primary : .primary.opacity(0.78)))
                     .lineLimit(1)
                 if showsWorkspaceTag {
                     Text(item.workspaceName)
                         .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
+                        .background(AppTheme.terminalControlFill, in: RoundedRectangle(cornerRadius: 3))
                 }
                 if item.hasFailure {
                     Circle().fill(AppTheme.statusError).frame(width: 5.5, height: 5.5)
@@ -1846,13 +1848,13 @@ extension ContentView {
                 if let shortcutNumber {
                     Text("⌘\(shortcutNumber)")
                         .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.38))
+                        .foregroundStyle(.secondary.opacity(0.75))
                 }
             }
             .padding(.horizontal, 8)
             .frame(height: 24)
             .background(
-                isSelected ? AppTheme.accent.opacity(0.20) : Color.white.opacity(0.05),
+                isSelected ? AppTheme.accent.opacity(0.18) : AppTheme.terminalControlFill,
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
             .overlay {
@@ -1868,7 +1870,7 @@ extension ContentView {
         .buttonStyle(.plain)
     }
 
-    private func stageDarkIconButton(
+    private func stageTerminalIconButton(
         _ systemImage: String,
         tint: Color,
         disabled: Bool,
@@ -1880,7 +1882,7 @@ extension ContentView {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 22, height: 22)
-                .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
+                .background(AppTheme.terminalControlFill, in: RoundedRectangle(cornerRadius: 5))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

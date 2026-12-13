@@ -648,6 +648,9 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     var onInput: ((ArraySlice<UInt8>) -> Void)?
     var onAutoScrollLockChange: ((Bool) -> Void)?
     private(set) var isAutoScrollLocked = false
+    private(set) var terminalColorSchemePreference = TerminalColorSchemePreference.load()
+    private(set) var appliedTerminalPalette: TerminalPalette?
+    private var isApplyingTerminalTheme = false
     private var historyGrowthLines = TerminalOptions.default.scrollback
     private var maximumHistoryLines = 10_000
     private var historyLines = TerminalOptions.default.scrollback
@@ -666,6 +669,58 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
         maximumHistoryLines = clampedMax
         historyLines = clampedInitial
         terminal.changeHistorySize(clampedInitial)
+    }
+
+    func applyTerminalTheme(
+        preference: TerminalColorSchemePreference? = nil,
+        appearanceOverride: NSAppearance? = nil,
+        force: Bool = false
+    ) {
+        if let preference {
+            terminalColorSchemePreference = preference
+        }
+        guard !isApplyingTerminalTheme else { return }
+        isApplyingTerminalTheme = true
+        defer { isApplyingTerminalTheme = false }
+
+        let targetViewAppearance: NSAppearance? = terminalColorSchemePreference == .alwaysDark
+            ? NSAppearance(named: .darkAqua)
+            : nil
+        if appearance?.name != targetViewAppearance?.name {
+            appearance = targetViewAppearance
+        }
+
+        let resolvedAppearance = appearanceOverride
+            ?? (window != nil ? effectiveAppearance : NSApplication.shared.effectiveAppearance)
+        let isDark = terminalColorSchemePreference.resolvesToDark(appearance: resolvedAppearance)
+        let palette: TerminalPalette = isDark ? .dark : .light
+
+        guard force || appliedTerminalPalette != palette else { return }
+        appliedTerminalPalette = palette
+        nativeBackgroundColor = palette.background
+        nativeForegroundColor = palette.foreground
+        caretColor = palette.caret
+        caretTextColor = palette.caretText
+        selectedTextBackgroundColor = palette.selectionBackground
+        installColors(palette.ansiRGB.map { rgb in
+            SwiftTerm.Color(
+                red: UInt16(rgb.red) * 257,
+                green: UInt16(rgb.green) * 257,
+                blue: UInt16(rgb.blue) * 257
+            )
+        })
+        layer?.backgroundColor = palette.background.cgColor
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTerminalTheme()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyTerminalTheme()
     }
 
     override func send(source: TerminalView, data: ArraySlice<UInt8>) {
@@ -949,6 +1004,7 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
         if let font = Self.preferredTerminalFont {
             terminal.font = font
         }
+        terminal.applyTerminalTheme(preference: TerminalColorSchemePreference.load(), force: true)
         terminal.processDelegate = self
         terminal.onInput = { [weak self] data in
             guard data.contains(10) || data.contains(13) || data.contains(3) || data.contains(4) else { return }
@@ -1470,6 +1526,8 @@ final class ProjectRunCoordinator: ObservableObject {
     private var batchStartTasks: [UUID: Task<Void, Never>] = [:]
     private var portRefreshTask: Task<Void, Never>?
     private var portRefreshPending = false
+    private var terminalColorSchemePreference = TerminalColorSchemePreference.load()
+    private var activeAppAppearance: AppAppearance = AppAppearance.load()
 
     init(
         projectsModel: ProjectsViewModel,
@@ -2661,8 +2719,33 @@ final class ProjectRunCoordinator: ObservableObject {
         configuration.webURL?.isEmpty == false && sessions[configuration.id]?.state == .running
     }
 
+    func applyTerminalColorSchemePreference(
+        _ preference: TerminalColorSchemePreference,
+        appAppearance: AppAppearance
+    ) {
+        terminalColorSchemePreference = preference
+        activeAppAppearance = appAppearance
+        let appearanceOverride = appAppearance.nsAppearance
+        for session in sessions.values {
+            if let terminal = session.terminalView as? AdaptiveProjectRunTerminalView {
+                terminal.applyTerminalTheme(
+                    preference: preference,
+                    appearanceOverride: appearanceOverride,
+                    force: true
+                )
+            }
+        }
+    }
+
     private func makeSession(for configurationID: String) -> ProjectRunSession {
         let session = ProjectRunSession(configurationID: configurationID, engine: makeEngine())
+        if let terminal = session.terminalView as? AdaptiveProjectRunTerminalView {
+            terminal.applyTerminalTheme(
+                preference: terminalColorSchemePreference,
+                appearanceOverride: activeAppAppearance.nsAppearance,
+                force: true
+            )
+        }
         session.onAutoScrollLockStateChange = { [weak self] in
             self?.objectWillChange.send()
         }
