@@ -49,15 +49,27 @@ extension ContentView {
             }
 
             GeometryReader { geometry in
+                let layout = ManagementSplitPaneLayout.projects
+                let totalWidth = geometry.size.width
+                let detailWidth = layout.resolvedDetailWidth(storedWidth: projectDetailWidth, totalWidth: totalWidth)
+                let listWidth = max(0, totalWidth - detailWidth - layout.handleWidth)
                 HStack(alignment: .top, spacing: 0) {
                     projectList
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Rectangle()
-                        .fill(AppTheme.border)
-                        .frame(width: 1)
+                        .frame(width: listWidth)
                         .frame(maxHeight: .infinity)
+                    ManagementSplitHandle(
+                        layout: layout,
+                        totalWidth: totalWidth,
+                        storedDetailWidth: $projectDetailWidth,
+                        accessibilityLabelText: "调整项目列表与详情的宽度",
+                        helpText: "左右拖动调整项目列表与详情宽度，双击还原默认比例"
+                    ) { committedWidth in
+                        layout.saveDetailWidth(committedWidth)
+                    }
+                    .frame(width: layout.handleWidth)
+                    .frame(maxHeight: .infinity)
                     projectDetail
-                        .frame(width: min(max(geometry.size.width * 0.44, 400), 640))
+                        .frame(width: detailWidth)
                         .frame(maxHeight: .infinity)
                 }
             }

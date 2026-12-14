@@ -1466,4 +1466,132 @@ final class WorkspaceNavigationTests: XCTestCase {
             "DEC-001: 聚焦未启动配置到终端舞台不得隐式拉起空闲 Shell"
         )
     }
+
+    // MARK: - Task-ProjectSplit-005（DEC-019）：管理页左右分栏布局、独立持久化与分隔条护栏单测
+
+    func testManagementSplitPaneLayoutDefaultsAndClampingAcrossNormalNarrowAndExtremeWidths() {
+        let projects = ManagementSplitPaneLayout.projects
+        let runs = ManagementSplitPaneLayout.runConfigurations
+
+        // 1. 常规与宽屏默认宽度（项目页 44% 钳制 400..640；运行配置页 45% 钳制 420..680）
+        XCTAssertEqual(projects.resolvedDetailWidth(storedWidth: nil, totalWidth: 1200), 528, accuracy: 0.001)
+        XCTAssertEqual(projects.resolvedDetailWidth(storedWidth: nil, totalWidth: 2000), 640, accuracy: 0.001)
+        XCTAssertEqual(runs.resolvedDetailWidth(storedWidth: nil, totalWidth: 1200), 540, accuracy: 0.001)
+        XCTAssertEqual(runs.resolvedDetailWidth(storedWidth: nil, totalWidth: 2000), 680, accuracy: 0.001)
+
+        // 2. 1020pt 窄窗（280pt 最大侧栏 -> 主区 740pt；244pt 理想侧栏 -> 主区 776pt）
+        XCTAssertEqual(projects.resolvedDetailWidth(storedWidth: nil, totalWidth: 740), 400, accuracy: 0.001)
+        XCTAssertEqual(projects.clampedDetailWidth(100, totalWidth: 740), 360, accuracy: 0.001)
+        XCTAssertEqual(projects.clampedDetailWidth(900, totalWidth: 740), 414, accuracy: 0.001)
+        XCTAssertEqual(740 - projects.clampedDetailWidth(900, totalWidth: 740) - projects.handleWidth, 320, accuracy: 0.001)
+
+        XCTAssertEqual(runs.resolvedDetailWidth(storedWidth: nil, totalWidth: 776), 410, accuracy: 0.001)
+        XCTAssertEqual(776 - runs.resolvedDetailWidth(storedWidth: nil, totalWidth: 776) - runs.handleWidth, 360, accuracy: 0.001)
+        XCTAssertEqual(runs.resolvedDetailWidth(storedWidth: nil, totalWidth: 740), 380, accuracy: 0.001)
+        XCTAssertEqual(runs.clampedDetailWidth(100, totalWidth: 740), 380, accuracy: 0.001)
+        XCTAssertEqual(runs.clampedDetailWidth(900, totalWidth: 740), 380, accuracy: 0.001)
+
+        // 3. 极端/退化容器宽度与非法输入：绝不越界或产出 NaN/负值
+        for layout in [projects, runs] {
+            XCTAssertEqual(layout.resolvedDetailWidth(storedWidth: 500, totalWidth: 0), 0)
+            XCTAssertEqual(layout.resolvedDetailWidth(storedWidth: 500, totalWidth: -20), 0)
+            XCTAssertEqual(layout.resolvedDetailWidth(storedWidth: 500, totalWidth: .nan), 0)
+            XCTAssertEqual(layout.resolvedDetailWidth(storedWidth: 500, totalWidth: .infinity), 0)
+
+            let tinyTotal: CGFloat = 200
+            let tinyDetail = layout.resolvedDetailWidth(storedWidth: 500, totalWidth: tinyTotal)
+            XCTAssertEqual(tinyDetail, tinyTotal - layout.handleWidth, accuracy: 0.001)
+            XCTAssertGreaterThanOrEqual(tinyTotal - tinyDetail - layout.handleWidth, 0)
+
+            XCTAssertEqual(
+                layout.resolvedDetailWidth(storedWidth: .nan, totalWidth: 1200),
+                layout.resolvedDetailWidth(storedWidth: nil, totalWidth: 1200),
+                accuracy: 0.001
+            )
+            XCTAssertEqual(
+                layout.resolvedDetailWidth(storedWidth: -50, totalWidth: 1200),
+                layout.resolvedDetailWidth(storedWidth: nil, totalWidth: 1200),
+                accuracy: 0.001
+            )
+            XCTAssertEqual(
+                layout.resolvedDetailWidth(storedWidth: .infinity, totalWidth: 1200),
+                layout.resolvedDetailWidth(storedWidth: nil, totalWidth: 1200),
+                accuracy: 0.001
+            )
+        }
+    }
+
+    func testManagementSplitPaneLayoutPersistsAndClearsIndependentlyWithInvalidFallback() throws {
+        let suiteName = "ManagementSplitPaneLayoutTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let projects = ManagementSplitPaneLayout.projects
+        let runs = ManagementSplitPaneLayout.runConfigurations
+        XCTAssertNotEqual(projects.storageKey, runs.storageKey)
+
+        // 默认无记录
+        XCTAssertNil(projects.loadStoredDetailWidth(from: defaults))
+        XCTAssertNil(runs.loadStoredDetailWidth(from: defaults))
+
+        // 独立写入互不干扰
+        projects.saveDetailWidth(488, to: defaults)
+        runs.saveDetailWidth(612, to: defaults)
+        XCTAssertEqual(projects.loadStoredDetailWidth(from: defaults) ?? -1, 488, accuracy: 0.001)
+        XCTAssertEqual(runs.loadStoredDetailWidth(from: defaults) ?? -1, 612, accuracy: 0.001)
+
+        // 双击还原（保存 nil）仅清除对应页面记录，保留另一页面
+        projects.saveDetailWidth(nil, to: defaults)
+        XCTAssertNil(projects.loadStoredDetailWidth(from: defaults))
+        XCTAssertEqual(runs.loadStoredDetailWidth(from: defaults) ?? -1, 612, accuracy: 0.001)
+
+        // 非法持久化值（0、负数、非数字字符串、布尔、NaN、Infinity）均安全回退为 nil
+        for invalidValue: Any in [0.0, -120.0, "not-a-width", true, Double.nan, Double.infinity] {
+            defaults.set(invalidValue, forKey: projects.storageKey)
+            XCTAssertNil(
+                projects.loadStoredDetailWidth(from: defaults),
+                "非法持久化值 \(invalidValue) 应安全回退为 nil"
+            )
+        }
+
+        // 保存非正/非有限值也应清除 key
+        runs.saveDetailWidth(0, to: defaults)
+        XCTAssertNil(runs.loadStoredDetailWidth(from: defaults))
+        runs.saveDetailWidth(520, to: defaults)
+        runs.saveDetailWidth(.nan, to: defaults)
+        XCTAssertNil(runs.loadStoredDetailWidth(from: defaults))
+    }
+
+    @MainActor
+    func testManagementSplitHandleInstallsWindowFillDoubleClickGuard() throws {
+        var committed: CGFloat? = 480
+        let handle = ManagementSplitHandle(
+            layout: .projects,
+            totalWidth: 1000,
+            storedDetailWidth: Binding(get: { committed }, set: { committed = $0 }),
+            accessibilityLabelText: "调整项目列表与详情的宽度",
+            helpText: "左右拖动调整项目列表与详情宽度，双击还原默认比例"
+        ) { committed = $0 }
+        .frame(width: ManagementSplitPaneLayout.projects.handleWidth, height: 400)
+
+        let host = NSHostingController(rootView: handle)
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 20, height: 400))
+        window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        func containsExclusionMarker(in view: NSView) -> Bool {
+            if view is WindowFillInteractiveRegionView { return true }
+            return view.subviews.contains(where: containsExclusionMarker(in:))
+        }
+
+        let contentView = try XCTUnwrap(window.contentView)
+        XCTAssertTrue(
+            containsExclusionMarker(in: contentView),
+            "ManagementSplitHandle 必须挂载 blocksWindowFillDoubleClick 护栏标记"
+        )
+    }
 }

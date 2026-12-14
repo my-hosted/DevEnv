@@ -473,3 +473,78 @@ enum WorkspaceTileOrderHelper {
         return RunTileOrder.moving(draggedID, to: targetID, after: after, in: merged)
     }
 }
+
+/// 管理页左右分栏（左列表 + 右详情）的纯布局计算与独立持久化辅助（DEC-019）。
+struct ManagementSplitPaneLayout: Equatable, Sendable {
+    let storageKey: String
+    let handleWidth: CGFloat
+    let minimumListWidth: CGFloat
+    let minimumDetailWidth: CGFloat
+    let defaultDetailRatio: CGFloat
+    let defaultDetailMinimumWidth: CGFloat
+    let defaultDetailMaximumWidth: CGFloat
+
+    static let runConfigurations = Self(
+        storageKey: "runConfigurationDetailWidth",
+        handleWidth: 6,
+        minimumListWidth: 360,
+        minimumDetailWidth: 380,
+        defaultDetailRatio: 0.45,
+        defaultDetailMinimumWidth: 420,
+        defaultDetailMaximumWidth: 680
+    )
+
+    static let projects = Self(
+        storageKey: "projectDetailWidth",
+        handleWidth: 6,
+        minimumListWidth: 320,
+        minimumDetailWidth: 360,
+        defaultDetailRatio: 0.44,
+        defaultDetailMinimumWidth: 400,
+        defaultDetailMaximumWidth: 640
+    )
+
+    func defaultDetailWidth(totalWidth: CGFloat) -> CGFloat {
+        guard totalWidth.isFinite, totalWidth > 0 else { return 0 }
+        return min(max(totalWidth * defaultDetailRatio, defaultDetailMinimumWidth), defaultDetailMaximumWidth)
+    }
+
+    func resolvedDetailWidth(storedWidth: CGFloat?, totalWidth: CGFloat) -> CGFloat {
+        let proposed: CGFloat
+        if let storedWidth, storedWidth.isFinite, storedWidth > 0 {
+            proposed = storedWidth
+        } else {
+            proposed = defaultDetailWidth(totalWidth: totalWidth)
+        }
+        return clampedDetailWidth(proposed, totalWidth: totalWidth)
+    }
+
+    func clampedDetailWidth(_ proposed: CGFloat, totalWidth: CGFloat) -> CGFloat {
+        guard totalWidth.isFinite else { return 0 }
+        let usableWidth = max(0, totalWidth - handleWidth)
+        guard usableWidth > 0 else { return 0 }
+        let fallback = defaultDetailWidth(totalWidth: totalWidth)
+        let candidate = (proposed.isFinite && proposed > 0) ? proposed : fallback
+        let effectiveMinimum = min(minimumDetailWidth, usableWidth)
+        let effectiveMaximum = max(effectiveMinimum, usableWidth - minimumListWidth)
+        return min(max(candidate, effectiveMinimum), effectiveMaximum)
+    }
+
+    func loadStoredDetailWidth(from defaults: UserDefaults = .standard) -> CGFloat? {
+        guard let number = defaults.object(forKey: storageKey) as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        let value = CGFloat(number.doubleValue)
+        guard value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    func saveDetailWidth(_ width: CGFloat?, to defaults: UserDefaults = .standard) {
+        guard let width, width.isFinite, width > 0 else {
+            defaults.removeObject(forKey: storageKey)
+            return
+        }
+        defaults.set(Double(width), forKey: storageKey)
+    }
+}

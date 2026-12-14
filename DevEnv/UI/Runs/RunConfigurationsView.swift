@@ -282,18 +282,29 @@ extension ContentView {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
             GeometryReader { geometry in
+                let layout = ManagementSplitPaneLayout.runConfigurations
                 let totalWidth = geometry.size.width
-                let detailWidth = isRunDetailVisible ? resolvedRunDetailWidth(totalWidth: totalWidth) : 0
-                let handleWidth = isRunDetailVisible ? runSplitHandleWidth : 0
+                let detailWidth = isRunDetailVisible
+                    ? layout.resolvedDetailWidth(storedWidth: runDetailWidth, totalWidth: totalWidth)
+                    : 0
+                let handleWidth = isRunDetailVisible ? layout.handleWidth : 0
                 let listWidth = max(0, totalWidth - detailWidth - handleWidth)
                 HStack(alignment: .top, spacing: 0) {
                     runConfigurationTable
                         .frame(width: listWidth)
                         .frame(maxHeight: .infinity)
                     if isRunDetailVisible {
-                        runSplitHandle(totalWidth: totalWidth)
-                            .frame(width: runSplitHandleWidth)
-                            .frame(maxHeight: .infinity)
+                        ManagementSplitHandle(
+                            layout: layout,
+                            totalWidth: totalWidth,
+                            storedDetailWidth: $runDetailWidth,
+                            accessibilityLabelText: "调整运行配置列表与详情的宽度",
+                            helpText: "左右拖动调整运行配置列表与详情宽度，双击还原默认比例"
+                        ) { committedWidth in
+                            layout.saveDetailWidth(committedWidth)
+                        }
+                        .frame(width: layout.handleWidth)
+                        .frame(maxHeight: .infinity)
                         runConfigurationDetail
                             .frame(width: detailWidth)
                             .frame(maxHeight: .infinity)
@@ -305,57 +316,6 @@ extension ContentView {
 
     var runEmptyDescription: String {
         runProjectFilterID == nil ? "在工作区保存名称、命令和工作目录；项目关联可选。" : "当前项目尚未保存运行配置。"
-    }
-
-    var runSplitHandleWidth: CGFloat { 6 }
-    var runSplitMinimumDetailWidth: CGFloat { 380 }
-    var runSplitMinimumListWidth: CGFloat { 360 }
-
-    func resolvedRunDetailWidth(totalWidth: CGFloat) -> CGFloat {
-        let defaultWidth = min(max(totalWidth * 0.45, 420), 680)
-        return clampedRunDetailWidth(runDetailWidth ?? defaultWidth, totalWidth: totalWidth)
-    }
-
-    func clampedRunDetailWidth(_ proposed: CGFloat, totalWidth: CGFloat) -> CGFloat {
-        let maxWidth = max(runSplitMinimumDetailWidth, totalWidth - runSplitMinimumListWidth - runSplitHandleWidth)
-        return min(max(proposed, runSplitMinimumDetailWidth), maxWidth)
-    }
-
-    func runSplitHandle(totalWidth: CGFloat) -> some View {
-        let isActive = isRunSplitterHovering || runResizeStartWidth != nil
-        return ZStack {
-            AppTheme.cardSurface
-            Rectangle()
-                .fill(isActive ? AppTheme.accent.opacity(0.65) : AppTheme.border)
-                .frame(width: isActive ? 2.5 : 1)
-                .frame(maxHeight: .infinity)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            guard hovering != isRunSplitterHovering else { return }
-            isRunSplitterHovering = hovering
-            if hovering {
-                NSCursor.resizeLeftRight.push()
-            } else {
-                NSCursor.pop()
-            }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { value in
-                    if runResizeStartWidth == nil {
-                        runResizeStartWidth = resolvedRunDetailWidth(totalWidth: totalWidth)
-                    }
-                    let startWidth = runResizeStartWidth ?? resolvedRunDetailWidth(totalWidth: totalWidth)
-                    runDetailWidth = clampedRunDetailWidth(startWidth - value.translation.width, totalWidth: totalWidth)
-                }
-                .onEnded { _ in
-                    runResizeStartWidth = nil
-                }
-        )
-        .accessibilityLabel("调整运行配置列表与详情的宽度")
-        .accessibilityHint("左右拖动以调整两侧宽度")
     }
 
     // MARK: - 终端舞台网格与导播台共享卡片辅助

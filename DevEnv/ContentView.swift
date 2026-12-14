@@ -97,6 +97,7 @@ struct ContentView: View {
     @State var pendingProjectRemovalIDs: Set<String> = []
     @State var isConfirmingProjectStoreReset = false
     @State var selectedProjectID: String?
+    @State var projectDetailWidth: CGFloat? = ManagementSplitPaneLayout.projects.loadStoredDetailWidth()
     @State var projectSearchText = ""
     @State var activeRunsWorkspaceFilterID: String?
     @State var portOccupancyFilter: PortOccupancyFilter = .all
@@ -144,9 +145,7 @@ struct ContentView: View {
     // 运行配置与终端视图状态
     @State var selectedRunConfigurationID: String?
     @State var isRunDetailVisible = true
-    @State var runDetailWidth: CGFloat?
-    @State var runResizeStartWidth: CGFloat?
-    @State var isRunSplitterHovering = false
+    @State var runDetailWidth: CGFloat? = ManagementSplitPaneLayout.runConfigurations.loadStoredDetailWidth()
     @AppStorage("runTiledCardsPerRow") var runTiledCardsPerRow = 2
     @State var runTileOrder: [String] = []
     @State var draggingRunConfigurationID: String?

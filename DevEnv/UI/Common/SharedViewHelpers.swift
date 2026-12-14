@@ -171,3 +171,85 @@ extension ContentView {
         return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)
     }
 }
+
+/// 管理页左右分栏共用拖拽分隔条（DEC-019）：
+/// 6pt 命中热区、1pt→2.5pt 悬停/拖拽高亮、双击还原默认宽度并清除持久化、
+/// 挂载 `.blocksWindowFillDoubleClick()` 防误触窗口铺满，并在 `.onDisappear` 成对弹出光标防泄漏。
+struct ManagementSplitHandle: View {
+    let layout: ManagementSplitPaneLayout
+    let totalWidth: CGFloat
+    @Binding var storedDetailWidth: CGFloat?
+    let accessibilityLabelText: String
+    let helpText: String
+    let onCommitWidth: (CGFloat?) -> Void
+
+    @State private var isHovering = false
+    @State private var dragStartDetailWidth: CGFloat?
+
+    var body: some View {
+        let isActive = isHovering || dragStartDetailWidth != nil
+        ZStack {
+            AppTheme.cardSurface
+            Rectangle()
+                .fill(isActive ? AppTheme.accent.opacity(0.65) : AppTheme.border)
+                .frame(width: isActive ? 2.5 : 1)
+                .frame(maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .blocksWindowFillDoubleClick()
+        .onHover { hovering in
+            guard hovering != isHovering else { return }
+            isHovering = hovering
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .onDisappear {
+            if isHovering {
+                isHovering = false
+                NSCursor.pop()
+            }
+            dragStartDetailWidth = nil
+        }
+        .onTapGesture(count: 2) {
+            dragStartDetailWidth = nil
+            storedDetailWidth = nil
+            onCommitWidth(nil)
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartDetailWidth == nil {
+                        dragStartDetailWidth = layout.resolvedDetailWidth(
+                            storedWidth: storedDetailWidth,
+                            totalWidth: totalWidth
+                        )
+                    }
+                    let startWidth = dragStartDetailWidth ?? layout.resolvedDetailWidth(
+                        storedWidth: storedDetailWidth,
+                        totalWidth: totalWidth
+                    )
+                    storedDetailWidth = layout.clampedDetailWidth(
+                        startWidth - value.translation.width,
+                        totalWidth: totalWidth
+                    )
+                }
+                .onEnded { value in
+                    defer { dragStartDetailWidth = nil }
+                    guard let startWidth = dragStartDetailWidth else { return }
+                    let finalWidth = layout.clampedDetailWidth(
+                        startWidth - value.translation.width,
+                        totalWidth: totalWidth
+                    )
+                    storedDetailWidth = finalWidth
+                    onCommitWidth(finalWidth)
+                }
+        )
+        .help(helpText)
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityHint("左右拖动以调整两侧宽度，双击还原默认比例")
+    }
+}
