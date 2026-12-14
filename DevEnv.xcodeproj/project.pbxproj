@@ -47,6 +47,9 @@
 		10000000000000000000010E /* TerminalStageState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011E /* TerminalStageState.swift */; };
 		10000000000000000000010F /* TerminalAccountQuickPopover.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10000000000000000000011F /* TerminalAccountQuickPopover.swift */; };
 		100000000000000000000120 /* TerminalInspectorDrawer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000121 /* TerminalInspectorDrawer.swift */; };
+		100000000000000000000122 /* StatusBarState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000123 /* StatusBarState.swift */; };
+		100000000000000000000124 /* StatusBarPopoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000125 /* StatusBarPopoverView.swift */; };
+		100000000000000000000126 /* StatusBarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000127 /* StatusBarTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -114,6 +117,9 @@
 		10000000000000000000011E /* TerminalStageState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalStageState.swift; path = UI/Terminal/TerminalStageState.swift; sourceTree = "<group>"; };
 		10000000000000000000011F /* TerminalAccountQuickPopover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalAccountQuickPopover.swift; path = UI/Terminal/TerminalAccountQuickPopover.swift; sourceTree = "<group>"; };
 		100000000000000000000121 /* TerminalInspectorDrawer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalInspectorDrawer.swift; path = UI/Terminal/TerminalInspectorDrawer.swift; sourceTree = "<group>"; };
+		100000000000000000000123 /* StatusBarState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = StatusBarState.swift; path = UI/StatusBar/StatusBarState.swift; sourceTree = "<group>"; };
+		100000000000000000000125 /* StatusBarPopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = StatusBarPopoverView.swift; path = UI/StatusBar/StatusBarPopoverView.swift; sourceTree = "<group>"; };
+		100000000000000000000127 /* StatusBarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBarTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -201,6 +207,7 @@
 				1000000000000000000000C8 /* LocalControlServerTests.swift */,
 				1000000000000000000000F2 /* PortScannerTests.swift */,
 				10000000000000000000011D /* WorkspaceNavigationTests.swift */,
+				100000000000000000000127 /* StatusBarTests.swift */,
 			);
 			path = DevEnvTests;
 			sourceTree = "<group>";
@@ -223,6 +230,8 @@
 				10000000000000000000011A /* RunMonitorViews.swift */,
 				10000000000000000000011B /* SettingsManagementView.swift */,
 				10000000000000000000011C /* SharedViewHelpers.swift */,
+				100000000000000000000123 /* StatusBarState.swift */,
+				100000000000000000000125 /* StatusBarPopoverView.swift */,
 			);
 			name = UI;
 			sourceTree = "<group>";
@@ -364,6 +373,8 @@
 				10000000000000000000010A /* RunMonitorViews.swift in Sources */,
 				10000000000000000000010B /* SettingsManagementView.swift in Sources */,
 				10000000000000000000010C /* SharedViewHelpers.swift in Sources */,
+				100000000000000000000122 /* StatusBarState.swift in Sources */,
+				100000000000000000000124 /* StatusBarPopoverView.swift in Sources */,
 				1000000000000000000000F3 /* PortScanner.swift in Sources */,
 				100000000000000000000008 /* ProjectRecords.swift in Sources */,
 				10000000000000000000000C /* ProjectRunSessions.swift in Sources */,
@@ -397,6 +408,7 @@
 				1000000000000000000000DA /* LocalControlServerTests.swift in Sources */,
 				1000000000000000000000F4 /* PortScannerTests.swift in Sources */,
 				10000000000000000000010D /* WorkspaceNavigationTests.swift in Sources */,
+				100000000000000000000126 /* StatusBarTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

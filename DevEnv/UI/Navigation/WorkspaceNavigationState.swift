@@ -1,7 +1,7 @@
 import Foundation
 
 /// 主区顶层路由（DEC-010 / DEC-014）：默认直达终端舞台，低频管理视图全幅展开。
-enum MainRoute: Hashable, CaseIterable, Sendable {
+enum MainRoute: String, Hashable, CaseIterable, Sendable {
     case terminalStage
     case configurations
     case projects

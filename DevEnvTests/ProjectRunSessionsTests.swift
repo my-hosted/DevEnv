@@ -1216,12 +1216,18 @@ final class ProjectRunSessionsTests: XCTestCase {
 
         XCTAssertEqual(
             appDelegate.statusMenu.items.map(\.title),
-            ["打开 DevEnv", "", "0 个运行中", "", "默认工作区", "暂无运行配置", "", "启动未运行配置", "停止此工作区", "", "全局操作", "", "检查更新…", "", "退出 DevEnv…"]
+            ["打开 DevEnv", "", "0 个运行中", "", "全部工作区停止", "", "检查更新…", "", "退出 DevEnv…"]
         )
-        XCTAssertFalse(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区启动")?.isEnabled ?? true)
-        XCTAssertFalse(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区停止")?.isEnabled ?? true)
+        XCTAssertFalse(appDelegate.statusMenu.item(withTitle: "全部工作区停止")?.isEnabled ?? true)
+        XCTAssertEqual(appDelegate.statusMenu.items.last?.keyEquivalent, "q")
+
+        let snapshot = appDelegate.statusBarPanelModel.snapshot()
+        XCTAssertEqual(snapshot.batchSummary.startCandidateCount, 0)
+        XCTAssertFalse(snapshot.batchSummary.canStop)
+        XCTAssertTrue(snapshot.entries.isEmpty)
     }
 
+    @MainActor
     func testStatusMenuImagesStayVisibleOnMacOS27AcrossSessionStates() throws {
         guard #available(macOS 27.0, *) else { throw XCTSkip("Requires macOS 27 menu image visibility") }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1238,12 +1244,10 @@ final class ProjectRunSessionsTests: XCTestCase {
 
         func checkMenuImages() throws {
             delegate.rebuildStatusMenu()
-            let summary = try XCTUnwrap(delegate.statusMenu.items.first { $0.title.hasSuffix("个运行中") })
-            XCTAssertNotNil(summary.image)
-            let configurationItem = try XCTUnwrap(delegate.statusMenu.items.first {
-                $0.representedObject as? String == configuration.id && $0.submenu != nil
+            let summary = try XCTUnwrap(delegate.statusMenu.items.first {
+                $0.title.contains("运行中") || $0.title.contains("就绪") || $0.title.contains("异常")
             })
-            XCTAssertNotNil(configurationItem.image)
+            XCTAssertNotNil(summary.image)
             var menus = [delegate.statusMenu]
             while let menu = menus.popLast() {
                 for item in menu.items {
@@ -1263,7 +1267,8 @@ final class ProjectRunSessionsTests: XCTestCase {
         try checkMenuImages()
     }
 
-    func testNativeStatusMenuBoundsLongCommandsAndScopesWorkspaceControls() throws {
+    @MainActor
+    func testStatusBarPanelIsolatesWorkspaceSelectionAndScopesBatchControls() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let model = ProjectsViewModel(store: ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json")))
@@ -1276,39 +1281,34 @@ final class ProjectRunSessionsTests: XCTestCase {
         }
         let coordinator = ProjectRunCoordinator(projectsModel: model, makeEngine: { FakeProjectRunEngine() },
             shellProvider: FakeProjectRunShellProvider(path: "/bin/zsh"), scheduler: FakeProjectRunScheduler())
-        let delegate = DevEnvAppDelegate(projectsModel: model, runCoordinator: coordinator, statusBarRunPageHandoff: {})
-        delegate.rebuildStatusMenu()
-        let rows = delegate.statusMenu.items.filter { $0.submenu?.item(withTitle: "查看配置") != nil }
-        XCTAssertEqual(rows.count, 12)
-        XCTAssertFalse(rows.contains { $0.representedObject as? String == first.id })
-        XCTAssertEqual(rows.first?.subtitle, String(command.prefix(35)) + "…")
-        XCTAssertNil(rows.first?.toolTip)
-        XCTAssertEqual(delegate.statusMenu.minimumWidth, 320)
-        XCTAssertTrue(delegate.statusMenu.items.allSatisfy { $0.view == nil })
-        let global = try XCTUnwrap(delegate.statusMenu.items.first { $0.submenu?.item(withTitle: "全部工作区启动 (13)…") != nil })
-        XCTAssertEqual(global.submenu?.items.map(\.title), ["全部工作区启动 (13)…", "全部工作区停止"])
-        XCTAssertEqual(delegate.statusMenu.items.last?.keyEquivalent, "q")
+        let delegate = DevEnvAppDelegate(projectsModel: model, runCoordinator: coordinator)
+        let panel = delegate.statusBarPanelModel
 
-        let choices = try XCTUnwrap(delegate.statusMenu.item(withTitle: workspace.name)?.submenu)
-        let displayedMenu = delegate.statusMenu
-        XCTAssertEqual(choices.items.first { $0.representedObject as? String == workspace.id }?.state, .on)
-        let choice = try XCTUnwrap(choices.items.first { $0.representedObject as? String == first.workspaceID })
-        let button = try XCTUnwrap(choice.view?.subviews.first as? NSButton)
-        button.performClick(nil)
-        XCTAssertEqual(model.document.selectedWorkspaceID, first.workspaceID)
-        XCTAssertTrue(delegate.statusMenu === displayedMenu)
-        XCTAssertTrue(delegate.statusMenu.item(withTitle: "默认工作区")?.submenu === choices)
-        XCTAssertEqual(button.state, .on)
-        XCTAssertEqual(choices.items.first { $0.representedObject as? String == workspace.id }?.state, .off)
-        let selectedRows = delegate.statusMenu.items.filter { $0.submenu?.item(withTitle: "查看配置") != nil }
-        XCTAssertEqual(selectedRows.compactMap { $0.representedObject as? String }, [first.id])
-        let start = try XCTUnwrap(delegate.statusMenu.item(withTitle: "启动未运行配置"))
-        XCTAssertEqual(start.representedObject as? String, first.workspaceID)
-        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(start.action), to: start.target, from: start))
+        // 默认跨工作区视图汇总全部 13 个待启动配置
+        let allSnapshot = panel.snapshot()
+        XCTAssertEqual(allSnapshot.effectiveScope, .allActive)
+        XCTAssertEqual(allSnapshot.batchSummary.startCandidateCount, 13)
+        XCTAssertTrue(allSnapshot.batchSummary.requiresStartConfirmation)
+        XCTAssertEqual(allSnapshot.batchSummary.startTitle, "全部启动 (13)…")
+
+        // 面板内切换到默认工作区不修改主窗口 selectedWorkspaceID（DEC-003）
+        panel.selectScope(.workspace(first.workspaceID))
+        XCTAssertEqual(model.document.selectedWorkspaceID, workspace.id, "状态栏筛选切换不得污染主窗口当前工作区")
+        let wsSnapshot = panel.snapshot()
+        XCTAssertEqual(wsSnapshot.entries.map(\.id), [first.id])
+        XCTAssertEqual(wsSnapshot.batchSummary.startCandidateCount, 1)
+        XCTAssertFalse(wsSnapshot.batchSummary.requiresStartConfirmation)
+
+        // 工作区范围启动仅启动该工作区的 1 个配置且不弹主窗口
+        var openedMainWindow = 0
+        delegate.connectMainWindow { openedMainWindow += 1 }
+        panel.requestBatchStart(workspaceID: first.workspaceID)
+        XCTAssertEqual(openedMainWindow, 0)
         XCTAssertEqual(coordinator.session(for: first.id)?.state, .running)
         XCTAssertEqual(coordinator.sessions.count, 1)
     }
 
+    @MainActor
     func testStatusBarConfigurationStartOnlyLaunchesSelectedIdleConfiguration() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1319,75 +1319,73 @@ final class ProjectRunSessionsTests: XCTestCase {
         let coordinator = ProjectRunCoordinator(projectsModel: model, makeEngine: factory.makeEngine,
             shellProvider: FakeProjectRunShellProvider(path: "/bin/zsh"), scheduler: FakeProjectRunScheduler())
         let delegate = DevEnvAppDelegate(projectsModel: model, runCoordinator: coordinator)
-        func startItem() throws -> NSMenuItem {
-            delegate.rebuildStatusMenu()
-            return try XCTUnwrap(delegate.statusMenu.items.first {
-                $0.representedObject as? String == first.id
-            }?.submenu?.item(withTitle: "启动"))
+        let panel = delegate.statusBarPanelModel
+
+        func firstEntry() throws -> StatusBarServiceEntry {
+            try XCTUnwrap(panel.snapshot().entries.first { $0.id == first.id })
         }
-        let start = try startItem()
-        XCTAssertTrue(start.isEnabled)
-        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(start.action), to: start.target, from: start))
+
+        XCTAssertTrue(try firstEntry().canStart)
+        panel.startConfiguration(first.id)
         XCTAssertEqual(coordinator.session(for: first.id)?.state, .running)
         XCTAssertNil(coordinator.session(for: second.id))
-        XCTAssertFalse(try startItem().isEnabled)
-        // A stale menu action must not dispatch the command twice.
-        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(start.action), to: start.target, from: start))
+        XCTAssertFalse(try firstEntry().canStart)
+        // 幂等保护：重复点击启动不能再次发送命令
+        panel.startConfiguration(first.id)
         XCTAssertEqual(factory.engines.flatMap(\.commands).map(\.command), ["first"])
         factory.engines[0].prompt(exitCode: 0)
-        XCTAssertTrue(try startItem().isEnabled)
+        XCTAssertTrue(try firstEntry().canStart)
         XCTAssertTrue(model.setRunConfigurationEnabled(first, isEnabled: false))
-        XCTAssertFalse(try startItem().isEnabled)
+        XCTAssertFalse(try firstEntry().canStart)
+        panel.startConfiguration(first.id)
+        XCTAssertEqual(factory.engines.flatMap(\.commands).map(\.command), ["first"])
     }
 
+    @MainActor
     func testStatusBarWorkspaceStartDoesNotStartOtherWorkspaces() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let model = ProjectsViewModel(store: ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json")))
         let first = try XCTUnwrap(model.createRunConfiguration(name: "API", command: "first", workingDirectory: directory.path))
         let workspace = try XCTUnwrap(model.createWorkspace(name: "其他工作区"))
-        XCTAssertTrue(model.selectWorkspace(workspace.id))
-        let second = try XCTUnwrap(model.createRunConfiguration(name: "Web", command: "second", workingDirectory: directory.path))
+        let second = try XCTUnwrap(model.createRunConfiguration(workspaceID: workspace.id, name: "Web", command: "second", workingDirectory: directory.path))
         let factory = FakeProjectRunEngineFactory()
         let scheduler = FakeProjectRunScheduler()
         let coordinator = ProjectRunCoordinator(projectsModel: model, makeEngine: factory.makeEngine,
             shellProvider: FakeProjectRunShellProvider(path: "/bin/zsh"), scheduler: scheduler)
-        var handoffCount = 0
-        let delegate = DevEnvAppDelegate(projectsModel: model, runCoordinator: coordinator,
-            statusBarRunPageHandoff: { handoffCount += 1 })
-        delegate.rebuildStatusMenu()
-        let start = try XCTUnwrap(delegate.statusMenu.items.first {
-            $0.title == "启动未运行配置" && $0.representedObject as? String == workspace.id
-        })
-        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(start.action), to: start.target, from: start))
+        let delegate = DevEnvAppDelegate(projectsModel: model, runCoordinator: coordinator)
+        var openedMainWindow = 0
+        delegate.connectMainWindow { openedMainWindow += 1 }
+        let panel = delegate.statusBarPanelModel
+
+        panel.selectScope(.workspace(workspace.id))
+        panel.requestBatchStart(workspaceID: workspace.id)
+        XCTAssertEqual(openedMainWindow, 0, "<=5 批量启动应在状态栏静默完成，不强弹主窗口")
         XCTAssertNil(coordinator.session(for: first.id))
         XCTAssertEqual(coordinator.session(for: second.id)?.state, .running)
-        delegate.rebuildStatusMenu()
-        let stop = try XCTUnwrap(delegate.statusMenu.items.first {
-            $0.title == "停止此工作区" && $0.representedObject as? String == workspace.id
-        })
-        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(stop.action), to: stop.target, from: stop))
+
+        panel.requestBatchStop(workspaceID: workspace.id)
         XCTAssertEqual(factory.engines[0].signals, [SIGINT])
         XCTAssertEqual(coordinator.session(for: second.id)?.state, .stopping)
         XCTAssertNil(coordinator.session(for: first.id))
-        XCTAssertEqual(handoffCount, 1, "停止操作不应再次打开运行页")
+        XCTAssertEqual(openedMainWindow, 0)
 
-        // Other workspaces must not affect this workspace's close-ready action.
+        // 其他工作区的活动状态不得影响当前工作区的「关闭工作区终端」判定
         _ = coordinator.run(first)
         factory.engines[0].prompt(exitCode: 0)
-        delegate.rebuildStatusMenu()
-        XCTAssertNil(delegate.statusMenu.item(withTitle: "停止此工作区"))
-        let close = try XCTUnwrap(delegate.statusMenu.item(withTitle: "关闭所有终端"))
-        XCTAssertTrue(close.isEnabled)
-        XCTAssertEqual(close.representedObject as? String, workspace.id)
-        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(close.action), to: close.target, from: close))
+        let wsBatch = panel.snapshot().batchSummary
+        XCTAssertTrue(wsBatch.canCloseAllReady)
+        XCTAssertEqual(wsBatch.stopTitle, "关闭工作区终端")
+
+        panel.requestBatchStop(workspaceID: workspace.id)
         while !scheduler.actions.isEmpty { scheduler.runNext() }
         XCTAssertNil(coordinator.session(for: second.id))
         XCTAssertEqual(coordinator.session(for: first.id)?.state, .running)
         XCTAssertTrue(factory.engines[1].signals.isEmpty)
-        XCTAssertEqual(handoffCount, 1, "关闭操作不应再次打开运行页")
+        XCTAssertEqual(openedMainWindow, 0)
     }
 
+    @MainActor
     func testStatusBarGlobalStartSubmitsAllProjectsToSharedFrozenIntent() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1424,31 +1422,15 @@ final class ProjectRunSessionsTests: XCTestCase {
             shellProvider: FakeProjectRunShellProvider(path: "/bin/zsh"),
             scheduler: FakeProjectRunScheduler()
         )
-        var handoffCount = 0
-        let appDelegate = DevEnvAppDelegate(
-            projectsModel: projectsModel,
-            runCoordinator: coordinator,
-            statusBarRunPageHandoff: {
-                handoffCount += 1
-                XCTAssertTrue(coordinator.updateRunConfiguration(
-                    first,
-                    name: first.name,
-                    command: "changed during handoff",
-                    workingDirectory: first.workingDirectory
-                ))
-            }
-        )
-        appDelegate.rebuildStatusMenu()
-        let startItem = try XCTUnwrap(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区启动"))
+        let appDelegate = DevEnvAppDelegate(projectsModel: projectsModel, runCoordinator: coordinator)
+        var openedMainWindow = 0
+        appDelegate.connectMainWindow { openedMainWindow += 1 }
 
-        XCTAssertTrue(startItem.isEnabled)
-        XCTAssertTrue(NSApplication.shared.sendAction(
-            try XCTUnwrap(startItem.action),
-            to: startItem.target,
-            from: startItem
-        ))
+        let snapshot = appDelegate.statusBarPanelModel.snapshot()
+        XCTAssertEqual(snapshot.batchSummary.startCandidateCount, 2)
+        appDelegate.statusBarPanelModel.requestBatchStart(workspaceID: nil)
 
-        XCTAssertEqual(handoffCount, 1)
+        XCTAssertEqual(openedMainWindow, 0)
         XCTAssertEqual(factory.engines.flatMap(\.launches).map(\.workingDirectory), [firstRoot.path, secondWorkingDirectory.path])
     }
 
@@ -1480,35 +1462,25 @@ final class ProjectRunSessionsTests: XCTestCase {
             scheduler: scheduler
         )
         let appDelegate = DevEnvAppDelegate(projectsModel: projectsModel, runCoordinator: coordinator)
+        let panel = appDelegate.statusBarPanelModel
 
-        appDelegate.rebuildStatusMenu()
-        let startItem = try XCTUnwrap(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区启动"))
-        XCTAssertTrue(startItem.isEnabled)
-        XCTAssertTrue(NSApplication.shared.sendAction(
-            try XCTUnwrap(startItem.action),
-            to: startItem.target,
-            from: startItem
-        ))
-        appDelegate.rebuildStatusMenu()
+        panel.requestBatchStart(workspaceID: nil)
 
         XCTAssertEqual(factory.engines.flatMap(\.commands).map(\.command), ["first", "second"])
-        XCTAssertNotNil(appDelegate.statusMenu.item(withTitle: "后台服务"))
-        XCTAssertNotNil(appDelegate.statusMenu.item(withTitle: "后台服务")?.submenu?.item(withTitle: "默认工作区"))
-        let rows = appDelegate.statusMenu.items.filter { $0.title == "API" }
-        XCTAssertEqual(rows.compactMap(\.subtitle), ["second"])
-        XCTAssertEqual(rows.first?.submenu?.items.map(\.title), ["API", "", "启动", "重启", "停止", "", "打开终端", "", "查看配置"])
-        XCTAssertNotNil(rows.first?.image)
+        let activeSnapshot = panel.snapshot()
+        XCTAssertEqual(activeSnapshot.entries.count, 2)
+        XCTAssertEqual(Set(activeSnapshot.entries.map(\.workspaceName)), ["默认工作区", "后台服务"])
 
         factory.engines[0].prompt(exitCode: 0)
         appDelegate.rebuildStatusMenu()
-        XCTAssertTrue(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区停止")?.isEnabled ?? false)
-        XCTAssertNil(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区关闭"))
+        XCTAssertTrue(appDelegate.statusMenu.item(withTitle: "全部工作区停止")?.isEnabled ?? false)
+        XCTAssertNil(appDelegate.statusMenu.item(withTitle: "全部工作区关闭"))
 
         factory.engines[1].prompt(exitCode: 0)
         appDelegate.rebuildStatusMenu()
-        let closeItem = try XCTUnwrap(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区关闭"))
+        let closeItem = try XCTUnwrap(appDelegate.statusMenu.item(withTitle: "全部工作区关闭"))
         XCTAssertTrue(closeItem.isEnabled)
-        XCTAssertNil(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区停止"))
+        XCTAssertNil(appDelegate.statusMenu.item(withTitle: "全部工作区停止"))
         XCTAssertTrue(NSApplication.shared.sendAction(
             try XCTUnwrap(closeItem.action), to: closeItem.target, from: closeItem
         ))
@@ -1516,10 +1488,11 @@ final class ProjectRunSessionsTests: XCTestCase {
         XCTAssertNil(coordinator.session(for: first.id))
         XCTAssertNil(coordinator.session(for: second.id))
         appDelegate.rebuildStatusMenu()
-        XCTAssertFalse(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区停止")?.isEnabled ?? true)
-        XCTAssertNil(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区关闭"))
+        XCTAssertFalse(appDelegate.statusMenu.item(withTitle: "全部工作区停止")?.isEnabled ?? true)
+        XCTAssertNil(appDelegate.statusMenu.item(withTitle: "全部工作区关闭"))
     }
 
+    @MainActor
     func testStatusBarTrustedGlobalStartIsImmediateAndRetainsSharedSessions() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1548,24 +1521,15 @@ final class ProjectRunSessionsTests: XCTestCase {
             shellProvider: FakeProjectRunShellProvider(path: "/bin/zsh"),
             scheduler: FakeProjectRunScheduler()
         )
-        var handoffCount = 0
-        let appDelegate = DevEnvAppDelegate(
-            projectsModel: projectsModel,
-            runCoordinator: coordinator,
-            statusBarRunPageHandoff: { handoffCount += 1 }
-        )
-        appDelegate.rebuildStatusMenu()
-        let startItem = try XCTUnwrap(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区启动"))
+        let appDelegate = DevEnvAppDelegate(projectsModel: projectsModel, runCoordinator: coordinator)
+        var openedMainWindow = 0
+        appDelegate.connectMainWindow { openedMainWindow += 1 }
 
-        XCTAssertTrue(NSApplication.shared.sendAction(
-            try XCTUnwrap(startItem.action),
-            to: startItem.target,
-            from: startItem
-        ))
+        appDelegate.statusBarPanelModel.requestBatchStart(workspaceID: nil)
 
         let session = try XCTUnwrap(coordinator.session(for: configuration.id))
         let executionID = try XCTUnwrap(session.activeExecution?.id)
-        XCTAssertEqual(handoffCount, 1)
+        XCTAssertEqual(openedMainWindow, 0)
         XCTAssertEqual(session.state, .running)
         XCTAssertEqual(coordinator.sessionSummary, ProjectRunSessionSummary(running: 1, stopped: 0, exceptional: 0))
         _ = ContentView(projectsModel: projectsModel, runCoordinator: coordinator)
@@ -1574,6 +1538,7 @@ final class ProjectRunSessionsTests: XCTestCase {
         XCTAssertEqual(coordinator.session(for: configuration.id)?.activeExecution?.id, executionID)
     }
 
+    @MainActor
     func testStatusBarGlobalStopImmediatelyStopsEveryCurrentExecutionWithoutOpeningWindow() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1612,20 +1577,12 @@ final class ProjectRunSessionsTests: XCTestCase {
         let executionIDs = try [first, second].map {
             try XCTUnwrap(coordinator.session(for: $0.id)?.activeExecution?.id)
         }
-        var handoffCount = 0
-        let appDelegate = DevEnvAppDelegate(
-            projectsModel: projectsModel,
-            runCoordinator: coordinator,
-            statusBarRunPageHandoff: {
-                handoffCount += 1
-                factory.engines[0].finish(exitCode: 0)
-                XCTAssertEqual(coordinator.run(first, projectRoot: firstRoot.path), .started)
-            }
-        )
+        let appDelegate = DevEnvAppDelegate(projectsModel: projectsModel, runCoordinator: coordinator)
+        var openedMainWindow = 0
+        appDelegate.connectMainWindow { openedMainWindow += 1 }
         appDelegate.rebuildStatusMenu()
-        let stopItem = try XCTUnwrap(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区停止"))
+        let stopItem = try XCTUnwrap(appDelegate.statusMenu.item(withTitle: "全部工作区停止"))
 
-        XCTAssertFalse(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区启动")?.isEnabled ?? true)
         XCTAssertTrue(stopItem.isEnabled)
         XCTAssertTrue(NSApplication.shared.sendAction(
             try XCTUnwrap(stopItem.action),
@@ -1633,7 +1590,7 @@ final class ProjectRunSessionsTests: XCTestCase {
             from: stopItem
         ))
 
-        XCTAssertEqual(handoffCount, 0)
+        XCTAssertEqual(openedMainWindow, 0)
         XCTAssertEqual(factory.engines.map(\.signals), [[SIGINT], [SIGINT]])
         XCTAssertEqual(try [first, second].map {
             try XCTUnwrap(coordinator.session(for: $0.id)?.activeExecution?.id)
@@ -1641,10 +1598,11 @@ final class ProjectRunSessionsTests: XCTestCase {
         XCTAssertEqual(coordinator.session(for: first.id)?.state, .stopping)
         XCTAssertEqual(coordinator.session(for: second.id)?.state, .stopping)
         appDelegate.rebuildStatusMenu()
-        XCTAssertTrue(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区停止")?.isEnabled ?? false)
+        XCTAssertTrue(appDelegate.statusMenu.item(withTitle: "全部工作区停止")?.isEnabled ?? false)
     }
 
-    func testStatusBarMenuRebuildsWhenProjectConfigurationsChange() async throws {
+    @MainActor
+    func testStatusBarClosedStateSkipsBackgroundMenuRebuildAndReflectsNewConfigurationsOnDemand() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let projectRoot = directory.appendingPathComponent("project")
@@ -1661,8 +1619,8 @@ final class ProjectRunSessionsTests: XCTestCase {
             scheduler: FakeProjectRunScheduler()
         )
         let appDelegate = DevEnvAppDelegate(projectsModel: projectsModel, runCoordinator: coordinator)
-        appDelegate.rebuildStatusMenu()
-        XCTAssertFalse(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区启动")?.isEnabled ?? true)
+        XCTAssertEqual(appDelegate.statusMenuRebuildCount, 0)
+        XCTAssertEqual(appDelegate.statusBarPanelModel.snapshot().batchSummary.startCandidateCount, 0)
 
         XCTAssertNotNil(coordinator.createRunConfiguration(
             projectID: projectRoot.path,
@@ -1672,7 +1630,8 @@ final class ProjectRunSessionsTests: XCTestCase {
         ))
         for _ in 0 ..< 3 { await Task.yield() }
 
-        XCTAssertTrue(appDelegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区启动")?.isEnabled ?? false)
+        XCTAssertEqual(appDelegate.statusMenuRebuildCount, 0, "关闭态不得在后台静默重建右键菜单（DEC-002）")
+        XCTAssertEqual(appDelegate.statusBarPanelModel.snapshot().batchSummary.startCandidateCount, 1)
     }
 
     func testLaunchWaitsForSwiftUIInsteadOfCreatingAFallbackWindow() async throws {
@@ -1723,9 +1682,13 @@ final class ProjectRunSessionsTests: XCTestCase {
         XCTAssertFalse(delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false))
         XCTAssertEqual(openCount, 3)
 
+        delegate.rebuildStatusMenu()
         let openItem = try XCTUnwrap(delegate.statusMenu.item(withTitle: "打开 DevEnv"))
         delegate.statusMenu.performActionForItem(at: delegate.statusMenu.index(of: openItem))
-        XCTAssertEqual(openCount, 4, "菜单栏必须复用相同的主窗口入口")
+        XCTAssertEqual(openCount, 4, "右键菜单栏必须复用相同的主窗口入口")
+
+        delegate.statusBarPanelModel.openMainWindow()
+        XCTAssertEqual(openCount, 5, "Popover 打开主窗口必须复用相同的主窗口入口")
     }
 
     func testMainWindowNavigationWaitsForInitialPresentationAndReopen() async throws {
@@ -4467,20 +4430,24 @@ final class ProjectRunSessionsTests: XCTestCase {
         XCTAssertNil(coordinator2.pendingBatchStart)
         XCTAssertTrue(factory2.engines.isEmpty)
 
-        // 状态栏菜单项在超过阈值时显示数量提示并走同一确认门禁
-        let delegate = DevEnvAppDelegate(projectsModel: model2, runCoordinator: coordinator2, statusBarRunPageHandoff: {})
-        delegate.rebuildStatusMenu()
-        let menuStart = try XCTUnwrap(delegate.statusMenu.item(withTitle: "启动未运行配置 (7)…"))
-        let globalStart = try XCTUnwrap(delegate.statusMenu.item(withTitle: "全局操作")?.submenu?.item(withTitle: "全部工作区启动 (7)…"))
-        XCTAssertTrue(menuStart.isEnabled)
-        XCTAssertTrue(globalStart.isEnabled)
-        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(menuStart.action), to: menuStart.target, from: menuStart))
-        XCTAssertEqual(coordinator2.pendingBatchStart?.startRequests.count, 7)
+        // 状态栏面板在超过阈值时显示数量提示并走内联二次确认，不强弹主窗口（DEC-005）
+        let delegate = DevEnvAppDelegate(projectsModel: model2, runCoordinator: coordinator2)
+        var openedMainWindow = 0
+        delegate.connectMainWindow { openedMainWindow += 1 }
+        let panel = delegate.statusBarPanelModel
+        let panelBatch = panel.snapshot().batchSummary
+        XCTAssertTrue(panelBatch.requiresStartConfirmation)
+        XCTAssertEqual(panelBatch.startTitle, "全部启动 (7)…")
+
+        panel.requestBatchStart(workspaceID: nil)
+        XCTAssertEqual(openedMainWindow, 0, "状态栏 >5 批量启动确认应在 Popover 内联完成，不得强弹主窗口")
+        XCTAssertNil(coordinator2.pendingBatchStart, "不应触发主窗口 Alert 状态")
+        XCTAssertEqual(panel.pendingInlineBatchStart?.startRequests.count, 7)
         XCTAssertTrue(factory2.engines.isEmpty)
 
         // 确认后先同步启动首批 3 个，随后异步分批启动剩余 4 个
-        coordinator2.confirmBatchStart()
-        XCTAssertNil(coordinator2.pendingBatchStart)
+        panel.confirmInlineBatchStart()
+        XCTAssertNil(panel.pendingInlineBatchStart)
         XCTAssertEqual(factory2.engines.count, 3, "首批应仅同步拉起 chunkSize 个避免冻结主线程")
 
         for _ in 0 ..< 40 where factory2.engines.count < 7 {

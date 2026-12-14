@@ -24,6 +24,7 @@ enum DevEnvStatusBarAction: String {
     case open
     case showRuns
     case focusTerminal
+    case openRoute
 }
 
 /// 透明几何标记视图：用于告诉 `WindowFillToggle` 当前区域属于 SwiftUI `.plain` 交互控件，
@@ -287,15 +288,20 @@ enum WindowTrafficLightsAligner {
 }
 
 @MainActor
-final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
+final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate {
     let projectsModel: ProjectsViewModel
     let runCoordinator: ProjectRunCoordinator
     let updateController: UpdateController
     let localControlController: LocalControlController
     let skillController: DevEnvSkillController
+    let statusBarPanelModel: StatusBarPanelModel
     private lazy var updateWindowController = UpdateWindowController(controller: updateController)
     private(set) var statusItem: NSStatusItem?
     private(set) var statusMenu = NSMenu()
+    private(set) var statusPopover = NSPopover()
+    private(set) var statusBarIconState = StatusBarIconState(runningCount: 0, readyCount: 0, exceptionalCount: 0)
+    private(set) var statusBarIconRenderCount = 0
+    private(set) var statusMenuRebuildCount = 0
     private var cancellables: Set<AnyCancellable> = []
     private var windowObservers: [NSObjectProtocol] = []
     private var fillDoubleClickMonitor: Any?
@@ -303,7 +309,6 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     private var fallbackMainWindow: NSWindow?
     private var isMainWindowReady = false
     private var pendingMainWindowRequest: MainWindowRequest?
-    private let statusBarRunPageHandoff: (() -> Void)?
     private(set) var launchedInBackground: Bool
     private(set) var suppressedAutoUpdateOnLaunch = false
 
@@ -312,6 +317,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         var configurationID: String?
         var detailTab: String?
         var openInspector = false
+        var route: MainRoute?
+        var workspaceID: String?
     }
 
     override convenience init() {
@@ -328,8 +335,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         localControlController: LocalControlController? = nil,
         skillController: DevEnvSkillController? = nil,
         updateController: UpdateController = UpdateController(),
-        launchedInBackground: Bool? = nil,
-        statusBarRunPageHandoff: (() -> Void)? = nil
+        launchedInBackground: Bool? = nil
     ) {
         self.projectsModel = projectsModel
         self.runCoordinator = runCoordinator
@@ -339,17 +345,21 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
             runCoordinator: runCoordinator
         )
         self.skillController = skillController ?? DevEnvSkillController()
+        self.statusBarPanelModel = StatusBarPanelModel(
+            projectsModel: projectsModel,
+            runCoordinator: runCoordinator
+        )
         self.launchedInBackground = launchedInBackground ?? CommandLine.arguments.contains("--background")
-        self.statusBarRunPageHandoff = statusBarRunPageHandoff
         super.init()
-        observeStatusMenuInputs()
+        configureStatusPopoverAndCallbacks()
+        observeStatusBarInputs()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installStatusItem()
         installFillDoubleClickMonitor()
         observeWindowLifecycle()
-        rebuildStatusMenu()
+        updateStatusBarButtonIfNeeded(force: true)
         let isRunningUnderXCTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
             || NSClassFromString("XCTestCase") != nil
         if !isRunningUnderXCTest {
@@ -378,6 +388,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        statusBarPanelModel.cancelInlineBatchStart()
+        closeStatusPopover()
         let shouldTerminate = runCoordinator.terminateAllForApplicationExit()
         if shouldTerminate {
             localControlController.stop()
@@ -385,17 +397,46 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         return shouldTerminate ? .terminateNow : .terminateCancel
     }
 
+    private func configureStatusPopoverAndCallbacks() {
+        statusPopover.behavior = .transient
+        statusPopover.animates = true
+        statusPopover.delegate = self
+        statusMenu.delegate = self
+
+        statusBarPanelModel.onFocusTerminal = { [weak self] configurationID, openInspector in
+            self?.focusTerminalInMainWindow(configurationID: configurationID, openInspector: openInspector)
+        }
+        statusBarPanelModel.onShowConfiguration = { [weak self] configurationID in
+            self?.openMainWindow(configurationID: configurationID, detailTab: "详情")
+        }
+        statusBarPanelModel.onOpenMainRoute = { [weak self] route, workspaceID in
+            self?.openMainWindow(route: route, workspaceID: workspaceID)
+        }
+        statusBarPanelModel.onOpenMainWindow = { [weak self] in
+            self?.openMainWindow()
+        }
+        statusBarPanelModel.onCheckForUpdates = { [weak self] in
+            self?.checkForUpdates(userInitiated: true)
+        }
+        statusBarPanelModel.onQuitApp = {
+            NSApplication.shared.terminate(nil)
+        }
+        statusBarPanelModel.onClosePopover = { [weak self] in
+            self?.closeStatusPopover()
+        }
+    }
+
     private func installStatusItem() {
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let image = NSImage(named: "StatusBarIcon") {
-            image.isTemplate = true
-            image.size = NSSize(width: 18, height: 18)
-            item.button?.image = image
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(handleStatusItemClick(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.toolTip = "DevEnv"
         }
-        item.button?.toolTip = "DevEnv"
-        item.menu = statusMenu
         statusItem = item
+        updateStatusBarButtonIfNeeded(force: true)
     }
 
     private func installFillDoubleClickMonitor() {
@@ -416,10 +457,11 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         WindowFillToggle.toggle(window)
     }
 
-    private func observeStatusMenuInputs() {
-        Publishers.Merge(runCoordinator.objectWillChange, projectsModel.objectWillChange)
+    /// 仅监听运行会话变化并按状态值去重更新顶部图标；Popver 关闭态与右键菜单零后台重建（DEC-002）。
+    private func observeStatusBarInputs() {
+        runCoordinator.objectWillChange
             .sink { [weak self] _ in
-                Task { @MainActor in self?.rebuildStatusMenu() }
+                Task { @MainActor in self?.updateStatusBarButtonIfNeeded() }
             }
             .store(in: &cancellables)
 
@@ -506,6 +548,17 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
                 configurationID: configurationID,
                 detailTab: nil,
                 openInspector: openInspector
+            )
+        )
+    }
+
+    /// 打开主窗口并直达指定顶层路由（可选同步切换工作区），供状态栏账号/端口/运行监控跳转复用。
+    func openMainWindow(route: MainRoute, workspaceID: String? = nil) {
+        enqueueMainWindowRequest(
+            MainWindowRequest(
+                action: .openRoute,
+                route: route,
+                workspaceID: workspaceID
             )
         )
     }
@@ -618,132 +671,194 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         if let configurationID = request.configurationID { userInfo["configurationID"] = configurationID }
         if let detailTab = request.detailTab { userInfo["detailTab"] = detailTab }
         if request.openInspector { userInfo["openInspector"] = true }
+        if let route = request.route { userInfo["route"] = route.rawValue }
+        if let workspaceID = request.workspaceID { userInfo["workspaceID"] = workspaceID }
         let notificationInfo = userInfo.isEmpty ? nil : userInfo
         postStatusBarAction(request.action, userInfo: notificationInfo)
     }
 
+    // MARK: - 状态栏图标、Popover 与右键精简菜单（DEC-002 ~ DEC-007）
+
+    func updateStatusBarButtonIfNeeded(force: Bool = false) {
+        let nextState = StatusBarIconState.from(summary: runCoordinator.sessionSummary)
+        guard force || nextState != statusBarIconState else { return }
+        statusBarIconState = nextState
+        statusBarIconRenderCount += 1
+
+        guard let button = statusItem?.button else { return }
+        button.image = makeStatusBarIconImage(showsFailureDot: nextState.showsFailureDot)
+        if nextState.showsRunningCount {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                .baselineOffset: -0.5,
+            ]
+            button.attributedTitle = NSAttributedString(string: " \(nextState.runningCount)", attributes: attributes)
+            button.imagePosition = .imageLeading
+        } else {
+            button.title = ""
+            button.imagePosition = .imageOnly
+        }
+        button.toolTip = nextState.toolTip
+    }
+
+    private func makeStatusBarIconImage(showsFailureDot: Bool) -> NSImage? {
+        guard let base = NSImage(named: "StatusBarIcon")?.copy() as? NSImage else { return nil }
+        base.size = NSSize(width: 18, height: 18)
+        if !showsFailureDot {
+            base.isTemplate = true
+            return base
+        }
+
+        // 存在 Run Failure 异常时叠加红色圆点指示（DEC-006: A）；
+        // 在绘制回调内按当前菜单条外观用 labelColor 绘制模板图标，确保深浅菜单条均高对比可读。
+        let size = NSSize(width: 20, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            let iconRect = NSRect(x: 0, y: 0, width: 18, height: 18)
+            if let ctx = NSGraphicsContext.current?.cgContext {
+                ctx.saveGState()
+                ctx.beginTransparencyLayer(in: iconRect, auxiliaryInfo: nil)
+                base.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                ctx.setBlendMode(.sourceAtop)
+                ctx.setFillColor(NSColor.labelColor.cgColor)
+                ctx.fill(iconRect)
+                ctx.endTransparencyLayer()
+                ctx.restoreGState()
+            } else {
+                base.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            }
+            let dotRect = NSRect(x: rect.width - 6.5, y: rect.height - 6.5, width: 6, height: 6)
+            NSColor.systemRed.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
+    @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let isSecondaryClick = event?.type == .rightMouseUp
+            || event?.type == .rightMouseDown
+            || (event?.modifierFlags.contains(.control) == true)
+        if isSecondaryClick {
+            presentStatusContextMenu(from: sender)
+        } else {
+            toggleStatusPopover(relativeTo: sender)
+        }
+    }
+
+    func toggleStatusPopover(relativeTo button: NSStatusBarButton? = nil) {
+        if statusPopover.isShown {
+            closeStatusPopover()
+        } else {
+            openStatusPopover(relativeTo: button ?? statusItem?.button)
+        }
+    }
+
+    func openStatusPopover(relativeTo button: NSStatusBarButton? = nil) {
+        guard let anchor = button ?? statusItem?.button else { return }
+        let rootView = StatusBarPopoverView(
+            panelModel: statusBarPanelModel,
+            projectsModel: projectsModel,
+            runCoordinator: runCoordinator
+        )
+        let hostingController = NSHostingController(rootView: rootView)
+        statusPopover.appearance = NSApplication.shared.appearance
+        statusPopover.contentViewController = hostingController
+        statusBarPanelModel.handlePopoverDidOpen()
+        statusPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+        statusPopover.contentViewController?.view.window?.makeKey()
+    }
+
+    func closeStatusPopover() {
+        if statusPopover.isShown {
+            statusPopover.performClose(nil)
+        }
+        if statusPopover.contentViewController != nil {
+            tearDownStatusPopoverContent()
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        tearDownStatusPopoverContent()
+    }
+
+    private func tearDownStatusPopoverContent() {
+        statusBarPanelModel.handlePopoverDidClose()
+        statusPopover.contentViewController = nil
+    }
+
+    private func presentStatusContextMenu(from button: NSStatusBarButton) {
+        closeStatusPopover()
+        rebuildStatusMenu()
+        statusItem?.menu = statusMenu
+        button.performClick(nil)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if menu === statusMenu {
+            statusItem?.menu = nil
+        }
+    }
+
+    /// 懒构建右键精简原生菜单（DEC-002）：仅在右键展开或测试显式调用时构建，绝不在后台空闲态重绘。
     func rebuildStatusMenu() {
-        let menu = makeMenu(width: 320)
+        statusMenuRebuildCount += 1
+        let menu = makeMenu(width: 228)
+
         let open = menuAction("打开 DevEnv", action: #selector(openDevEnv(_:)))
         open.image = NSImage(named: "AppIcon")?.copy() as? NSImage
-        open.image?.size = NSSize(width: 26, height: 26)
+        open.image?.size = NSSize(width: 18, height: 18)
         menu.addItem(open)
         menu.addItem(.separator())
 
-        let summary = NSMenuItem(title: "\(runCoordinator.sessionSummary.running) 个运行中", action: nil, keyEquivalent: "")
-        summary.image = NSImage(size: NSSize(width: 14, height: 24), flipped: false) { rect in
-            (self.runCoordinator.sessionSummary.running > 0 ? NSColor.systemGreen : .secondaryLabelColor).setFill()
-            NSBezierPath(ovalIn: NSRect(x: 1, y: rect.midY - 6, width: 12, height: 12)).fill()
+        let iconState = StatusBarIconState.from(summary: runCoordinator.sessionSummary)
+        let summary = NSMenuItem(title: iconState.compactSummaryText, action: nil, keyEquivalent: "")
+        summary.isEnabled = false
+        summary.image = NSImage(size: NSSize(width: 12, height: 18), flipped: false) { rect in
+            let color: NSColor = if iconState.showsFailureDot {
+                .systemRed
+            } else if iconState.runningCount > 0 {
+                .systemGreen
+            } else if iconState.readyCount > 0 {
+                .systemBlue
+            } else {
+                .secondaryLabelColor
+            }
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 2, y: rect.midY - 4, width: 8, height: 8)).fill()
             return true
         }
         menu.addItem(summary)
         menu.addItem(.separator())
 
-        if let workspace = projectsModel.document.workspaces.first(where: { $0.id == projectsModel.document.selectedWorkspaceID }) {
-            let configurations = runCoordinator.runConfigurations(workspaceID: workspace.id)
-            if projectsModel.document.workspaces.count > 1 {
-                let selector = NSMenuItem(title: workspace.name, action: nil, keyEquivalent: "")
-                selector.identifier = NSUserInterfaceItemIdentifier("workspaceSelector")
-                selector.toolTip = "切换工作区"
-                let choices = makeMenu(width: 210)
-                for choice in projectsModel.document.workspaces {
-                    let item = menuAction(choice.name, action: #selector(selectWorkspace(_:)), id: choice.id)
-                    item.state = choice.id == workspace.id ? .on : .off
-                    let button = NSButton(radioButtonWithTitle: choice.name, target: self, action: #selector(selectWorkspaceButton(_:)))
-                    button.font = .menuFont(ofSize: 13)
-                    button.state = item.state
-                    button.sizeToFit()
-                    let view = NSView(frame: NSRect(x: 0, y: 0, width: max(210, button.frame.width + 28), height: 28))
-                    button.setFrameOrigin(NSPoint(x: 14, y: (28 - button.frame.height) / 2))
-                    view.addSubview(button)
-                    item.view = view
-                    choices.addItem(item)
-                }
-                selector.submenu = choices
-                menu.addItem(selector)
-            } else {
-                menu.addItem(.sectionHeader(title: workspace.name))
-            }
-            if configurations.isEmpty {
-                let empty = NSMenuItem(title: "暂无运行配置", action: nil, keyEquivalent: "")
-                empty.isEnabled = false
-                menu.addItem(empty)
-            }
-            for configuration in configurations {
-                let item = NSMenuItem(title: configuration.name, action: nil, keyEquivalent: "")
-                let command = runCoordinator.session(for: configuration.id)?.currentExecution?.command ?? configuration.command
-                let summary = command.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
-                item.subtitle = summary.count > 36 ? String(summary.prefix(35)) + "…" : summary
-                item.image = configurationImage(configuration, showsStatus: true)
-                item.representedObject = configuration.id
-                item.submenu = configurationMenu(configuration)
-                menu.addItem(item)
-            }
-            menu.addItem(.separator())
-            let workspaceStartCount = runCoordinator.batchStartCandidates(in: configurations).count
-            let workspaceStartTitle = workspaceStartCount > ProjectRunCoordinator.batchStartConfirmationThreshold
-                ? "启动未运行配置 (\(workspaceStartCount))…"
-                : "启动未运行配置"
-            let start = menuAction(workspaceStartTitle, symbol: "play", action: #selector(requestRunAll(_:)), id: workspace.id)
-            start.isEnabled = workspaceStartCount > 0
-            menu.addItem(start)
-            let stop = menuAction(runCoordinator.canCloseBatch(in: configurations) ? "关闭所有终端" : "停止此工作区",
-                                  symbol: "stop.fill", action: #selector(requestStopAll(_:)), id: workspace.id)
-            stop.isEnabled = runCoordinator.canStopBatch(in: configurations)
-            menu.addItem(stop)
-            menu.addItem(.separator())
-        }
-
-        let global = NSMenuItem(title: "全局操作", action: nil, keyEquivalent: "")
-        global.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
-        let globalMenu = makeMenu(width: 230)
-        let configurations = runCoordinator.runConfigurations()
-        let globalStartCount = runCoordinator.batchStartCandidates(in: configurations).count
-        let globalStartTitle = globalStartCount > ProjectRunCoordinator.batchStartConfirmationThreshold
-            ? "全部工作区启动 (\(globalStartCount))…"
-            : "全部工作区启动"
-        let start = menuAction(globalStartTitle, symbol: "play", action: #selector(requestRunAll(_:)))
-        start.isEnabled = globalStartCount > 0
-        globalMenu.addItem(start)
-        let stop = menuAction(runCoordinator.canCloseBatch(in: configurations) ? "全部工作区关闭" : "全部工作区停止",
-                              symbol: "stop.fill", action: #selector(requestStopAll(_:)))
-        stop.isEnabled = runCoordinator.canStopBatch(in: configurations)
-        globalMenu.addItem(stop)
-        global.submenu = globalMenu
-        menu.addItem(global)
+        let allConfigurations = runCoordinator.runConfigurations()
+        let stopTitle = runCoordinator.canCloseBatch(in: allConfigurations) ? "全部工作区关闭" : "全部工作区停止"
+        let stop = menuAction(stopTitle, symbol: "stop.fill", action: #selector(requestStopAll(_:)))
+        stop.isEnabled = runCoordinator.canStopBatch(in: allConfigurations)
+        menu.addItem(stop)
         menu.addItem(.separator())
-        let checkUpdates = menuAction("检查更新…", symbol: "arrow.triangle.2.circlepath",
-                                      action: #selector(checkForUpdatesMenu(_:)))
+
+        let checkUpdates = menuAction(
+            "检查更新…",
+            symbol: "arrow.triangle.2.circlepath",
+            action: #selector(checkForUpdatesMenu(_:))
+        )
         menu.addItem(checkUpdates)
         menu.addItem(.separator())
-        let quit = menuAction("退出 DevEnv…", symbol: "rectangle.portrait.and.arrow.right", action: #selector(quitDevEnv(_:)))
+
+        let quit = menuAction(
+            "退出 DevEnv…",
+            symbol: "rectangle.portrait.and.arrow.right",
+            action: #selector(quitDevEnv(_:))
+        )
         quit.keyEquivalent = "q"
         menu.addItem(quit)
-        // Keep the workspace submenu attached while its native controls update the list.
-        let oldSelector = statusMenu.items.first { $0.identifier?.rawValue == "workspaceSelector" }
-        let newSelector = menu.items.first { $0.identifier?.rawValue == "workspaceSelector" }
-        let retainedSelector: NSMenuItem?
-        if let oldSelector, let newSelector,
-           oldSelector.submenu?.items.compactMap({ $0.representedObject as? String })
-            == newSelector.submenu?.items.compactMap({ $0.representedObject as? String }) {
-            retainedSelector = oldSelector
-            oldSelector.title = newSelector.title
-            for (old, new) in zip(oldSelector.submenu!.items, newSelector.submenu!.items) {
-                old.title = new.title
-                old.state = new.state
-                if let button = old.view?.subviews.first as? NSButton {
-                    button.title = new.title
-                    button.state = new.state
-                }
-            }
-        } else {
-            retainedSelector = nil
-        }
-        for item in statusMenu.items where item !== retainedSelector { statusMenu.removeItem(item) }
-        for (index, item) in menu.items.enumerated() {
-            if item === newSelector, retainedSelector != nil { continue }
+
+        statusMenu.removeAllItems()
+        for item in menu.items {
             menu.removeItem(item)
-            statusMenu.insertItem(item, at: index)
+            statusMenu.addItem(item)
         }
         statusMenu.minimumWidth = menu.minimumWidth
         statusMenu.font = menu.font
@@ -762,17 +877,6 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func selectWorkspaceButton(_ sender: NSButton) {
-        guard let item = sender.enclosingMenuItem else { return }
-        selectWorkspace(item)
-    }
-
-    @objc private func selectWorkspace(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String,
-              projectsModel.selectWorkspace(id) else { return }
-        rebuildStatusMenu()
-    }
-
     private func makeMenu(width: CGFloat) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -789,124 +893,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         return item
     }
 
-    private func configurationMenu(_ configuration: ProjectRunConfiguration) -> NSMenu {
-        let menu = makeMenu(width: 210)
-        let header = NSMenuItem(title: configuration.name, action: nil, keyEquivalent: "")
-        header.image = configurationImage(configuration, showsStatus: false)
-        menu.addItem(header)
-        menu.addItem(.separator())
-        let session = runCoordinator.session(for: configuration.id)
-        let state = session?.state ?? .inactive
-        let project = configuration.associatedProject(in: projectsModel.records)
-        let start = menuAction("启动", symbol: "play", action: #selector(startSession(_:)), id: configuration.id)
-        start.isEnabled = runCoordinator.canStartBatch(in: [configuration]) && session?.isClosing != true
-        menu.addItem(start)
-        let restart = menuAction("重启", symbol: "arrow.clockwise", action: #selector(restartSession(_:)), id: configuration.id)
-        restart.isEnabled = configuration.isEnabled && state.canRestart && session?.isClosing != true
-            && !(configuration.projectID != nil && project == nil) && project?.availability.isUnavailable != true
-        menu.addItem(restart)
-        let stop = menuAction(state == .ready ? "关闭终端" : "停止", symbol: "stop.fill", action: #selector(stopSession(_:)), id: configuration.id)
-        stop.isEnabled = state.isLive && session?.isClosing != true
-        menu.addItem(stop)
-        menu.addItem(.separator())
-        menu.addItem(menuAction("打开终端", symbol: "terminal.fill", action: #selector(openSession(_:)), id: configuration.id))
-        if configuration.webURL?.isEmpty == false {
-            let web = menuAction("打开网页", symbol: "globe", action: #selector(openWebPage(_:)), id: configuration.id)
-            web.isEnabled = runCoordinator.canOpenWebPage(for: configuration)
-            menu.addItem(web)
-        }
-        menu.addItem(.separator())
-        menu.addItem(menuAction("查看配置", symbol: "doc.text", action: #selector(showConfiguration(_:)), id: configuration.id))
-        return menu
-    }
-
-    private func configurationImage(_ configuration: ProjectRunConfiguration, showsStatus: Bool) -> NSImage? {
-        let state = runCoordinator.session(for: configuration.id)?.state ?? .inactive
-        let content = HStack(spacing: 10) {
-            if showsStatus {
-                Circle().fill(Color(nsColor: statusColor(for: state))).frame(width: 8, height: 8)
-            }
-            if let brand = devEnvRunConfigurationBrand(configuration) {
-                devEnvRuntimeLogo(brand, size: 26, padding: 26 * 7 / 40, cornerRadius: 26 * 9 / 40)
-            } else {
-                Image(systemName: "terminal")
-                    .font(.system(size: 15)).foregroundStyle(.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-            }
-        }.padding(.vertical, 3)
-        let renderer = ImageRenderer(content: content)
-        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
-        return renderer.nsImage
-    }
-
-    private func statusColor(for state: ProjectRunSessionState) -> NSColor {
-        switch state {
-        case .starting, .ready: .systemBlue
-        case .running: .systemGreen
-        case .stopping: .systemOrange
-        case .restarting: .systemPurple
-        case .stopFailed, .restartFailed: .systemRed
-        default: .secondaryLabelColor
-        }
-    }
-
-    @objc private func openSession(_ sender: NSMenuItem) {
-        guard let configuration = menuConfiguration(sender) else { return }
-        focusTerminalInMainWindow(configurationID: configuration.id)
-    }
-
-    @objc private func showConfiguration(_ sender: NSMenuItem) {
-        openMainWindow(configurationID: sender.representedObject as? String, detailTab: "详情")
-    }
-
-    @objc private func openWebPage(_ sender: NSMenuItem) {
-        guard let configuration = menuConfiguration(sender) else { return }
-        _ = runCoordinator.openWebPage(for: configuration)
-    }
-
-    private func menuConfiguration(_ sender: NSMenuItem) -> ProjectRunConfiguration? {
-        runCoordinator.runConfigurations().first { $0.id == sender.representedObject as? String }
-    }
-
-    @objc private func startSession(_ sender: NSMenuItem) {
-        guard let configuration = menuConfiguration(sender),
-              runCoordinator.canStartBatch(in: [configuration]),
-              runCoordinator.session(for: configuration.id)?.isClosing != true else { return }
-        _ = runCoordinator.run(configuration, project: configuration.associatedProject(in: projectsModel.records))
-    }
-
-    @objc private func restartSession(_ sender: NSMenuItem) {
-        guard let configuration = menuConfiguration(sender) else { return }
-        runCoordinator.restart(configuration, project: configuration.associatedProject(in: projectsModel.records))
-    }
-
-    @objc private func stopSession(_ sender: NSMenuItem) {
-        guard let configuration = menuConfiguration(sender) else { return }
-        runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
-    }
-
-    @objc private func requestRunAll(_ sender: NSMenuItem) {
-        let scope = runCoordinator.runConfigurations(workspaceID: sender.representedObject as? String)
-        guard runCoordinator.canStartBatch(in: scope) else { return }
-        let intent = runCoordinator.makeBatchStartIntent(in: scope)
-        handoffToRunsPage()
-        runCoordinator.requestBatchStart(intent)
-    }
-
     @objc private func requestStopAll(_ sender: NSMenuItem) {
-        let scope = runCoordinator.runConfigurations(workspaceID: sender.representedObject as? String)
-        guard runCoordinator.canStopBatch(in: scope) else { return }
-        runCoordinator.stopBatch(in: scope, closeReadyTerminals: true)
-    }
-
-    private func handoffToRunsPage() {
-        if let statusBarRunPageHandoff {
-            statusBarRunPageHandoff()
-        } else {
-            openMainWindow()
-            postStatusBarAction(.showRuns)
-        }
+        statusBarPanelModel.requestBatchStop(workspaceID: sender.representedObject as? String)
     }
 
     @objc private func openDevEnv(_: NSMenuItem) {

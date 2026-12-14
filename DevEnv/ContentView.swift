@@ -461,6 +461,14 @@ struct ContentView: View {
             }
         case .showRuns:
             selectRoute(.terminalStage)
+        case .openRoute:
+            if let rawRoute = notification.userInfo?["route"] as? String,
+               let route = MainRoute(rawValue: rawRoute) {
+                if let workspaceID = notification.userInfo?["workspaceID"] as? String {
+                    _ = projectsModel.selectWorkspace(workspaceID)
+                }
+                requestRoute(route)
+            }
         }
     }
 

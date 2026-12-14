@@ -120,6 +120,7 @@ TEST_CLASSES=(
     ProjectRecordsTests
     ProjectRunSessionsTests
     SkillInstallerTests
+    StatusBarTests
     UpdateCheckerTests
     WorkspaceNavigationTests
 )
