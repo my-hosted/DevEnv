@@ -2,6 +2,51 @@ import AppKit
 import Combine
 import Foundation
 
+/// 状态栏按钮点击事件的状态机判定（REV-001）：
+/// 避免 `.transient` Popover 在 `mouseDown` 刚关闭后被同一次点击重入重新打开。
+enum StatusBarClickDecision: Equatable, Sendable {
+    case openPopover
+    case closePopover
+    case ignoreReentry
+    case showContextMenu
+}
+
+struct StatusBarClickActionPolicy: Equatable, Sendable {
+    static let defaultReentrySuppressionInterval: TimeInterval = 0.15
+
+    static func decide(
+        isSecondaryClick: Bool,
+        isPopoverShown: Bool,
+        eventNumber: Int?,
+        lastAutoDismissEventNumber: Int?,
+        elapsedSinceAutoDismiss: TimeInterval?,
+        reentrySuppressionInterval: TimeInterval = defaultReentrySuppressionInterval
+    ) -> StatusBarClickDecision {
+        if isSecondaryClick {
+            return .showContextMenu
+        }
+        if isPopoverShown {
+            return .closePopover
+        }
+        if let eventNumber, eventNumber != 0, eventNumber == lastAutoDismissEventNumber {
+            return .ignoreReentry
+        }
+        if let elapsedSinceAutoDismiss,
+           elapsedSinceAutoDismiss >= 0,
+           elapsedSinceAutoDismiss < reentrySuppressionInterval {
+            return .ignoreReentry
+        }
+        return .openPopover
+    }
+
+    /// 展开 Popover 时是否激活应用（REV-002）：
+    /// 仅在无可见主窗口（状态栏常驻 `.accessory` 态）时激活应用以赋予面板完整键盘焦点；
+    /// 若主窗口已打开但被其他应用遮挡，绝不调用 `activate` 避免把主窗口强拉到前景。
+    static func shouldActivateApplicationForPopover(hasVisibleMainWindow: Bool) -> Bool {
+        !hasVisibleMainWindow
+    }
+}
+
 /// 顶部 macOS 菜单条图标（`NSStatusBarButton`）的轻量状态投影（DEC-006: A）。
 /// 严格消费 `ProjectRunCoordinator.sessionSummary`，状态不变时跳过按钮重绘以保证关闭态零开销。
 struct StatusBarIconState: Equatable, Sendable {
@@ -165,6 +210,7 @@ enum StatusBarProjection {
 
         let allConfigurations = runCoordinator.runConfigurations()
         let projectsByID = Dictionary(uniqueKeysWithValues: projectsModel.records.map { ($0.id, $0) })
+        let deletingConfigIDs = runCoordinator.activeDeletion?.configurationIDs ?? []
         let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var configsByWorkspace: [String: [ProjectRunConfiguration]] = [:]
@@ -209,8 +255,10 @@ enum StatusBarProjection {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
 
                 let isClosing = session?.isClosing == true
-                let canStart = runCoordinator.canStartBatch(in: [config]) && !isClosing
-                let canRestart = config.isEnabled
+                let isDeleting = deletingConfigIDs.contains(config.id)
+                let canStart = !isDeleting && runCoordinator.canStartBatch(in: [config]) && !isClosing
+                let canRestart = !isDeleting
+                    && config.isEnabled
                     && state.canRestart
                     && !isClosing
                     && !(config.projectID != nil && project == nil)
@@ -252,19 +300,25 @@ enum StatusBarProjection {
             )
         }
 
+        let queryTokens = RunSearchMatcher.tokens(from: trimmedQuery)
         let matchesQuery: (StatusBarServiceEntry) -> Bool = { entry in
-            guard !trimmedQuery.isEmpty else { return true }
-            if entry.workspaceName.localizedCaseInsensitiveContains(trimmedQuery) {
-                return true
-            }
+            guard !queryTokens.isEmpty else { return true }
             let project = entry.configuration.projectID.flatMap { projectsByID[$0] }
-            return RunSearchMatcher.matches(
-                entry.configuration,
-                searchText: trimmedQuery,
-                projectTitle: entry.projectTitle ?? "",
-                projectPath: project?.path ?? entry.configuration.deletedProjectPath ?? "",
-                ports: entry.ports
-            )
+            let projectTitle = entry.projectTitle ?? ""
+            let projectPath = project?.path ?? entry.configuration.deletedProjectPath ?? ""
+            // 按 token 维度执行多词 AND 匹配，支持「工作区名 + 服务关键词/端口」组合查询（REV-005）。
+            return queryTokens.allSatisfy { token in
+                if entry.workspaceName.localizedCaseInsensitiveContains(token) {
+                    return true
+                }
+                return RunSearchMatcher.matches(
+                    entry.configuration,
+                    searchText: token,
+                    projectTitle: projectTitle,
+                    projectPath: projectPath,
+                    ports: entry.ports
+                )
+            }
         }
 
         var isShowingIdleFallback = false
@@ -460,6 +514,8 @@ final class StatusBarPanelModel: ObservableObject {
     func selectScope(_ scope: StatusBarScopeFilter) {
         guard selectedScope != scope else { return }
         selectedScope = scope
+        // 切离工作区/视图范围时强制清零已展开的明文密码（REV-003 / DEC-007）。
+        revealedAccountIDs.removeAll()
         pendingInlineBatchStart = nil
         pendingInlineBatchStartScopeTitle = nil
     }
@@ -519,7 +575,8 @@ final class StatusBarPanelModel: ObservableObject {
     }
 
     func startConfiguration(_ configurationID: String) {
-        guard let configuration = runCoordinator.runConfigurations().first(where: { $0.id == configurationID }),
+        guard runCoordinator.activeDeletion?.configurationIDs.contains(configurationID) != true,
+              let configuration = runCoordinator.runConfigurations().first(where: { $0.id == configurationID }),
               runCoordinator.canStartBatch(in: [configuration]),
               runCoordinator.session(for: configuration.id)?.isClosing != true else { return }
         _ = runCoordinator.run(configuration, project: configuration.associatedProject(in: projectsModel.records))
@@ -540,7 +597,8 @@ final class StatusBarPanelModel: ObservableObject {
     }
 
     func restartConfiguration(_ configurationID: String) {
-        guard let configuration = runCoordinator.runConfigurations().first(where: { $0.id == configurationID }) else {
+        guard runCoordinator.activeDeletion?.configurationIDs.contains(configurationID) != true,
+              let configuration = runCoordinator.runConfigurations().first(where: { $0.id == configurationID }) else {
             return
         }
         runCoordinator.restart(configuration, project: configuration.associatedProject(in: projectsModel.records))
@@ -644,14 +702,19 @@ final class StatusBarPanelModel: ObservableObject {
         }
     }
 
-    /// Popover 关闭时强制清零明文密码显隐、未确认的批量启动意图、临时提示和搜索词（DEC-007 / DEC-005）。
-    func handlePopoverDidClose() {
+    /// Popover 开始关闭时立即清理敏感状态（明文密码显隐与未确认批量意图），避免淡出期间残留明文（REV-005）。
+    func clearSensitiveStateForClosing() {
         revealedAccountIDs.removeAll()
-        isShowingAccounts = false
-        searchText = ""
         cancelInlineBatchStart()
         transientFeedbackMessage = nil
         feedbackGeneration = UUID()
+    }
+
+    /// Popover 关闭完成时重置全部瞬态状态（DEC-007 / DEC-005 / REV-005）。
+    func handlePopoverDidClose() {
+        clearSensitiveStateForClosing()
+        isShowingAccounts = false
+        searchText = ""
     }
 
     private func showTransientFeedback(_ message: String) {

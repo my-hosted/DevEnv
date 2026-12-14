@@ -415,6 +415,34 @@ enum WindowChromeLayout {
     }
 }
 
+/// 管理页跳转与工作区同步的纯状态决策（REV-004）：
+/// 当设置页存在未保存修改且目标路由需要离开设置页时，必须先拦截确认，绝不提前改写 `selectedWorkspaceID`。
+enum RouteWorkspaceTransitionResult: Equatable, Sendable {
+    case promptUnsavedSettings(pendingRoute: MainRoute, pendingWorkspaceID: String?)
+    case applyImmediately(route: MainRoute, workspaceID: String?, routeChanged: Bool)
+}
+
+enum RouteWorkspaceTransition {
+    static func resolve(
+        currentRoute: MainRoute,
+        hasUnsavedSettings: Bool,
+        targetRoute: MainRoute,
+        targetWorkspaceID: String?
+    ) -> RouteWorkspaceTransitionResult {
+        if currentRoute == .settings, hasUnsavedSettings, targetRoute != .settings {
+            return .promptUnsavedSettings(
+                pendingRoute: targetRoute,
+                pendingWorkspaceID: targetWorkspaceID
+            )
+        }
+        return .applyImmediately(
+            route: targetRoute,
+            workspaceID: targetWorkspaceID,
+            routeChanged: targetRoute != currentRoute
+        )
+    }
+}
+
 /// 跨视图网格拖拽重排辅助（REV-002）：接收当前视图显式有序 ID，同时保留被筛选隐藏的同工作区配置顺序，避免截断 `runTileOrder`。
 enum WorkspaceTileOrderHelper {
     static func reordering(

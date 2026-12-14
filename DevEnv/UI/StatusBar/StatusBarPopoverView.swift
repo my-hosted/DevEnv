@@ -53,7 +53,7 @@ struct StatusBarPopoverView: View {
             }
         }
         .onDisappear {
-            panelModel.handlePopoverDidClose()
+            panelModel.clearSensitiveStateForClosing()
         }
     }
 

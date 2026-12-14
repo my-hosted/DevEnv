@@ -289,6 +289,33 @@ enum WindowTrafficLightsAligner {
 
 @MainActor
 final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate {
+    @MainActor
+    struct PopoverEventMonitorFactory {
+        var addGlobalMouseDown: (@escaping @MainActor () -> Void) -> Any?
+        var addLocalEscapeKeyDown: (@escaping @MainActor () -> Bool) -> Any?
+        var removeMonitor: (Any) -> Void
+
+        static let live = PopoverEventMonitorFactory(
+            addGlobalMouseDown: { handler in
+                NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
+                    Task { @MainActor in
+                        handler()
+                    }
+                }
+            },
+            addLocalEscapeKeyDown: { handler in
+                NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+                    guard event.keyCode == 53 else { return event }
+                    let consumed = MainActor.assumeIsolated { handler() }
+                    return consumed ? nil : event
+                }
+            },
+            removeMonitor: { monitor in
+                NSEvent.removeMonitor(monitor)
+            }
+        )
+    }
+
     let projectsModel: ProjectsViewModel
     let runCoordinator: ProjectRunCoordinator
     let updateController: UpdateController
@@ -302,6 +329,14 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private(set) var statusBarIconState = StatusBarIconState(runningCount: 0, readyCount: 0, exceptionalCount: 0)
     private(set) var statusBarIconRenderCount = 0
     private(set) var statusMenuRebuildCount = 0
+    private(set) var isPopoverContentMounted = false
+    private(set) var popoverCloseTeardownCount = 0
+    private var popoverMonitorFactory: PopoverEventMonitorFactory
+    private var popoverGlobalClickMonitor: Any?
+    private var popoverLocalKeyMonitor: Any?
+    private var popoverCloseInitiatedExplicitly = false
+    private var lastPopoverAutoDismissTime: Date?
+    private var lastPopoverAutoDismissEventNumber: Int?
     private var cancellables: Set<AnyCancellable> = []
     private var windowObservers: [NSObjectProtocol] = []
     private var fillDoubleClickMonitor: Any?
@@ -311,6 +346,10 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private var pendingMainWindowRequest: MainWindowRequest?
     private(set) var launchedInBackground: Bool
     private(set) var suppressedAutoUpdateOnLaunch = false
+
+    var hasActivePopoverMonitors: Bool {
+        popoverGlobalClickMonitor != nil || popoverLocalKeyMonitor != nil
+    }
 
     private struct MainWindowRequest {
         var action: DevEnvStatusBarAction = .open
@@ -335,7 +374,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         localControlController: LocalControlController? = nil,
         skillController: DevEnvSkillController? = nil,
         updateController: UpdateController = UpdateController(),
-        launchedInBackground: Bool? = nil
+        launchedInBackground: Bool? = nil,
+        popoverMonitorFactory: PopoverEventMonitorFactory = .live
     ) {
         self.projectsModel = projectsModel
         self.runCoordinator = runCoordinator
@@ -350,6 +390,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
             runCoordinator: runCoordinator
         )
         self.launchedInBackground = launchedInBackground ?? CommandLine.arguments.contains("--background")
+        self.popoverMonitorFactory = popoverMonitorFactory
         super.init()
         configureStatusPopoverAndCallbacks()
         observeStatusBarInputs()
@@ -389,7 +430,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         statusBarPanelModel.cancelInlineBatchStart()
-        closeStatusPopover()
+        closeStatusPopover(forceImmediateTeardown: true)
         let shouldTerminate = runCoordinator.terminateAllForApplicationExit()
         if shouldTerminate {
             localControlController.stop()
@@ -432,7 +473,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         if let button = item.button {
             button.target = self
             button.action = #selector(handleStatusItemClick(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            // 使用 mouseDown 响应（REV-001）：避免 `.transient` Popover 在 mouseDown 关闭后被 mouseUp 立即重开。
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
             button.toolTip = "DevEnv"
         }
         statusItem = item
@@ -736,27 +778,62 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
-        let event = NSApp.currentEvent
-        let isSecondaryClick = event?.type == .rightMouseUp
-            || event?.type == .rightMouseDown
+        let event = NSApp?.currentEvent
+        let isSecondaryClick = event?.type == .rightMouseDown
+            || event?.type == .rightMouseUp
             || (event?.modifierFlags.contains(.control) == true)
-        if isSecondaryClick {
-            presentStatusContextMenu(from: sender)
-        } else {
-            toggleStatusPopover(relativeTo: sender)
+        _ = handleStatusItemAction(
+            isSecondaryClick: isSecondaryClick,
+            eventNumber: event?.eventNumber,
+            now: Date(),
+            relativeTo: sender
+        )
+    }
+
+    @discardableResult
+    func handleStatusItemAction(
+        isSecondaryClick: Bool,
+        eventNumber: Int? = nil,
+        now: Date = Date(),
+        relativeTo button: NSStatusBarButton? = nil
+    ) -> StatusBarClickDecision {
+        let elapsed = lastPopoverAutoDismissTime.map { now.timeIntervalSince($0) }
+        let decision = StatusBarClickActionPolicy.decide(
+            isSecondaryClick: isSecondaryClick,
+            isPopoverShown: statusPopover.isShown,
+            eventNumber: eventNumber,
+            lastAutoDismissEventNumber: lastPopoverAutoDismissEventNumber,
+            elapsedSinceAutoDismiss: elapsed
+        )
+        switch decision {
+        case .showContextMenu:
+            clearPopoverAutoDismissRecord()
+            if let anchor = button ?? statusItem?.button {
+                presentStatusContextMenu(from: anchor)
+            } else {
+                closeStatusPopover()
+                rebuildStatusMenu()
+            }
+        case .closePopover:
+            clearPopoverAutoDismissRecord()
+            closeStatusPopover()
+        case .ignoreReentry:
+            clearPopoverAutoDismissRecord()
+        case .openPopover:
+            clearPopoverAutoDismissRecord()
+            openStatusPopover(relativeTo: button ?? statusItem?.button)
         }
+        return decision
     }
 
     func toggleStatusPopover(relativeTo button: NSStatusBarButton? = nil) {
-        if statusPopover.isShown {
-            closeStatusPopover()
-        } else {
-            openStatusPopover(relativeTo: button ?? statusItem?.button)
-        }
+        _ = handleStatusItemAction(isSecondaryClick: false, relativeTo: button)
     }
 
     func openStatusPopover(relativeTo button: NSStatusBarButton? = nil) {
         guard let anchor = button ?? statusItem?.button else { return }
+        popoverCloseInitiatedExplicitly = false
+        clearPopoverAutoDismissRecord()
         let rootView = StatusBarPopoverView(
             panelModel: statusBarPanelModel,
             projectsModel: projectsModel,
@@ -765,31 +842,97 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         let hostingController = NSHostingController(rootView: rootView)
         statusPopover.appearance = NSApplication.shared.appearance
         statusPopover.contentViewController = hostingController
+        isPopoverContentMounted = true
+        installPopoverMonitors()
         statusBarPanelModel.handlePopoverDidOpen()
         statusPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
-        statusPopover.contentViewController?.view.window?.makeKey()
+        let hasVisibleMainWindow = NSApplication.shared.windows.contains { window in
+            window.styleMask.contains(.titled) && !(window is NSPanel) && window.isVisible
+        }
+        if StatusBarClickActionPolicy.shouldActivateApplicationForPopover(hasVisibleMainWindow: hasVisibleMainWindow) {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
+        statusPopover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
     }
 
-    func closeStatusPopover() {
+    func closeStatusPopover(forceImmediateTeardown: Bool = false) {
+        popoverCloseInitiatedExplicitly = true
+        removePopoverMonitors()
+        statusBarPanelModel.clearSensitiveStateForClosing()
         if statusPopover.isShown {
-            statusPopover.performClose(nil)
-        }
-        if statusPopover.contentViewController != nil {
+            if forceImmediateTeardown {
+                statusPopover.close()
+                tearDownStatusPopoverContent()
+            } else {
+                // 让淡出动画自然完成，由 popoverDidClose 执行单次 contentViewController 卸载，避免白闪与重复清理（REV-005）。
+                statusPopover.performClose(nil)
+            }
+        } else if isPopoverContentMounted || statusPopover.contentViewController != nil {
             tearDownStatusPopoverContent()
         }
     }
 
     func popoverDidClose(_ notification: Notification) {
+        recordPopoverAutoDismissIfNeeded(
+            eventNumber: NSApp?.currentEvent?.eventNumber,
+            now: Date()
+        )
         tearDownStatusPopoverContent()
     }
 
+    func recordPopoverAutoDismissIfNeeded(eventNumber: Int?, now: Date = Date()) {
+        if !popoverCloseInitiatedExplicitly {
+            lastPopoverAutoDismissEventNumber = eventNumber
+            lastPopoverAutoDismissTime = now
+        }
+        popoverCloseInitiatedExplicitly = false
+    }
+
+    private func clearPopoverAutoDismissRecord() {
+        lastPopoverAutoDismissEventNumber = nil
+        lastPopoverAutoDismissTime = nil
+    }
+
+    func installPopoverMonitorsForMountedPopover() {
+        isPopoverContentMounted = statusPopover.contentViewController != nil
+        installPopoverMonitors()
+    }
+
+    private func installPopoverMonitors() {
+        removePopoverMonitors()
+        popoverGlobalClickMonitor = popoverMonitorFactory.addGlobalMouseDown { [weak self] in
+            guard let self, self.statusPopover.isShown || self.isPopoverContentMounted else { return }
+            self.closeStatusPopover()
+        }
+        popoverLocalKeyMonitor = popoverMonitorFactory.addLocalEscapeKeyDown { [weak self] in
+            guard let self, self.statusPopover.isShown || self.isPopoverContentMounted else { return false }
+            self.closeStatusPopover()
+            return true
+        }
+    }
+
+    private func removePopoverMonitors() {
+        if let monitor = popoverGlobalClickMonitor {
+            popoverMonitorFactory.removeMonitor(monitor)
+            popoverGlobalClickMonitor = nil
+        }
+        if let monitor = popoverLocalKeyMonitor {
+            popoverMonitorFactory.removeMonitor(monitor)
+            popoverLocalKeyMonitor = nil
+        }
+    }
+
     private func tearDownStatusPopoverContent() {
+        removePopoverMonitors()
+        guard isPopoverContentMounted || statusPopover.contentViewController != nil else { return }
+        isPopoverContentMounted = false
+        popoverCloseTeardownCount += 1
         statusBarPanelModel.handlePopoverDidClose()
         statusPopover.contentViewController = nil
     }
 
     private func presentStatusContextMenu(from button: NSStatusBarButton) {
-        closeStatusPopover()
+        closeStatusPopover(forceImmediateTeardown: true)
         rebuildStatusMenu()
         statusItem?.menu = statusMenu
         button.performClick(nil)

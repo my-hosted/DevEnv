@@ -512,4 +512,298 @@ final class StatusBarTests: XCTestCase {
         XCTAssertNil(panel.pendingInlineBatchStart)
         XCTAssertEqual(panel.searchText, "")
     }
+
+    // MARK: - REV-001: 状态栏左右键与 `.transient` 关闭防重入
+
+    @MainActor
+    func testStatusBarClickPolicyPreventsTransientReopenAndSupportsRightClickContextMenu() throws {
+        // 纯状态机：展开态左键收起；刚被 `.transient` 同事件或极短时间内自动关闭的左键忽略不重开；右键恒弹精简菜单
+        XCTAssertEqual(
+            StatusBarClickActionPolicy.decide(
+                isSecondaryClick: false,
+                isPopoverShown: true,
+                eventNumber: 10,
+                lastAutoDismissEventNumber: nil,
+                elapsedSinceAutoDismiss: nil
+            ),
+            .closePopover
+        )
+        XCTAssertEqual(
+            StatusBarClickActionPolicy.decide(
+                isSecondaryClick: false,
+                isPopoverShown: false,
+                eventNumber: 42,
+                lastAutoDismissEventNumber: 42,
+                elapsedSinceAutoDismiss: 1.0
+            ),
+            .ignoreReentry
+        )
+        XCTAssertEqual(
+            StatusBarClickActionPolicy.decide(
+                isSecondaryClick: false,
+                isPopoverShown: false,
+                eventNumber: 43,
+                lastAutoDismissEventNumber: 42,
+                elapsedSinceAutoDismiss: 0.05
+            ),
+            .ignoreReentry
+        )
+        XCTAssertEqual(
+            StatusBarClickActionPolicy.decide(
+                isSecondaryClick: false,
+                isPopoverShown: false,
+                eventNumber: 44,
+                lastAutoDismissEventNumber: 42,
+                elapsedSinceAutoDismiss: 0.3
+            ),
+            .openPopover
+        )
+        XCTAssertEqual(
+            StatusBarClickActionPolicy.decide(
+                isSecondaryClick: true,
+                isPopoverShown: true,
+                eventNumber: 45,
+                lastAutoDismissEventNumber: 45,
+                elapsedSinceAutoDismiss: 0.01
+            ),
+            .showContextMenu
+        )
+
+        // 端到端检验 DevEnvAppDelegate.handleStatusItemAction 防重入与右键菜单懒构建
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (_, _, _, _, delegate) = try makeFixture(in: directory)
+        let now = Date()
+        delegate.recordPopoverAutoDismissIfNeeded(eventNumber: 77, now: now)
+
+        let suppressed = delegate.handleStatusItemAction(
+            isSecondaryClick: false,
+            eventNumber: 77,
+            now: now.addingTimeInterval(0.02),
+            relativeTo: nil
+        )
+        XCTAssertEqual(suppressed, .ignoreReentry)
+        XCTAssertFalse(delegate.isPopoverContentMounted)
+
+        let nextClick = delegate.handleStatusItemAction(
+            isSecondaryClick: false,
+            eventNumber: 78,
+            now: now.addingTimeInterval(0.5),
+            relativeTo: nil
+        )
+        XCTAssertEqual(nextClick, .openPopover)
+
+        let rightClick = delegate.handleStatusItemAction(
+            isSecondaryClick: true,
+            eventNumber: 79,
+            now: now.addingTimeInterval(0.6),
+            relativeTo: nil
+        )
+        XCTAssertEqual(rightClick, .showContextMenu)
+        XCTAssertEqual(delegate.statusMenuRebuildCount, 1)
+    }
+
+    // MARK: - REV-002 & REV-005: 外部点击/Esc 监听成对安装移除、无主窗误拉起与单次卸载
+
+    @MainActor
+    func testPopoverEventMonitorsArePairedAcrossOpenCloseAndApplicationExit() throws {
+        XCTAssertFalse(StatusBarClickActionPolicy.shouldActivateApplicationForPopover(hasVisibleMainWindow: true))
+        XCTAssertTrue(StatusBarClickActionPolicy.shouldActivateApplicationForPopover(hasVisibleMainWindow: false))
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+        let factory = StubEngineFactory()
+        let scheduler = StubScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: StubShellProvider(),
+            scheduler: scheduler
+        )
+
+        var nextToken = 0
+        var activeTokens: Set<Int> = []
+        var capturedGlobalHandler: (@MainActor () -> Void)?
+        let monitorFactory = DevEnvAppDelegate.PopoverEventMonitorFactory(
+            addGlobalMouseDown: { handler in
+                nextToken += 1
+                activeTokens.insert(nextToken)
+                capturedGlobalHandler = handler
+                return nextToken
+            },
+            addLocalEscapeKeyDown: { _ in
+                nextToken += 1
+                activeTokens.insert(nextToken)
+                return nextToken
+            },
+            removeMonitor: { token in
+                if let id = token as? Int {
+                    activeTokens.remove(id)
+                }
+            }
+        )
+
+        let delegate = DevEnvAppDelegate(
+            projectsModel: model,
+            runCoordinator: coordinator,
+            popoverMonitorFactory: monitorFactory
+        )
+
+        XCTAssertFalse(delegate.hasActivePopoverMonitors)
+        XCTAssertTrue(activeTokens.isEmpty)
+
+        // 模拟挂载并安装监控（1 全局 + 1 本地 Esc）
+        delegate.statusPopover.contentViewController = NSViewController()
+        delegate.installPopoverMonitorsForMountedPopover()
+        XCTAssertTrue(delegate.hasActivePopoverMonitors)
+        XCTAssertEqual(activeTokens.count, 2)
+
+        // 模拟点击外部应用触发全局 monitor → 自动关闭并移除所有 monitor，且仅执行单次卸载
+        capturedGlobalHandler?()
+        XCTAssertFalse(delegate.hasActivePopoverMonitors)
+        XCTAssertTrue(activeTokens.isEmpty, "关闭 Popover 后不得残留任何外部事件监听")
+        XCTAssertNil(delegate.statusPopover.contentViewController)
+        XCTAssertEqual(delegate.popoverCloseTeardownCount, 1)
+
+        // 随后再次收到 popoverDidClose 不得重复卸载
+        delegate.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: delegate.statusPopover))
+        XCTAssertEqual(delegate.popoverCloseTeardownCount, 1)
+
+        // 退出应用时必须强制移除残留 monitor 与内容
+        delegate.statusPopover.contentViewController = NSViewController()
+        delegate.installPopoverMonitorsForMountedPopover()
+        XCTAssertEqual(activeTokens.count, 2)
+        XCTAssertEqual(delegate.applicationShouldTerminate(NSApplication.shared), .terminateNow)
+        XCTAssertFalse(delegate.hasActivePopoverMonitors)
+        XCTAssertTrue(activeTokens.isEmpty)
+        XCTAssertNil(delegate.statusPopover.contentViewController)
+    }
+
+    // MARK: - REV-003: 切换工作区胶囊强制清空已展开明文密码
+
+    @MainActor
+    func testSelectScopeClearsRevealedAccountPasswords() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (model, _, _, _, delegate) = try makeFixture(in: directory)
+        let wsB = try XCTUnwrap(model.createWorkspace(name: "工作区 B"))
+        let acc = try XCTUnwrap(model.upsertWorkspaceAccount(
+            WorkspaceAccount(label: "管理员", username: "admin", password: "secret", isDefault: true),
+            in: Workspace.defaultWorkspace.id
+        ))
+
+        let panel = delegate.statusBarPanelModel
+        panel.toggleAccountsView()
+        panel.toggleRevealAccountPassword(acc.id)
+        XCTAssertTrue(panel.revealedAccountIDs.contains(acc.id))
+
+        panel.selectScope(.workspace(wsB.id))
+        XCTAssertTrue(panel.revealedAccountIDs.isEmpty, "切换工作区胶囊时必须清空明文密码显隐态（REV-003）")
+
+        panel.selectScope(.allActive)
+        XCTAssertTrue(panel.revealedAccountIDs.isEmpty)
+    }
+
+    // MARK: - REV-004: 删除期间禁用启/重启 + 设置页脏草稿不提前改写工作区
+
+    @MainActor
+    func testActiveDeletionDisablesStartAndRestartInProjectionAndActions() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (model, coordinator, factory, _, delegate) = try makeFixture(in: directory)
+        let config = try XCTUnwrap(model.createRunConfiguration(name: "API", command: "go run .", workingDirectory: directory.path))
+        XCTAssertEqual(coordinator.run(config), .started)
+
+        // 进入 activeDeletion（引擎尚未退出，删除停在等待会话结束阶段）
+        coordinator.requestDeletion(configurationID: config.id)
+        coordinator.confirmDeletion()
+        XCTAssertNotNil(coordinator.activeDeletion)
+
+        let panel = delegate.statusBarPanelModel
+        let entry = try XCTUnwrap(panel.snapshot().entries.first { $0.id == config.id })
+        XCTAssertFalse(entry.canStart, "处于 activeDeletion 的配置不得允许启动")
+        XCTAssertFalse(entry.canRestart, "处于 activeDeletion 的配置不得允许重启")
+
+        let commandCountBefore = factory.engines[0].commands.count
+        panel.startConfiguration(config.id)
+        panel.restartConfiguration(config.id)
+        XCTAssertEqual(factory.engines[0].commands.count, commandCountBefore)
+    }
+
+    func testOpenRouteTransitionDefersWorkspaceSwitchWhenSettingsHasUnsavedDraft() {
+        // 设置页存在未保存修改：离开设置页前必须拦截确认，绝不提前改写工作区
+        XCTAssertEqual(
+            RouteWorkspaceTransition.resolve(
+                currentRoute: .settings,
+                hasUnsavedSettings: true,
+                targetRoute: .accounts,
+                targetWorkspaceID: "ws-b"
+            ),
+            .promptUnsavedSettings(pendingRoute: .accounts, pendingWorkspaceID: "ws-b")
+        )
+
+        // 设置页无未保存修改：立即切换工作区并跳转路由
+        XCTAssertEqual(
+            RouteWorkspaceTransition.resolve(
+                currentRoute: .settings,
+                hasUnsavedSettings: false,
+                targetRoute: .accounts,
+                targetWorkspaceID: "ws-b"
+            ),
+            .applyImmediately(route: .accounts, workspaceID: "ws-b", routeChanged: true)
+        )
+
+        // 已在目标页（如关联账号页）：仅更新工作区不重复触发路由切换
+        XCTAssertEqual(
+            RouteWorkspaceTransition.resolve(
+                currentRoute: .accounts,
+                hasUnsavedSettings: false,
+                targetRoute: .accounts,
+                targetWorkspaceID: "ws-b"
+            ),
+            .applyImmediately(route: .accounts, workspaceID: "ws-b", routeChanged: false)
+        )
+    }
+
+    // MARK: - REV-005: 跨工作区名 + 服务关键词/端口多词 AND 搜索
+
+    @MainActor
+    func testCrossWorkspaceMultiTokenSearchMatchesWorkspaceAndServiceOrPort() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let listener = PortListenerProcess(
+            processName: "node",
+            pid: 4200,
+            bindings: [ListenerBinding(address: "127.0.0.1", port: 3000, family: .ipv4)]
+        )
+        let (model, coordinator, _, _, delegate) = try makeFixture(in: directory) {
+            .success([listener])
+        }
+        let wsB = try XCTUnwrap(model.createWorkspace(name: "工作区B"))
+        _ = try XCTUnwrap(model.createRunConfiguration(workspaceID: Workspace.defaultWorkspace.id, name: "API", command: "go run .", workingDirectory: directory.path))
+        let apiB = try XCTUnwrap(model.createRunConfiguration(workspaceID: wsB.id, name: "API", command: "node server.js", workingDirectory: directory.path))
+        let webB = try XCTUnwrap(model.createRunConfiguration(workspaceID: wsB.id, name: "Web", command: "pnpm dev", workingDirectory: directory.path))
+
+        XCTAssertEqual(coordinator.run(apiB), .started)
+        coordinator.refreshListeningPorts(force: true)
+        for _ in 0 ..< 40 where coordinator.listeningPorts(for: apiB.id).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let panel = delegate.statusBarPanelModel
+        panel.searchText = "工作区B api"
+        XCTAssertEqual(panel.snapshot().entries.map(\.id), [apiB.id])
+
+        panel.searchText = "工作区B :3000"
+        XCTAssertEqual(panel.snapshot().entries.map(\.id), [apiB.id])
+
+        panel.searchText = "工作区B web"
+        XCTAssertEqual(panel.snapshot().entries.map(\.id), [webB.id])
+
+        panel.searchText = "工作区B nonexistent"
+        XCTAssertTrue(panel.snapshot().entries.isEmpty)
+    }
 }

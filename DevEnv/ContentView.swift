@@ -84,6 +84,7 @@ struct ContentView: View {
     @State var settingsDraft = AutoRefreshSettings.load()
     @AppStorage(UpdateConfiguration.automaticCheckDefaultsKey) var autoCheckForUpdates = true
     @State var pendingRoute: MainRoute?
+    @State var pendingRouteWorkspaceID: String?
     @State var pendingTerminalFocus: (configuration: ProjectRunConfiguration, exitGridIfNeeded: Bool)?
     @State var isShowingSettingsExitConfirmation = false
     @State var usesForegroundRefreshInterval = NSApplication.shared.isActive
@@ -464,10 +465,8 @@ struct ContentView: View {
         case .openRoute:
             if let rawRoute = notification.userInfo?["route"] as? String,
                let route = MainRoute(rawValue: rawRoute) {
-                if let workspaceID = notification.userInfo?["workspaceID"] as? String {
-                    _ = projectsModel.selectWorkspace(workspaceID)
-                }
-                requestRoute(route)
+                let workspaceID = notification.userInfo?["workspaceID"] as? String
+                requestRoute(route, workspaceID: workspaceID)
             }
         }
     }
@@ -634,6 +633,7 @@ struct ContentView: View {
         mainContentWithShortcuts
             .sheet(isPresented: $isShowingSettingsExitConfirmation, onDismiss: {
                 pendingRoute = nil
+                pendingRouteWorkspaceID = nil
                 pendingTerminalFocus = nil
             }) {
                 settingsExitConfirmation
@@ -945,14 +945,26 @@ struct ContentView: View {
         }
     }
 
-    func requestRoute(_ route: MainRoute) {
-        guard route != selectedRoute else { return }
-        if selectedRoute == .settings, settingsDraft != autoRefreshSettings {
-            pendingRoute = route
+    func requestRoute(_ route: MainRoute, workspaceID: String? = nil) {
+        let decision = RouteWorkspaceTransition.resolve(
+            currentRoute: selectedRoute,
+            hasUnsavedSettings: settingsDraft != autoRefreshSettings,
+            targetRoute: route,
+            targetWorkspaceID: workspaceID
+        )
+        switch decision {
+        case let .promptUnsavedSettings(pendingRoute, pendingWorkspaceID):
+            self.pendingRoute = pendingRoute
+            self.pendingRouteWorkspaceID = pendingWorkspaceID
             isShowingSettingsExitConfirmation = true
-            return
+        case let .applyImmediately(targetRoute, targetWorkspaceID, routeChanged):
+            if let targetWorkspaceID {
+                _ = projectsModel.selectWorkspace(targetWorkspaceID)
+            }
+            if routeChanged {
+                selectRoute(targetRoute)
+            }
         }
-        selectRoute(route)
     }
 
     func selectRoute(_ route: MainRoute) {

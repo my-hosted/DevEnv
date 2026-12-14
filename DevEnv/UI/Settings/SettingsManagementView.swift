@@ -531,6 +531,7 @@ extension ContentView {
     func leaveSettings(saving: Bool) {
         guard let pendingRoute else { return }
         let terminalFocus = pendingTerminalFocus
+        let targetWorkspaceID = pendingRouteWorkspaceID
         if saving {
             saveSettings()
         } else {
@@ -538,6 +539,7 @@ extension ContentView {
         }
         isShowingSettingsExitConfirmation = false
         self.pendingRoute = nil
+        self.pendingRouteWorkspaceID = nil
         self.pendingTerminalFocus = nil
         if let terminalFocus {
             applyTerminalFocus(
@@ -545,6 +547,9 @@ extension ContentView {
                 exitGridIfNeeded: terminalFocus.exitGridIfNeeded
             )
         } else {
+            if let targetWorkspaceID {
+                _ = projectsModel.selectWorkspace(targetWorkspaceID)
+            }
             selectRoute(pendingRoute)
         }
     }
