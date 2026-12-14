@@ -4,7 +4,6 @@ import SwiftUI
 
 extension Notification.Name {
     static let devEnvStatusBarAction = Notification.Name("DevEnv.statusBarAction")
-    static let devEnvFocusTerminal = Notification.Name("DevEnv.focusTerminal")
     static let devEnvCheckForUpdates = Notification.Name("DevEnv.checkForUpdates")
     static let devEnvFocusSearch = Notification.Name("DevEnv.focusSearch")
     static let devEnvFocusSidebarSearch = Notification.Name("DevEnv.focusSidebarSearch")
@@ -1014,7 +1013,6 @@ struct DevEnvApp: App {
                 Button("滚至终端底部") {
                     NotificationCenter.default.post(name: .devEnvScrollTerminalToBottom, object: nil)
                 }
-                .keyboardShortcut(.downArrow, modifiers: .command)
                 Divider()
                 Button("刷新") {
                     NotificationCenter.default.post(name: .devEnvRefresh, object: nil)

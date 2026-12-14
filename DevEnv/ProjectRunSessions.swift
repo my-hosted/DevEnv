@@ -647,13 +647,11 @@ final class ProjectRunProcessSnapshotMonitor {
 final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     var onInput: ((ArraySlice<UInt8>) -> Void)?
     var onAutoScrollLockChange: ((Bool) -> Void)?
-    var onOutputActivity: ((Date) -> Void)?
     private(set) var isAutoScrollLocked = false
     private(set) var terminalColorSchemePreference = TerminalColorSchemePreference.load()
     private(set) var appliedTerminalPalette: TerminalPalette?
     private(set) var appliedFontSize: Double = TerminalFontSettings.defaultSize
     private var isApplyingTerminalTheme = false
-    private var lastOutputActivityNotifiedAt: Date?
     private var historyGrowthLines = TerminalOptions.default.scrollback
     private var maximumHistoryLines = 10_000
     private var historyLines = TerminalOptions.default.scrollback
@@ -745,13 +743,6 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     }
 
     override func dataReceived(slice: ArraySlice<UInt8>) {
-        if !slice.isEmpty, let onOutputActivity {
-            let now = Date()
-            if lastOutputActivityNotifiedAt == nil || now.timeIntervalSince(lastOutputActivityNotifiedAt ?? .distantPast) >= 1.0 {
-                lastOutputActivityNotifiedAt = now
-                onOutputActivity(now)
-            }
-        }
         growHistory(for: slice)
         let shouldPinViewport = isAutoScrollLocked
         let oldTopRow = shouldPinViewport ? terminal.getTopVisibleRow() : 0
@@ -889,6 +880,24 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
 
     func scrollToBottomAndUnlock() {
         setAutoScrollLocked(false, scrollToBottomIfUnlocked: true)
+    }
+
+    static func isScrollToBottomKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard modifiers == .command else { return false }
+        let downArrowString = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        return event.keyCode == 125 || event.charactersIgnoringModifiers == downArrowString
+    }
+
+    /// 仅当当前终端自身为 `firstResponder` 时响应 `⌘↓` 滚至底部并解锁，绝不劫持任何文本输入框的系统 `⌘↓`（REV-003）。
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if Self.isScrollToBottomKeyEquivalent(event),
+           window?.firstResponder === self {
+            scrollToBottomAndUnlock()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     @discardableResult
@@ -1413,7 +1422,6 @@ final class ProjectRunSession: ObservableObject, Identifiable {
     @Published fileprivate(set) var lastExitCode: Int32?
     @Published fileprivate(set) var hasTerminal = false
     @Published private(set) var isAutoScrollLocked = false
-    @Published fileprivate(set) var lastOutputAt: Date?
     fileprivate var onAutoScrollLockStateChange: (() -> Void)?
     fileprivate var shellID = UUID()
     fileprivate var activityID = UUID()
@@ -1446,9 +1454,6 @@ final class ProjectRunSession: ObservableObject, Identifiable {
                 guard let self else { return }
                 self.isAutoScrollLocked = locked
                 self.onAutoScrollLockStateChange?()
-            }
-            terminal.onOutputActivity = { [weak self] timestamp in
-                self?.lastOutputAt = timestamp
             }
         }
     }

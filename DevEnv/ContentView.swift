@@ -193,6 +193,12 @@ struct ContentView: View {
                 if let secID = secondarySplitConfigurationID, !idSet.contains(secID) {
                     secondarySplitConfigurationID = nil
                 }
+                if let fsID = fullscreenRunConfigurationID, !idSet.contains(fsID) {
+                    fullscreenRunConfigurationID = nil
+                    if terminalStageLayout == .grid {
+                        closeTerminalLogSearch()
+                    }
+                }
                 directorStackOrder.removeAll { !idSet.contains($0) }
                 if let configuration = editingRunConfiguration, !idSet.contains(configuration.id) {
                     editingRunConfiguration = nil
@@ -364,9 +370,6 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: .devEnvStatusBarAction)) { notification in
                 handleStatusBarActionCommand(notification)
             }
-            .onReceive(NotificationCenter.default.publisher(for: .devEnvFocusTerminal)) { notification in
-                handleDirectFocusTerminalNotification(notification)
-            }
             .onReceive(NotificationCenter.default.publisher(for: .devEnvFocusSearch)) { _ in
                 handleFocusSearchCommand()
             }
@@ -472,24 +475,55 @@ struct ContentView: View {
         }
     }
 
-    /// DEC-001: A：当 CLI/外部启动新服务且主窗口当前正处于终端舞台空/未启动非异常画布时，静默切入该终端（不抢占系统焦点）。
+    /// DEC-001: A / REV-001：当 CLI/外部启动新服务且主窗口当前全部可见舞台槽位均处于空/未启动非异常态时，静默切入该终端（不抢占系统焦点）。
     private func handleSilentAutoFocusForLaunchedConfiguration(_ configurationID: String) {
         guard !hasBlockingModalSheet,
               let launched = runCoordinator.runConfigurations().first(where: { $0.id == configurationID }) else {
             return
         }
-        let focused = focusedTerminalConfiguration
-        let focusedSession = focused.flatMap { runCoordinator.session(for: $0.id) }
+        let visibleIDs = visibleStageConfigurationIDs
+        let isLiveOrFailed: (String) -> Bool = { id in
+            guard let session = runCoordinator.session(for: id) else { return false }
+            return session.state.isLive || session.failureMessage != nil
+        }
+        let hasAnyLiveOrFailedVisible = visibleIDs.contains(where: isLiveOrFailed)
+        let fullscreenIsLiveOrFailed = fullscreenRunConfigurationID.map(isLiveOrFailed) ?? false
+
         guard TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
             selectedRoute: selectedRoute,
-            focusedConfigurationID: focused?.id,
-            focusedSessionState: focusedSession?.state ?? .inactive,
-            focusedHasFailure: focusedSession?.failureMessage != nil,
+            terminalStageLayout: terminalStageLayout,
+            visibleStageConfigurationIDs: visibleIDs,
+            hasAnyLiveOrFailedVisibleTerminal: hasAnyLiveOrFailedVisible,
+            fullscreenConfigurationID: fullscreenRunConfigurationID,
+            fullscreenIsLiveOrFailed: fullscreenIsLiveOrFailed,
             launchedConfigurationID: configurationID
         ) else {
             return
         }
         applyTerminalFocus(configuration: launched, exitGridIfNeeded: false)
+    }
+
+    private var visibleStageConfigurationIDs: [String] {
+        switch terminalStageLayout {
+        case .single:
+            return [focusedTerminalConfiguration?.id].compactMap { $0 }
+        case .split:
+            let assignment = currentSplitAssignment
+            return [assignment.primaryID, assignment.secondaryID].compactMap { $0 }
+        case .director:
+            let assignment = currentDirectorAssignment
+            return [assignment.masterID].compactMap { $0 } + assignment.stackIDs
+        case .grid:
+            return stageGridConfigurations.map(\.id)
+        }
+    }
+
+    private var liveTerminalViewsByConfigurationID: [String: NSView] {
+        var views: [String: NSView] = [:]
+        for (configID, session) in runCoordinator.sessions where session.hasTerminal {
+            views[configID] = session.terminalView
+        }
+        return views
     }
 
     private func handleFocusSearchCommand() {
@@ -516,7 +550,15 @@ struct ContentView: View {
     }
 
     private func handleTerminalSearchStepCommand(forward: Bool) {
-        guard selectedRoute == .terminalStage, !hasBlockingModalSheet else { return }
+        let hasTerminal = activeStageConfiguration
+            .flatMap { runCoordinator.session(for: $0.id)?.hasTerminal } ?? false
+        guard selectedRoute == .terminalStage,
+              !hasBlockingModalSheet,
+              TerminalStageSearchPolicy.canSearchTerminalLogs(
+                  layout: terminalStageLayout,
+                  fullscreenConfigurationID: fullscreenRunConfigurationID,
+                  hasTerminal: hasTerminal
+              ) else { return }
         if !isTerminalSearchVisible {
             openTerminalLogSearch()
             return
@@ -538,23 +580,39 @@ struct ContentView: View {
     }
 
     private func handleClearTerminalCommand() {
+        let firstResponder = NSApp.keyWindow?.firstResponder
         guard selectedRoute == .terminalStage,
               !hasBlockingModalSheet,
               !isAnyTextInputFocused,
-              ProjectTerminalContainerView.shouldStealFocus(from: NSApp.keyWindow?.firstResponder),
-              let config = activeStageConfiguration,
-              runCoordinator.session(for: config.id)?.hasTerminal == true else { return }
-        clearTerminalLogSearchState()
-        runCoordinator.clearTerminal(configurationID: config.id)
+              ProjectTerminalContainerView.shouldStealFocus(from: firstResponder),
+              let targetID = TerminalFocusedCommandTarget.resolveConfigurationID(
+                  firstResponder: firstResponder,
+                  terminalViewsByConfigurationID: liveTerminalViewsByConfigurationID,
+                  layout: terminalStageLayout,
+                  fullscreenConfigurationID: fullscreenRunConfigurationID,
+                  activeStageConfigurationID: activeStageConfiguration?.id
+              ),
+              runCoordinator.session(for: targetID)?.hasTerminal == true else { return }
+        if terminalSearchOwnerConfigurationID == targetID {
+            clearTerminalLogSearchState()
+        }
+        runCoordinator.clearTerminal(configurationID: targetID)
     }
 
     private func handleScrollTerminalToBottomCommand() {
+        let firstResponder = NSApp.keyWindow?.firstResponder
         guard selectedRoute == .terminalStage,
               !hasBlockingModalSheet,
               !isAnyTextInputFocused,
-              ProjectTerminalContainerView.shouldStealFocus(from: NSApp.keyWindow?.firstResponder),
-              let config = activeStageConfiguration,
-              let session = runCoordinator.session(for: config.id),
+              ProjectTerminalContainerView.shouldStealFocus(from: firstResponder),
+              let targetID = TerminalFocusedCommandTarget.resolveConfigurationID(
+                  firstResponder: firstResponder,
+                  terminalViewsByConfigurationID: liveTerminalViewsByConfigurationID,
+                  layout: terminalStageLayout,
+                  fullscreenConfigurationID: fullscreenRunConfigurationID,
+                  activeStageConfigurationID: activeStageConfiguration?.id
+              ),
+              let session = runCoordinator.session(for: targetID),
               session.hasTerminal else { return }
         session.scrollToBottomAndUnlock()
     }

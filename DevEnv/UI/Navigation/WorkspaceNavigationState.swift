@@ -182,23 +182,34 @@ enum SidebarKeyboardNavigator {
     }
 }
 
-/// 主窗口后台静默承接新启动会话的策略（DEC-001: A）：
-/// 当 CLI/外部触发启动新服务时，仅当主窗口当前停留在终端舞台且聚焦画布处于空/未启动非异常态时静默切入，
-/// 绝不打断用户正在查看的活跃/异常终端或管理页。
+/// 主窗口后台静默承接新启动会话的策略（DEC-001: A / REV-001）：
+/// 当 CLI/外部触发启动新服务时，仅当主窗口当前停留在终端舞台且当前全部可见槽位/卡片均无活跃或异常终端
+/// （含双屏左右两槽、导播台主副槽、网格卡片及全屏卡片）时才静默切入，绝不打断用户正在查看的活跃/异常终端或管理页。
 enum TerminalAutoFocusOnLaunchPolicy {
     static func shouldSilentlyFocusLaunchedTerminal(
         selectedRoute: MainRoute,
-        focusedConfigurationID: String?,
-        focusedSessionState: ProjectRunSessionState,
-        focusedHasFailure: Bool,
+        terminalStageLayout: TerminalStageLayout,
+        visibleStageConfigurationIDs: [String],
+        hasAnyLiveOrFailedVisibleTerminal: Bool,
+        fullscreenConfigurationID: String?,
+        fullscreenIsLiveOrFailed: Bool,
         launchedConfigurationID: String
     ) -> Bool {
         guard selectedRoute == .terminalStage else { return false }
-        guard let focusedConfigurationID else { return true }
-        if focusedConfigurationID == launchedConfigurationID {
+        if fullscreenConfigurationID != nil && fullscreenIsLiveOrFailed {
             return false
         }
-        return !focusedSessionState.isLive && !focusedHasFailure
+        if hasAnyLiveOrFailedVisibleTerminal {
+            return false
+        }
+        if terminalStageLayout == .grid {
+            return !visibleStageConfigurationIDs.contains(launchedConfigurationID)
+                && fullscreenConfigurationID == nil
+        }
+        if visibleStageConfigurationIDs.first == launchedConfigurationID {
+            return false
+        }
+        return true
     }
 }
 

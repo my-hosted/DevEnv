@@ -153,7 +153,7 @@ extension ContentView {
             loadRunTileOrder()
             draggingRunConfigurationID = nil
             runTileDropTargetID = nil
-            fullscreenRunConfigurationID = nil
+            revalidateGridFullscreenCard()
         }
         .onChange(of: workspaceRunConfigurationIDs) { _, ids in
             let existing = Set(ids)
@@ -162,9 +162,12 @@ extension ContentView {
                 runTileOrder = pruned
                 persistRunTileOrder()
             }
-            if let fullscreenRunConfigurationID, !existing.contains(fullscreenRunConfigurationID) {
-                self.fullscreenRunConfigurationID = nil
-            }
+        }
+        .onChange(of: stageGridConfigurations.map(\.id)) { _, _ in
+            revalidateGridFullscreenCard()
+        }
+        .onChange(of: projectsModel.document.runConfigurations.map(\.id)) { _, _ in
+            revalidateGridFullscreenCard()
         }
         .onChange(of: terminalSearchQuery) { _, _ in
             performTerminalLogSearch(forward: false, resetIndex: true)
@@ -230,9 +233,29 @@ extension ContentView {
         terminalSearchOwnerConfigurationID = nil
     }
 
+    private func revalidateGridFullscreenCard() {
+        let validated = TerminalGridFullscreenPolicy.validatedFullscreenID(
+            fullscreenRunConfigurationID,
+            layout: terminalStageLayout,
+            gridConfigurationIDs: stageGridConfigurations.map(\.id),
+            allConfigurationIDs: Set(projectsModel.document.runConfigurations.map(\.id))
+        )
+        if validated != fullscreenRunConfigurationID {
+            fullscreenRunConfigurationID = validated
+            if validated == nil, terminalStageLayout == .grid {
+                closeTerminalLogSearch()
+            }
+        }
+    }
+
     func openTerminalLogSearch() {
         guard let config = activeStageConfiguration,
-              runCoordinator.session(for: config.id)?.hasTerminal == true else { return }
+              let hasTerminal = runCoordinator.session(for: config.id)?.hasTerminal,
+              TerminalStageSearchPolicy.canSearchTerminalLogs(
+                  layout: terminalStageLayout,
+                  fullscreenConfigurationID: fullscreenRunConfigurationID,
+                  hasTerminal: hasTerminal
+              ) else { return }
         clearOwnerSearchHighlightsIfNeeded(excluding: config.id)
         terminalSearchOwnerConfigurationID = config.id
         isTerminalSearchVisible = true
@@ -271,7 +294,11 @@ extension ContentView {
     func performTerminalLogSearch(forward: Bool, resetIndex: Bool = false) {
         guard let config = activeStageConfiguration,
               let session = runCoordinator.session(for: config.id),
-              session.hasTerminal,
+              TerminalStageSearchPolicy.canSearchTerminalLogs(
+                  layout: terminalStageLayout,
+                  fullscreenConfigurationID: fullscreenRunConfigurationID,
+                  hasTerminal: session.hasTerminal
+              ),
               let terminal = session.terminalView as? AdaptiveProjectRunTerminalView else {
             clearOwnerSearchHighlightsIfNeeded()
             terminalSearchHasInvalidRegex = false
@@ -466,7 +493,7 @@ extension ContentView {
                 // 🔑 账号速查 Popover
                 stageAccountQuickButton(forWorkspaceID: configuration.workspaceID)
 
-                // 低频终端维护动作（复制输出 / 清空 ⌘K / 关闭终端 / 字体缩放）与配置操作统一收进 ⋯（DEC-011: A）
+                // 低频终端维护动作（复制输出 / 清空 ⌘K / 关闭终端）与配置操作统一收进 ⋯（DEC-011: A）
                 stageMoreActionsMenu(configuration, includeTerminalActions: true)
 
                 stageInspectorToggleButton
@@ -1042,6 +1069,7 @@ extension ContentView {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .blocksWindowFillDoubleClick()
                 .help("切换此副屏槽位展示的服务终端")
 
                 if hasFailure {
@@ -1617,6 +1645,13 @@ extension ContentView {
             } else {
                 NSCursor.pop()
             }
+        }
+        .onDisappear {
+            if isTerminalSplitDividerHovering {
+                isTerminalSplitDividerHovering = false
+                NSCursor.pop()
+            }
+            terminalSplitResizeStartRatio = nil
         }
         .onTapGesture(count: 2) {
             terminalSplitPrimaryRatio = TerminalSplitRatio.defaultRatio

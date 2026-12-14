@@ -1154,56 +1154,272 @@ final class WorkspaceNavigationTests: XCTestCase {
     }
 
     func testTerminalAutoFocusOnLaunchPolicySilentlyFocusesOnlyOnIdleTerminalCanvas() {
-        // 1. 终端舞台空选中 -> 静默切入
+        // 1. 单屏空选中 / 单屏未启动非异常 -> 静默切入
         XCTAssertTrue(
             TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
                 selectedRoute: .terminalStage,
-                focusedConfigurationID: nil,
-                focusedSessionState: .inactive,
-                focusedHasFailure: false,
+                terminalStageLayout: .single,
+                visibleStageConfigurationIDs: [],
+                hasAnyLiveOrFailedVisibleTerminal: false,
+                fullscreenConfigurationID: nil,
+                fullscreenIsLiveOrFailed: false,
                 launchedConfigurationID: "cfg-new"
             )
         )
-        // 2. 终端舞台停在未启动/已停止非异常画布 -> 静默切入
         XCTAssertTrue(
             TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
                 selectedRoute: .terminalStage,
-                focusedConfigurationID: "cfg-idle",
-                focusedSessionState: .inactive,
-                focusedHasFailure: false,
+                terminalStageLayout: .single,
+                visibleStageConfigurationIDs: ["cfg-idle"],
+                hasAnyLiveOrFailedVisibleTerminal: false,
+                fullscreenConfigurationID: nil,
+                fullscreenIsLiveOrFailed: false,
                 launchedConfigurationID: "cfg-new"
             )
         )
-        // 3. 正在查看活跃终端 -> 绝不打断
+        // 2. 单屏已在查看活跃或异常终端 -> 绝不打断
         XCTAssertFalse(
             TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
                 selectedRoute: .terminalStage,
-                focusedConfigurationID: "cfg-live",
-                focusedSessionState: .running,
-                focusedHasFailure: false,
+                terminalStageLayout: .single,
+                visibleStageConfigurationIDs: ["cfg-live"],
+                hasAnyLiveOrFailedVisibleTerminal: true,
+                fullscreenConfigurationID: nil,
+                fullscreenIsLiveOrFailed: false,
                 launchedConfigurationID: "cfg-new"
             )
         )
-        // 4. 正在排查异常终端 -> 绝不打断
+        // 3. REV-001：双屏主槽未启动但副槽正在活跃 -> 绝不顶替副槽
         XCTAssertFalse(
             TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
                 selectedRoute: .terminalStage,
-                focusedConfigurationID: "cfg-failed",
-                focusedSessionState: .exited(1),
-                focusedHasFailure: true,
+                terminalStageLayout: .split,
+                visibleStageConfigurationIDs: ["cfg-idle-primary", "cfg-live-secondary"],
+                hasAnyLiveOrFailedVisibleTerminal: true,
+                fullscreenConfigurationID: nil,
+                fullscreenIsLiveOrFailed: false,
                 launchedConfigurationID: "cfg-new"
             )
         )
-        // 5. 停在管理页 -> 绝不打断
+        // 双屏两槽皆未启动且非异常 -> 允许静默切入
+        XCTAssertTrue(
+            TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
+                selectedRoute: .terminalStage,
+                terminalStageLayout: .split,
+                visibleStageConfigurationIDs: ["cfg-idle-primary", "cfg-idle-secondary"],
+                hasAnyLiveOrFailedVisibleTerminal: false,
+                fullscreenConfigurationID: nil,
+                fullscreenIsLiveOrFailed: false,
+                launchedConfigurationID: "cfg-new"
+            )
+        )
+        // 4. REV-001：导播台主槽空闲但副屏存在活跃终端 -> 绝不打断
+        XCTAssertFalse(
+            TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
+                selectedRoute: .terminalStage,
+                terminalStageLayout: .director,
+                visibleStageConfigurationIDs: ["cfg-idle-master", "cfg-live-stack"],
+                hasAnyLiveOrFailedVisibleTerminal: true,
+                fullscreenConfigurationID: nil,
+                fullscreenIsLiveOrFailed: false,
+                launchedConfigurationID: "cfg-new"
+            )
+        )
+        // 5. REV-001：网格态存在活跃卡片或已全屏活跃卡片 -> 绝不清空全屏或切工作区
+        XCTAssertFalse(
+            TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
+                selectedRoute: .terminalStage,
+                terminalStageLayout: .grid,
+                visibleStageConfigurationIDs: ["cfg-live-a", "cfg-new"],
+                hasAnyLiveOrFailedVisibleTerminal: true,
+                fullscreenConfigurationID: nil,
+                fullscreenIsLiveOrFailed: false,
+                launchedConfigurationID: "cfg-new"
+            )
+        )
+        XCTAssertFalse(
+            TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
+                selectedRoute: .terminalStage,
+                terminalStageLayout: .grid,
+                visibleStageConfigurationIDs: ["cfg-live-a"],
+                hasAnyLiveOrFailedVisibleTerminal: true,
+                fullscreenConfigurationID: "cfg-live-a",
+                fullscreenIsLiveOrFailed: true,
+                launchedConfigurationID: "cfg-new"
+            )
+        )
+        // 6. 停在管理页 -> 绝不打断
         XCTAssertFalse(
             TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
                 selectedRoute: .configurations,
-                focusedConfigurationID: nil,
-                focusedSessionState: .inactive,
-                focusedHasFailure: false,
+                terminalStageLayout: .single,
+                visibleStageConfigurationIDs: [],
+                hasAnyLiveOrFailedVisibleTerminal: false,
+                fullscreenConfigurationID: nil,
+                fullscreenIsLiveOrFailed: false,
                 launchedConfigurationID: "cfg-new"
             )
         )
+    }
+
+    func testTerminalStageSearchAndGridFullscreenPoliciesPreventGhostSearchAndCrossWorkspaceKickout() {
+        // REV-002 ①：未全屏网格态严格禁入日志搜索（防幽灵搜索态）
+        XCTAssertFalse(
+            TerminalStageSearchPolicy.canSearchTerminalLogs(
+                layout: .grid,
+                fullscreenConfigurationID: nil,
+                hasTerminal: true
+            )
+        )
+        // 网格单卡全屏且存在终端 -> 允许日志搜索
+        XCTAssertTrue(
+            TerminalStageSearchPolicy.canSearchTerminalLogs(
+                layout: .grid,
+                fullscreenConfigurationID: "cfg-ws-b",
+                hasTerminal: true
+            )
+        )
+        // 无终端画布时所有布局均不允许搜索
+        XCTAssertFalse(
+            TerminalStageSearchPolicy.canSearchTerminalLogs(
+                layout: .single,
+                fullscreenConfigurationID: nil,
+                hasTerminal: false
+            )
+        )
+        XCTAssertTrue(
+            TerminalStageSearchPolicy.canSearchTerminalLogs(
+                layout: .split,
+                fullscreenConfigurationID: nil,
+                hasTerminal: true
+            )
+        )
+
+        // REV-002 ②：跨工作区全屏其他工作区卡片 cfg-ws-b，不因当前工作区配置变化而被误踢出
+        XCTAssertEqual(
+            TerminalGridFullscreenPolicy.validatedFullscreenID(
+                "cfg-ws-b",
+                layout: .grid,
+                gridConfigurationIDs: ["cfg-ws-a", "cfg-ws-b"],
+                allConfigurationIDs: Set(["cfg-ws-a", "cfg-ws-b"])
+            ),
+            "cfg-ws-b"
+        )
+        // REV-002 ③：跨工作区全屏卡片停止并移出当前网格列表后，立即返回 nil（由调用方同步清零搜索态）
+        XCTAssertNil(
+            TerminalGridFullscreenPolicy.validatedFullscreenID(
+                "cfg-ws-b",
+                layout: .grid,
+                gridConfigurationIDs: ["cfg-ws-a"],
+                allConfigurationIDs: Set(["cfg-ws-a", "cfg-ws-b"])
+            )
+        )
+        // 配置被删除后同样清零
+        XCTAssertNil(
+            TerminalGridFullscreenPolicy.validatedFullscreenID(
+                "cfg-deleted",
+                layout: .split,
+                gridConfigurationIDs: [],
+                allConfigurationIDs: Set(["cfg-ws-a"])
+            )
+        )
+    }
+
+    @MainActor
+    func testFocusedCommandTargetAndTerminalCmdDownDoNotHijackTextInputs() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        window.contentView = rootView
+
+        let textField = NSTextField(frame: NSRect(x: 12, y: 310, width: 220, height: 26))
+        let terminalA = AdaptiveProjectRunTerminalView(frame: NSRect(x: 12, y: 20, width: 290, height: 260))
+        let terminalB = AdaptiveProjectRunTerminalView(frame: NSRect(x: 320, y: 20, width: 290, height: 260))
+        rootView.addSubview(textField)
+        rootView.addSubview(terminalA)
+        rootView.addSubview(terminalB)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        let terminalMap: [String: NSView] = ["cfg-a": terminalA, "cfg-b": terminalB]
+
+        // REV-003 ①：未全屏网格态焦点落在卡片 B 终端 -> 精准命中 cfg-b；焦点不在任何终端 -> 返回 nil，绝不误清旧 activeStageConfiguration
+        XCTAssertEqual(
+            TerminalFocusedCommandTarget.resolveConfigurationID(
+                firstResponder: terminalB,
+                terminalViewsByConfigurationID: terminalMap,
+                layout: .grid,
+                fullscreenConfigurationID: nil,
+                activeStageConfigurationID: "cfg-a"
+            ),
+            "cfg-b"
+        )
+        XCTAssertNil(
+            TerminalFocusedCommandTarget.resolveConfigurationID(
+                firstResponder: rootView,
+                terminalViewsByConfigurationID: terminalMap,
+                layout: .grid,
+                fullscreenConfigurationID: nil,
+                activeStageConfigurationID: "cfg-a"
+            )
+        )
+        // 双屏态优先命中 firstResponder 所在槽位，未命中具体终端时回退 activeStageConfiguration
+        XCTAssertEqual(
+            TerminalFocusedCommandTarget.resolveConfigurationID(
+                firstResponder: terminalB,
+                terminalViewsByConfigurationID: terminalMap,
+                layout: .split,
+                fullscreenConfigurationID: nil,
+                activeStageConfigurationID: "cfg-a"
+            ),
+            "cfg-b"
+        )
+        XCTAssertEqual(
+            TerminalFocusedCommandTarget.resolveConfigurationID(
+                firstResponder: rootView,
+                terminalViewsByConfigurationID: terminalMap,
+                layout: .split,
+                fullscreenConfigurationID: nil,
+                activeStageConfigurationID: "cfg-a"
+            ),
+            "cfg-a"
+        )
+
+        // REV-003 ②：`⌘↓` 仅在终端本身为 firstResponder 时触发滚底解锁，绝不劫持文本框
+        terminalA.feed(text: (1...60).map { "row-\($0)\r\n" }.joined())
+        terminalA.setAutoScrollLocked(true, scrollToBottomIfUnlocked: false)
+        XCTAssertTrue(terminalA.isAutoScrollLocked)
+
+        let downArrow = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        let cmdDownEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: downArrow,
+                charactersIgnoringModifiers: downArrow,
+                isARepeat: false,
+                keyCode: 125
+            )
+        )
+
+        // 文本框持有焦点时：终端不得拦截 ⌘↓，也不改变滚动锁
+        XCTAssertTrue(window.makeFirstResponder(textField))
+        XCTAssertFalse(terminalA.performKeyEquivalent(with: cmdDownEvent))
+        XCTAssertTrue(terminalA.isAutoScrollLocked)
+
+        // 终端本身持有焦点时：⌘↓ 立即滚至底部并解除自动滚动锁
+        XCTAssertTrue(window.makeFirstResponder(terminalA))
+        XCTAssertTrue(terminalA.performKeyEquivalent(with: cmdDownEvent))
+        XCTAssertFalse(terminalA.isAutoScrollLocked)
     }
 
     @MainActor

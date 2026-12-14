@@ -27,6 +27,67 @@ enum TerminalSplitRatio {
     }
 }
 
+/// 终端舞台日志搜索准入策略（REV-002）：未全屏网格态不允许打开悬浮搜索或执行 `⌘G`/`⇧⌘G`，防止幽灵搜索态与高亮残留。
+enum TerminalStageSearchPolicy {
+    static func canSearchTerminalLogs(
+        layout: TerminalStageLayout,
+        fullscreenConfigurationID: String?,
+        hasTerminal: Bool
+    ) -> Bool {
+        guard hasTerminal else { return false }
+        if layout == .grid {
+            return fullscreenConfigurationID != nil
+        }
+        return true
+    }
+}
+
+/// 终端舞台全屏卡片 ID 生命周期校验策略（REV-002）：
+/// 按全局配置集合与当前网格可见卡片集合联合校验，跨工作区全屏不会因当前工作区配置变动被误踢出，
+/// 且当全屏卡片停止并移出当前网格列表时立即清零。
+enum TerminalGridFullscreenPolicy {
+    static func validatedFullscreenID(
+        _ fullscreenID: String?,
+        layout: TerminalStageLayout,
+        gridConfigurationIDs: [String],
+        allConfigurationIDs: Set<String>
+    ) -> String? {
+        guard let fullscreenID, allConfigurationIDs.contains(fullscreenID) else {
+            return nil
+        }
+        if layout == .grid {
+            return gridConfigurationIDs.contains(fullscreenID) ? fullscreenID : nil
+        }
+        return fullscreenID
+    }
+}
+
+/// 终端快捷键（`⌘K` / 菜单「滚至终端底部」）的目标会话解析策略（REV-003）：
+/// 1. 优先命中当前 `firstResponder` 所在的托管终端视图（支持未全屏网格卡片、双屏副槽、导播台副屏）；
+/// 2. 未命中具体终端视图时，未全屏网格态返回 `nil` 防止误操作旧焦点终端，其余布局回退至 `activeStageConfigurationID`。
+enum TerminalFocusedCommandTarget {
+    @MainActor
+    static func resolveConfigurationID(
+        firstResponder: NSResponder?,
+        terminalViewsByConfigurationID: [String: NSView],
+        layout: TerminalStageLayout,
+        fullscreenConfigurationID: String?,
+        activeStageConfigurationID: String?
+    ) -> String? {
+        if let responderView = firstResponder as? NSView {
+            for (configurationID, terminalView) in terminalViewsByConfigurationID {
+                if responderView === terminalView || responderView.isDescendant(of: terminalView) {
+                    return configurationID
+                }
+            }
+        }
+        if layout == .grid && fullscreenConfigurationID == nil {
+            return nil
+        }
+        return activeStageConfigurationID
+    }
+}
+
 /// 终端舞台独立「✕ 关闭终端」图标按钮显示策略（DEC-006）：
 /// `.ready` 态下主操作按钮本身已切换为「✕ 关闭」，不得再在同栏重复展示第二个「✕」关闭按钮。
 enum TerminalCloseButtonPolicy {
