@@ -1170,8 +1170,15 @@ final class LocalControlRequestHandler {
     }
 
     private func handleConfigUpdate(_ request: LocalControlRequest) -> LocalControlResponse {
+        let lookupRequest = LocalControlRequest(
+            id: request.id,
+            action: request.action,
+            workspaceID: request.workspaceID,
+            workspaceName: request.workspaceName,
+            configurationID: request.configurationID
+        )
         let existing: ProjectRunConfiguration
-        switch resolveConfigurationTarget(request, allowPositionalNameFallback: true, useRequestNameAsFilter: false) {
+        switch resolveConfigurationTarget(lookupRequest, allowPositionalNameFallback: true, useRequestNameAsFilter: false) {
         case let .success(cfg):
             existing = cfg
         case let .failure(error):
@@ -1597,7 +1604,10 @@ final class LocalControlRequestHandler {
             return failureResponse(id: request.id, error: rejection)
         }
 
-        if isRestart, runCoordinator.session(for: config.id)?.state.canRestart == true {
+        let willRestartLiveSession = isRestart && runCoordinator.session(for: config.id)?.state.canRestart == true
+        let previousExecutionID = willRestartLiveSession ? runCoordinator.session(for: config.id)?.currentExecution?.id : nil
+
+        if willRestartLiveSession {
             runCoordinator.restart(config, project: project)
         } else {
             let result = runCoordinator.run(config, project: project)
@@ -1611,7 +1621,8 @@ final class LocalControlRequestHandler {
             configurationID: config.id,
             request: request,
             defaultWaitSeconds: defaultWait,
-            isWaitCommand: false
+            isWaitCommand: false,
+            previousExecutionIDToSkip: previousExecutionID
         )
         let ownedByPID = runCoordinator.ownedConfigurationByPID()
         let item = makeConfigurationItem(config, liveListeners: waitOutcome.liveListeners, ownedByPID: ownedByPID)
@@ -1890,11 +1901,15 @@ final class LocalControlRequestHandler {
                 hints: ["请先使用 devenv config update --id \(config.id) --web-url \"http://localhost:<PORT>\" 设置关联网页。"]
             )
         }
-        guard let url = projectRunBrowserURL(rawWebURL) else {
+        guard let url = projectRunBrowserURL(rawWebURL),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty else {
             return .failure(
                 id: request.id,
                 code: "invalid_web_url",
-                message: "运行配置「\(config.name)」的关联网页格式无效：\(rawWebURL)"
+                message: "运行配置「\(config.name)」的关联网页仅支持 http/https 网址且必须包含有效主机名：\(rawWebURL)"
             )
         }
         guard openURL(url) else {
@@ -1959,10 +1974,9 @@ final class LocalControlRequestHandler {
         }
 
         if isStart {
-            let actionable = scopeConfigs.filter { config in
-                guard config.isEnabled else { return false }
-                let state = runCoordinator.session(for: config.id)?.state ?? .inactive
-                return state.canStart
+            let actionable = runCoordinator.batchStartCandidates(in: scopeConfigs).filter { config in
+                let project = config.associatedProject(in: projectsModel.records)
+                return diagnoseRunRejection(config: config, project: project, isRestart: false) == nil
             }
             if actionable.count > Self.batchConfirmationThreshold, request.confirmed != true {
                 let preview = actionable.prefix(6).map(\.name).joined(separator: "、")
@@ -2065,7 +2079,7 @@ final class LocalControlRequestHandler {
         } else {
             let actionable = scopeConfigs.filter { config in
                 let state = runCoordinator.session(for: config.id)?.state ?? .inactive
-                return state == .running || state == .starting || state == .restarting || state == .stopping
+                return state == .running || state == .starting || state == .restarting
             }
             if actionable.count > Self.batchConfirmationThreshold, request.confirmed != true {
                 let preview = actionable.prefix(6).map(\.name).joined(separator: "、")
@@ -2381,7 +2395,8 @@ final class LocalControlRequestHandler {
         configurationID: String,
         request: LocalControlRequest,
         defaultWaitSeconds: Double,
-        isWaitCommand: Bool
+        isWaitCommand: Bool,
+        previousExecutionIDToSkip: UUID? = nil
     ) async -> WaitReadinessOutcome {
         let wantsPort = request.waitPort != nil || request.waitAnyPort == true
         let targetPort = request.waitPort.map(UInt16.init)
@@ -2392,16 +2407,48 @@ final class LocalControlRequestHandler {
         let deadline = Date().addingTimeInterval(waitSeconds)
 
         var lastListeners: [PortListenerProcess] = []
+        var fetchedListenersOnLastEval = false
 
         func evaluateOnce(fetchPorts: Bool) async -> (done: Bool, satisfied: Bool, reason: String, matchedPort: UInt16?) {
+            fetchedListenersOnLastEval = false
             let session = runCoordinator.session(for: configurationID)
             let state = session?.state ?? .inactive
 
-            var matchedPort: UInt16?
-            var portOK = !wantsPort
-            if wantsPort && fetchPorts {
-                lastListeners = await fetchLiveListeners()
-                if state.isLive {
+            // First check session state machine: never satisfy readiness from stale ports/logs
+            // while transitioning (starting/restarting/stopping/pending) or after exit/failure.
+            switch state {
+            case .launchFailed, .restartFailed, .stopFailed:
+                return (true, false, "failed", nil)
+            case .exited, .stopped, .inactive:
+                return (true, false, "exited_early", nil)
+            case .ready:
+                if session?.hasPendingRunTransition == true {
+                    return (false, false, "waiting", nil)
+                }
+                let hasNonZeroExit = (session?.lastExitCode ?? 0) != 0 || session?.failureMessage != nil
+                if !hasExplicitCondition && !isWaitCommand {
+                    return (true, !hasNonZeroExit, hasNonZeroExit ? "failed" : "exited_early", nil)
+                }
+                return (true, false, hasNonZeroExit ? "failed" : "exited_early", nil)
+            case .starting, .restarting, .stopping:
+                return (false, false, "waiting", nil)
+            case .running:
+                if session?.hasPendingRunTransition == true {
+                    return (false, false, "waiting", nil)
+                }
+                if let previousExecutionIDToSkip,
+                   session?.currentExecution?.id == previousExecutionIDToSkip {
+                    return (false, false, "waiting", nil)
+                }
+                if !hasExplicitCondition {
+                    return (true, true, "running", nil)
+                }
+
+                var matchedPort: UInt16?
+                var portOK = !wantsPort
+                if wantsPort && fetchPorts {
+                    lastListeners = await fetchLiveListeners()
+                    fetchedListenersOnLastEval = true
                     let ownedByPID = runCoordinator.ownedConfigurationByPID()
                     let ownedPorts = lastListeners
                         .filter { ownedByPID[$0.pid]?.id == configurationID }
@@ -2417,46 +2464,22 @@ final class LocalControlRequestHandler {
                         matchedPort = firstPort
                     }
                 }
-            }
 
-            let logOK: Bool
-            if let logRegex {
-                let text = session?.currentRunOutputText ?? ""
-                let nsText = text as NSString
-                logOK = logRegex.firstMatch(in: text, range: NSRange(location: 0, length: nsText.length)) != nil
-            } else {
-                logOK = true
-            }
+                let logOK: Bool
+                if let logRegex {
+                    let text = session?.currentRunOutputText ?? ""
+                    let nsText = text as NSString
+                    logOK = logRegex.firstMatch(in: text, range: NSRange(location: 0, length: nsText.length)) != nil
+                } else {
+                    logOK = true
+                }
 
-            if hasExplicitCondition {
                 if portOK && logOK {
                     let reason = (wantsPort && logRegex != nil)
                         ? "port_and_log_ready"
                         : (wantsPort ? "port_ready" : "log_matched")
                     return (true, true, reason, matchedPort)
                 }
-            }
-
-            switch state {
-            case .launchFailed, .restartFailed, .stopFailed:
-                return (true, false, "failed", nil)
-            case .exited, .stopped, .inactive:
-                return (true, false, "exited_early", nil)
-            case .ready:
-                if session?.hasPendingRunTransition != true {
-                    let hasNonZeroExit = (session?.lastExitCode ?? 0) != 0 || session?.failureMessage != nil
-                    if !hasExplicitCondition && !isWaitCommand {
-                        return (true, !hasNonZeroExit, hasNonZeroExit ? "failed" : "exited_early", nil)
-                    }
-                    return (true, false, hasNonZeroExit ? "failed" : "exited_early", nil)
-                }
-                return (false, false, "waiting", nil)
-            case .running:
-                if !hasExplicitCondition {
-                    return (true, true, "running", nil)
-                }
-                return (false, false, "waiting", nil)
-            case .starting, .restarting, .stopping:
                 return (false, false, "waiting", nil)
             }
         }
@@ -2464,7 +2487,7 @@ final class LocalControlRequestHandler {
         while true {
             let check = await evaluateOnce(fetchPorts: wantsPort)
             if check.done {
-                if !wantsPort {
+                if !fetchedListenersOnLastEval {
                     lastListeners = await fetchLiveListeners()
                 }
                 return WaitReadinessOutcome(
@@ -2477,7 +2500,7 @@ final class LocalControlRequestHandler {
                 )
             }
             if Date() >= deadline {
-                if !wantsPort {
+                if !fetchedListenersOnLastEval {
                     lastListeners = await fetchLiveListeners()
                 }
                 return WaitReadinessOutcome(

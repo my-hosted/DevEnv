@@ -77,6 +77,7 @@ private struct CLI {
         switch command {
         case "ping":
             let parsed = try parseOptions(rest, valueFlags: [], boolFlags: ["--json"], helpText: helpText(for: "ping"))
+            try rejectUnexpectedPositionals(parsed.positionals, max: 0)
             let response = try sendControlRequest(LocalControlRequest(action: LocalControlAction.ping.rawValue), wantsJSON: parsed.wantsJSON)
             if parsed.wantsJSON {
                 try printEncodable(response)
@@ -131,6 +132,7 @@ private struct CLI {
 
         case "ports":
             let parsed = try parseOptions(rest, valueFlags: [], boolFlags: ["--json"], helpText: helpText(for: "ports"))
+            try rejectUnexpectedPositionals(parsed.positionals, max: 0)
             let response = try sendControlRequest(LocalControlRequest(action: LocalControlAction.portsList.rawValue), wantsJSON: parsed.wantsJSON)
             if parsed.wantsJSON {
                 try printEncodable(response)
@@ -161,6 +163,7 @@ private struct CLI {
         if parsed.values["--project"] != nil, parsed.values["--project-path"] != nil {
             throw CLIExitError.usage("不能同时指定 --project 与 --project-path")
         }
+        try rejectUnexpectedPositionals(parsed.positionals, max: action == .status ? 1 : 0)
         let configID = action == .status ? parsed.positionals.first : nil
         let stateFilter = try parseStateFilter(parsed.values["--state"])
         let request = LocalControlRequest(
@@ -196,6 +199,7 @@ private struct CLI {
         switch sub {
         case "list":
             let parsed = try parseOptions(rest, valueFlags: [], boolFlags: ["--json"], helpText: helpText(for: "workspace"))
+            try rejectUnexpectedPositionals(parsed.positionals, max: 0)
             let response = try sendControlRequest(LocalControlRequest(action: LocalControlAction.list.rawValue), wantsJSON: parsed.wantsJSON)
             if parsed.wantsJSON {
                 try printEncodable(response)
@@ -207,6 +211,7 @@ private struct CLI {
 
         case "create":
             let parsed = try parseOptions(rest, valueFlags: ["--name"], boolFlags: ["--json", "--no-reuse"], helpText: helpText(for: "workspace"))
+            try rejectUnexpectedPositionals(parsed.positionals, max: parsed.values["--name"] != nil ? 0 : 1)
             guard let name = parsed.values["--name"] ?? parsed.positionals.first, !name.isEmpty else {
                 throw CLIExitError.usage("用法：devenv workspace create --name <名称> [--no-reuse] [--json]")
             }
@@ -230,6 +235,8 @@ private struct CLI {
                 boolFlags: ["--json"],
                 helpText: helpText(for: "workspace")
             )
+            let hasExplicitWS = parsed.values["--workspace"] != nil || parsed.values["--id"] != nil
+            try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitWS ? 0 : 1)
             let target = parsed.values["--workspace"] ?? parsed.values["--id"] ?? parsed.positionals.first
             guard let target, !target.isEmpty,
                   let newName = parsed.values["--name"], !newName.isEmpty else {
@@ -272,6 +279,7 @@ private struct CLI {
             if parsed.values["--project"] != nil, parsed.values["--project-path"] != nil {
                 throw CLIExitError.usage("不能同时指定 --project 与 --project-path")
             }
+            try rejectUnexpectedPositionals(parsed.positionals, max: 0)
             let response = try sendControlRequest(LocalControlRequest(
                 action: LocalControlAction.list.rawValue,
                 workspaceID: parsed.values["--workspace"],
@@ -298,6 +306,8 @@ private struct CLI {
                 boolFlags: ["--json", "--no-reuse"],
                 helpText: helpText(for: "project")
             )
+            let hasExplicitPath = parsed.values["--path"] != nil || parsed.values["--project-path"] != nil
+            try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitPath ? 0 : 1)
             guard let path = parsed.values["--path"] ?? parsed.values["--project-path"] ?? parsed.positionals.first, !path.isEmpty else {
                 throw CLIExitError.usage("用法：devenv project add --path <目录> [--workspace <id|name>] [--title <标题>] [--env-injection <cmd>] [--no-reuse] [--json]")
             }
@@ -325,6 +335,8 @@ private struct CLI {
                 boolFlags: ["--json"],
                 helpText: helpText(for: "project")
             )
+            let hasExplicitProj = parsed.values["--project-id"] != nil || parsed.values["--project"] != nil || parsed.values["--project-path"] != nil
+            try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitProj ? 0 : 1)
             let projectID = parsed.values["--project-id"] ?? parsed.values["--project"] ?? parsed.positionals.first
             let projectPath = parsed.values["--project-path"]
             let title = parsed.values["--title"] ?? parsed.values["--name"]
@@ -355,6 +367,8 @@ private struct CLI {
             if parsed.bools.contains("--include-related"), parsed.bools.contains("--no-include-related") {
                 throw CLIExitError.usage("不能同时指定 --include-related 与 --no-include-related")
             }
+            let hasExplicitProj = parsed.values["--project-id"] != nil || parsed.values["--project"] != nil || parsed.values["--project-path"] != nil
+            try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitProj ? 0 : 1)
             let projectID = parsed.values["--project-id"] ?? parsed.values["--project"] ?? parsed.positionals.first
             let projectPath = parsed.values["--project-path"]
             guard (projectID != nil || projectPath != nil),
@@ -385,6 +399,8 @@ private struct CLI {
                 boolFlags: ["--clear", "--json"],
                 helpText: helpText(for: "project")
             )
+            let hasExplicitProj = parsed.values["--project-id"] != nil || parsed.values["--project"] != nil || parsed.values["--project-path"] != nil
+            try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitProj ? 0 : 1)
             let projectID = parsed.values["--project-id"] ?? parsed.values["--project"] ?? parsed.positionals.first
             let projectPath = parsed.values["--project-path"]
             guard projectID != nil || projectPath != nil else {
@@ -447,6 +463,7 @@ private struct CLI {
             if parsed.values["--project"] != nil, parsed.values["--project-id"] != nil {
                 throw CLIExitError.usage("不能同时指定 --project 与 --project-id")
             }
+            try rejectUnexpectedPositionals(parsed.positionals, max: 0)
             guard let name = parsed.values["--name"], !name.isEmpty,
                   let command = parsed.values["--command"], !command.isEmpty else {
                 throw CLIExitError.usage("用法：devenv config create --name <名称> --command <命令> [--workspace <id|name>] [--project-id <id> | --project-path <path>] [--cwd <目录>] [--web-url <URL>] [--start] [--json]")
@@ -514,6 +531,7 @@ private struct CLI {
             if parsed.bools.contains("--clear-project"), hasProjectBind {
                 throw CLIExitError.usage("不能同时指定 --clear-project 与 --project-id/--project-path")
             }
+            try rejectUnexpectedPositionals(parsed.positionals, max: parsed.values["--id"] != nil ? 0 : 1)
             guard let configID = parsed.values["--id"] ?? parsed.positionals.first, !configID.isEmpty else {
                 throw CLIExitError.usage("用法：devenv config update (<config-id|name> | --id <config-id>) [--name <名称>] [--command <命令>] [--cwd <目录>] [--web-url <URL> | --clear-web-url] [--auto-open | --no-auto-open] [--auto-open-delay <秒>] [--project-id <id> | --clear-project] [--json]")
             }
@@ -558,6 +576,8 @@ private struct CLI {
             if parsed.bools.contains("--include-related"), parsed.bools.contains("--no-include-related") {
                 throw CLIExitError.usage("不能同时指定 --include-related 与 --no-include-related")
             }
+            let hasExplicitCfg = parsed.values["--id"] != nil || parsed.values["--name"] != nil
+            try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitCfg ? 0 : 1)
             let configID = parsed.values["--id"] ?? parsed.positionals.first
             guard (configID != nil || parsed.values["--name"] != nil),
                   let targetWorkspace = parsed.values["--to-workspace"], !targetWorkspace.isEmpty else {
@@ -590,6 +610,8 @@ private struct CLI {
                 boolFlags: ["--json"],
                 helpText: helpText(for: "config")
             )
+            let hasExplicitCfg = parsed.values["--id"] != nil || parsed.values["--name"] != nil
+            try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitCfg ? 0 : 1)
             let configID = parsed.values["--id"] ?? parsed.positionals.first
             guard configID != nil || parsed.values["--name"] != nil else {
                 throw CLIExitError.usage("用法：devenv config \(sub) (<config-id|name> | --id <id> | --name <name> [--workspace <id|name>]) [--json]")
@@ -707,6 +729,8 @@ private struct CLI {
         let configName = parsed.values["--name"]
         let hasWorkspace = parsed.values["--workspace"] != nil || parsed.values["--workspace-name"] != nil
         let wantsAll = parsed.bools.contains("--all")
+        let hasExplicitTarget = parsed.values["--id"] != nil || configName != nil || wantsAll
+        try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitTarget ? 0 : 1)
         let waitSeconds = try parseStrictDouble(parsed.values["--wait"], flag: "--wait", min: 0, max: 60)
 
         // Workspace batch mode when no single config target is given (or --all is specified).
@@ -772,6 +796,8 @@ private struct CLI {
         if parsed.values["--project"] != nil, parsed.values["--project-path"] != nil {
             throw CLIExitError.usage("不能同时指定 --project 与 --project-path")
         }
+        let hasExplicitTarget = parsed.values["--id"] != nil || parsed.values["--name"] != nil
+        try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitTarget ? 0 : 1)
         let configID = parsed.values["--id"] ?? parsed.positionals.first
         guard configID != nil || parsed.values["--name"] != nil else {
             throw CLIExitError.usage(helpText(for: cmdName))
@@ -805,6 +831,8 @@ private struct CLI {
             boolFlags: ["--force", "--json"],
             helpText: helpText(for: "close")
         )
+        let hasExplicitTarget = parsed.values["--id"] != nil || parsed.values["--name"] != nil
+        try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitTarget ? 0 : 1)
         let configID = parsed.values["--id"] ?? parsed.positionals.first
         guard configID != nil || parsed.values["--name"] != nil else {
             throw CLIExitError.usage(helpText(for: "close"))
@@ -835,6 +863,8 @@ private struct CLI {
             boolFlags: ["--json"],
             helpText: helpText(for: "clear")
         )
+        let hasExplicitTarget = parsed.values["--id"] != nil || parsed.values["--name"] != nil
+        try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitTarget ? 0 : 1)
         let configID = parsed.values["--id"] ?? parsed.positionals.first
         guard configID != nil || parsed.values["--name"] != nil else {
             throw CLIExitError.usage(helpText(for: "clear"))
@@ -862,6 +892,8 @@ private struct CLI {
             boolFlags: ["--inspector", "--json"],
             helpText: helpText(for: "focus")
         )
+        let hasExplicitTarget = parsed.values["--id"] != nil || parsed.values["--name"] != nil
+        try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitTarget ? 0 : 1)
         let configID = parsed.values["--id"] ?? parsed.positionals.first
         guard configID != nil || parsed.values["--name"] != nil else {
             throw CLIExitError.usage(helpText(for: "focus"))
@@ -890,6 +922,8 @@ private struct CLI {
             boolFlags: ["--json"],
             helpText: helpText(for: "open")
         )
+        let hasExplicitTarget = parsed.values["--id"] != nil || parsed.values["--name"] != nil
+        try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitTarget ? 0 : 1)
         let configID = parsed.values["--id"] ?? parsed.positionals.first
         guard configID != nil || parsed.values["--name"] != nil else {
             throw CLIExitError.usage(helpText(for: "open"))
@@ -918,6 +952,8 @@ private struct CLI {
             boolFlags: ["--since-current-run", "--json"],
             helpText: helpText(for: "logs")
         )
+        let hasExplicitTarget = parsed.values["--id"] != nil || parsed.values["--name"] != nil
+        try rejectUnexpectedPositionals(parsed.positionals, max: hasExplicitTarget ? 0 : 1)
         let configID = parsed.values["--id"] ?? parsed.positionals.first
         guard configID != nil || parsed.values["--name"] != nil else {
             throw CLIExitError.usage(helpText(for: "logs"))
@@ -966,6 +1002,7 @@ private struct CLI {
             boolFlags: ["--json"],
             helpText: helpText(for: "port")
         )
+        try rejectUnexpectedPositionals(parsed.positionals, max: 0)
         let prefer = try parseStrictInt(parsed.values["--prefer"], flag: "--prefer", min: 1, max: 65535)
         let start = try parseStrictInt(parsed.values["--start"], flag: "--start", min: 1, max: 65535)
         let end = try parseStrictInt(parsed.values["--end"], flag: "--end", min: 1, max: 65535)
@@ -1002,6 +1039,7 @@ private struct CLI {
         }
         let rest = Array(tokens.dropFirst())
         let parsed = try parseOptions(rest, valueFlags: [], boolFlags: ["--force", "--json"], helpText: helpText(for: "skill"))
+        try rejectUnexpectedPositionals(parsed.positionals, max: 0)
         let force = parsed.bools.contains("--force")
 
         let homeDirectory: URL
@@ -1216,6 +1254,13 @@ private struct CLI {
             }
         }
         return ParsedOptions(values: values, bools: bools, positionals: positionals)
+    }
+
+    private func rejectUnexpectedPositionals(_ positionals: [String], max: Int) throws {
+        guard positionals.count <= max else {
+            let extra = positionals.dropFirst(max).joined(separator: " ")
+            throw CLIExitError.usage("存在多余的位置参数：\(extra)")
+        }
     }
 
     private func parseStrictInt(_ raw: String?, flag: String, min: Int? = nil, max: Int? = nil) throws -> Int? {

@@ -2365,6 +2365,8 @@ final class LocalControlServerTests: XCTestCase {
         for badArgs in [
             ["logs", "cfg-x", "--tail", "abc"],
             ["start", "cfg-x", "--wait", "-1"],
+            ["start", "cfg-x", "--wait-port", "abc"],
+            ["start", "cfg-x", "--wait-port=abc"],
             ["port", "find", "--prefer", "99999"],
             ["port", "find", "--exclude", "3000,nope"],
             ["config", "update", "--id", "cfg-x", "--auto-open-delay=99"],
@@ -2441,6 +2443,250 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertEqual(compactCLI.status, 0, compactCLI.stderr)
         let projListCLI = try await runCLI(["project", "list", "--workspace=\(wsID)", "--json"])
         XCTAssertEqual(projListCLI.status, 0, projListCLI.stderr)
+    }
+
+    // MARK: - Rework Regression Tests (REV-001 ~ REV-005)
+
+    @MainActor
+    func testConfigUpdateRebindsUnboundAndInvalidatedProjectAssociations() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-rev001")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projDirA = tempDir.appendingPathComponent("proj-a", isDirectory: true)
+        let projDirB = tempDir.appendingPathComponent("proj-b", isDirectory: true)
+        try FileManager.default.createDirectory(at: projDirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: projDirB, withIntermediateDirectories: true)
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let wsID = projectsModel.document.selectedWorkspaceID
+        let projA = try XCTUnwrap(projectsModel.addProject(path: projDirA.path, workspaceID: wsID))
+        let projB = try XCTUnwrap(projectsModel.addProject(path: projDirB.path, workspaceID: wsID))
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanListeningPorts: { [] }
+        )
+
+        // 1. Unbound config (projectID == nil, workingDirectory == "/tmp") rebinds by projectID and projectPath
+        let unboundCfg = try XCTUnwrap(projectsModel.createRunConfiguration(
+            projectID: nil,
+            workspaceID: wsID,
+            name: "Standalone Service",
+            command: "node index.js",
+            workingDirectory: "/tmp"
+        ))
+        let rebindByID = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configUpdate.rawValue,
+            projectID: projA.id,
+            configurationID: unboundCfg.id
+        ))
+        XCTAssertTrue(rebindByID.ok, "projectID == nil 且 cwd == /tmp 的配置按 projectID 重绑应成功：\(String(describing: rebindByID.error))")
+        XCTAssertEqual(rebindByID.data?.configurationMutation?.configuration.projectID, projA.id)
+
+        // Reset to unbound and rebind by projectPath
+        _ = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configUpdate.rawValue,
+            configurationID: unboundCfg.id,
+            clearProject: true
+        ))
+        let rebindByPath = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configUpdate.rawValue,
+            projectPath: projDirB.path,
+            configurationID: unboundCfg.id
+        ))
+        XCTAssertTrue(rebindByPath.ok, "projectID == nil 且 cwd == /tmp 的配置按 projectPath 重绑应成功：\(String(describing: rebindByPath.error))")
+        XCTAssertEqual(rebindByPath.data?.configurationMutation?.configuration.projectID, projB.id)
+
+        // 2. Config with hasInvalidProjectAssociation == true rebinds and clears invalid flag
+        let otherWS = try XCTUnwrap(projectsModel.createWorkspace(name: "OtherWS", select: false))
+        let movedProj = try XCTUnwrap(projectsModel.addProject(path: projDirA.path, workspaceID: otherWS.id))
+        let invalidCfg = try XCTUnwrap(projectsModel.createRunConfiguration(
+            projectID: projA.id,
+            workspaceID: wsID,
+            name: "Invalid Assoc Service",
+            command: "npm run dev",
+            workingDirectory: "."
+        ))
+        XCTAssertTrue(coordinator.move(.configuration(invalidCfg.id), to: otherWS.id, includingRelated: false))
+        let beforeRebindStatus = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.status.rawValue,
+            configurationID: invalidCfg.id
+        ))
+        XCTAssertEqual(beforeRebindStatus.data?.status?.configurations.first?.hasInvalidProjectAssociation, true)
+
+        let rebindInvalid = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configUpdate.rawValue,
+            projectID: movedProj.id,
+            configurationID: invalidCfg.id
+        ))
+        XCTAssertTrue(rebindInvalid.ok, "hasInvalidProjectAssociation == true 的配置重绑应成功：\(String(describing: rebindInvalid.error))")
+        XCTAssertEqual(rebindInvalid.data?.configurationMutation?.configuration.projectID, movedProj.id)
+        XCTAssertEqual(rebindInvalid.data?.configurationMutation?.configuration.hasInvalidProjectAssociation, false)
+    }
+
+    @MainActor
+    func testRunOpenEnforcesHttpHttpsSchemeAndHostWhitelist() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-rev002")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+
+        var openCount = 0
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanListeningPorts: { [] },
+            openURL: { _ in
+                openCount += 1
+                return true
+            }
+        )
+
+        let dangerousURLs = [
+            "file:///System/Applications/Calculator.app",
+            "javascript://alert(1)",
+            "ssh://127.0.0.1",
+            "http://",
+        ]
+        for (idx, rawURL) in dangerousURLs.enumerated() {
+            let cfg = try XCTUnwrap(projectsModel.createRunConfiguration(
+                name: "Bad URL \(idx)",
+                command: "node app.js",
+                workingDirectory: tempDir.path,
+                webURL: rawURL
+            ))
+            let resp = await handler.handle(LocalControlRequest(
+                action: LocalControlAction.runOpen.rawValue,
+                configurationID: cfg.id
+            ))
+            XCTAssertFalse(resp.ok, "非法协议/空主机 URL 必须拒绝：\(rawURL)")
+            XCTAssertEqual(resp.error?.code, "invalid_web_url", "URL=\(rawURL)")
+        }
+        XCTAssertEqual(openCount, 0, "被拒绝的 URL 绝不可触发 openURL 调用")
+    }
+
+    @MainActor
+    func testWaitReadinessDoesNotMatchStaleRestartOrExitedSessionState() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-rev003")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, engineBox) = makeModels(in: tempDir)
+
+        let staleListener = PortListenerProcess(
+            processName: "node",
+            pid: 62001,
+            bindings: [ListenerBinding(address: "127.0.0.1", port: 18080, family: .ipv4)]
+        )
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanListeningPorts: { [staleListener] }
+        )
+
+        let cfg = try XCTUnwrap(projectsModel.createRunConfiguration(
+            name: "Restart Readiness",
+            command: "node server.js",
+            workingDirectory: tempDir.path
+        ))
+        _ = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runStart.rawValue,
+            configurationID: cfg.id,
+            waitSeconds: 0.1
+        ))
+        let engine = try XCTUnwrap(engineBox.engines.first)
+        engine.ownedProcessIDs = [62001]
+        engine.outputText = "Server ready on :18080"
+
+        // 1. Restart with deferInterruptCompletion = true: old process never finishes interrupting during wait -> MUST NOT falsely succeed
+        engine.deferInterruptCompletion = true
+        let restartResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runRestart.rawValue,
+            configurationID: cfg.id,
+            waitSeconds: 0.3,
+            waitPort: 18080,
+            waitLogPattern: "Server ready on :18080"
+        ))
+        XCTAssertTrue(restartResp.ok)
+        XCTAssertEqual(restartResp.data?.runAction?.waitSatisfied, false, "旧进程尚未中断且新执行未启动前绝不可误判就绪")
+        XCTAssertEqual(restartResp.data?.runAction?.waitTimedOut, true)
+
+        // Complete the pending restart interrupt and then simulate a non-zero exit into .ready
+        engine.deferInterruptCompletion = false
+        engine.isShellReady = true
+        engine.onShellState?(true, 130) // dispatches pending restart -> .running
+        engine.outputText += "\nServer ready on :18080\nFATAL crash"
+        engine.isShellReady = true
+        engine.onShellState?(true, 1) // exits with code 1 -> .ready
+
+        // 2. Calling run.wait on exited .ready session whose log matches waitLogPattern MUST return wait_failed immediately
+        let waitAfterCrash = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runWait.rawValue,
+            configurationID: cfg.id,
+            waitSeconds: 5.0,
+            waitLogPattern: "Server ready on :18080"
+        ))
+        XCTAssertFalse(waitAfterCrash.ok)
+        XCTAssertEqual(waitAfterCrash.error?.code, "wait_failed", "已非零退出的 .ready 会话调 wait 必须立即返回 wait_failed")
+        XCTAssertEqual(waitAfterCrash.data?.runAction?.waitSatisfied, false)
+        XCTAssertEqual(waitAfterCrash.data?.runAction?.waitTimedOut, false)
+    }
+
+    @MainActor
+    func testBatchStartThresholdExcludesDisabledAndInvalidProjectConfigurations() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-rev005")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projDir = tempDir.appendingPathComponent("svc", isDirectory: true)
+        try FileManager.default.createDirectory(at: projDir, withIntermediateDirectories: true)
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let ws = try XCTUnwrap(projectsModel.createWorkspace(name: "ThresholdWS", select: false))
+        let srcWS = try XCTUnwrap(projectsModel.createWorkspace(name: "SourceWS", select: false))
+        let srcProj = try XCTUnwrap(projectsModel.addProject(path: projDir.path, workspaceID: srcWS.id))
+
+        // 4 startable configs
+        for i in 1...4 {
+            _ = try XCTUnwrap(projectsModel.createRunConfiguration(
+                workspaceID: ws.id,
+                name: "Startable \(i)",
+                command: "node s\(i).js",
+                workingDirectory: tempDir.path
+            ))
+        }
+        // 2 disabled configs
+        for i in 1...2 {
+            let disabled = try XCTUnwrap(projectsModel.createRunConfiguration(
+                workspaceID: ws.id,
+                name: "Disabled \(i)",
+                command: "node d\(i).js",
+                workingDirectory: tempDir.path
+            ))
+            XCTAssertTrue(coordinator.setRunConfigurationEnabled(disabled, isEnabled: false))
+        }
+        // 2 invalid-project-association configs moved without their project
+        for i in 1...2 {
+            let invalid = try XCTUnwrap(projectsModel.createRunConfiguration(
+                projectID: srcProj.id,
+                workspaceID: srcWS.id,
+                name: "Invalid \(i)",
+                command: "node inv\(i).js",
+                workingDirectory: "."
+            ))
+            XCTAssertTrue(coordinator.move(.configuration(invalid.id), to: ws.id, includingRelated: false))
+        }
+
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanListeningPorts: { [] }
+        )
+        // Total 8 configs, but only 4 actionable (<= 5) -> MUST execute without confirmed and NOT fail with confirmation_required
+        let batchResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runBatchStart.rawValue,
+            workspaceID: ws.id,
+            waitSeconds: 0.2
+        ))
+        XCTAssertTrue(batchResp.ok, "仅 4 个实际可启动配置不应触发 >5 确认护栏：\(String(describing: batchResp.error))")
+        XCTAssertEqual(batchResp.data?.batchRun?.totalCount, 8)
+        XCTAssertEqual(batchResp.data?.batchRun?.succeededCount, 4)
+        XCTAssertEqual(batchResp.data?.batchRun?.skippedCount, 2)
+        XCTAssertEqual(batchResp.data?.batchRun?.failedCount, 2)
     }
 }
 

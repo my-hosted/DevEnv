@@ -1474,20 +1474,45 @@ final class ProjectRunSession: ObservableObject, Identifiable {
                 return fullLines.dropFirst(1).joined(separator: "\n")
             }
         }
-        // Fallback when scrollback ring buffer has evicted earlier lines: match the longest trailing non-empty anchor.
-        let nonEmptyBaseline = baselineLines.filter { !$0.isEmpty }
-        let maxAnchor = min(5, nonEmptyBaseline.count)
-        if maxAnchor > 0 {
-            for anchorLength in stride(from: maxAnchor, through: 1, by: -1) {
-                let anchor = Array(nonEmptyBaseline.suffix(anchorLength))
-                guard fullLines.count >= anchorLength else { continue }
-                for startIndex in stride(from: fullLines.count - anchorLength, through: 0, by: -1) {
-                    if Array(fullLines[startIndex ..< (startIndex + anchorLength)]) == anchor {
-                        return fullLines.dropFirst(startIndex + anchorLength).joined(separator: "\n")
+
+        // Scrollback eviction only removes lines from the top, so any surviving baseline tail
+        // must align at the start (prefix) of `fullLines`. Never scan backwards from the end
+        // with a single-line prompt anchor, which would falsely match a post-crash prompt.
+        let maxExactOverlap = min(baselineLines.count, fullLines.count)
+        if maxExactOverlap >= 2 {
+            for overlap in stride(from: maxExactOverlap, through: 2, by: -1) {
+                let tail = Array(baselineLines.suffix(overlap))
+                if tail.filter({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }).count >= 2,
+                   Array(fullLines.prefix(overlap)) == tail {
+                    return fullLines.dropFirst(overlap).joined(separator: "\n")
+                }
+            }
+        }
+
+        // Also handle top eviction when the final baseline line was an interactive prompt
+        // overwritten in place by the new command (e.g. baseline ending with "% ").
+        if baselineLines.count > 1, let promptLine = baselineLines.last {
+            let stableLines = Array(baselineLines.dropLast())
+            let maxStableOverlap = min(stableLines.count, fullLines.count)
+            if maxStableOverlap >= 1 {
+                for overlap in stride(from: maxStableOverlap, through: 1, by: -1) {
+                    let tail = Array(stableLines.suffix(overlap))
+                    let nonEmptyCount = tail.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+                    let matchesPrefix = Array(fullLines.prefix(overlap)) == tail
+                    guard matchesPrefix else { continue }
+                    if nonEmptyCount >= 2 {
+                        return fullLines.dropFirst(overlap).joined(separator: "\n")
+                    }
+                    if nonEmptyCount == 1,
+                       !promptLine.isEmpty,
+                       fullLines.count > overlap,
+                       fullLines[overlap].hasPrefix(promptLine) {
+                        return fullLines.dropFirst(overlap).joined(separator: "\n")
                     }
                 }
             }
         }
+
         return fullText
     }
 

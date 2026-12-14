@@ -4716,6 +4716,17 @@ final class ProjectRunSessionsTests: XCTestCase {
             ProjectRunSession.sliceOutputSinceBaseline(fullText: "fresh-1\nfresh-2", baseline: "evicted-1\nevicted-2"),
             "fresh-1\nfresh-2"
         )
+
+        // 7. REV-004 regression: evicted first line + trailing shell prompt after crash must NOT discard crash log
+        let rev004Result = ProjectRunSession.sliceOutputSinceBaseline(
+            fullText: "run1\n% echo run2\nFATAL: crash\n% ",
+            baseline: "% echo run1\nrun1\n% "
+        )
+        XCTAssertTrue(
+            rev004Result.contains("FATAL: crash"),
+            "scrollback 淘汰首行且末尾出现新提示符时绝不可误截崩溃日志，实际结果：\(rev004Result)"
+        )
+        XCTAssertFalse(rev004Result.hasPrefix("run1\n"))
     }
 }
 
