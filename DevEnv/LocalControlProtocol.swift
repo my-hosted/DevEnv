@@ -50,14 +50,27 @@ enum LocalControlAction: String, Codable, Sendable {
     case status
     case list
     case workspaceCreate = "workspace.create"
+    case workspaceRename = "workspace.rename"
     case projectAdd = "project.add"
+    case projectRename = "project.rename"
+    case projectMove = "project.move"
     case projectSetEnvInjection = "project.setEnvInjection"
     case configCreate = "config.create"
     case configUpdate = "config.update"
+    case configMove = "config.move"
+    case configDisable = "config.disable"
+    case configEnable = "config.enable"
     case workspaceAccounts = "workspace.accounts"
     case runStart = "run.start"
     case runStop = "run.stop"
     case runRestart = "run.restart"
+    case runWait = "run.wait"
+    case runClose = "run.close"
+    case runClear = "run.clear"
+    case runFocus = "run.focus"
+    case runOpen = "run.open"
+    case runBatchStart = "run.batchStart"
+    case runBatchStop = "run.batchStop"
     case runLogs = "run.logs"
     case portsList = "ports.list"
     case portsRecommend = "ports.recommend"
@@ -68,6 +81,8 @@ struct LocalControlRequest: Codable, Sendable {
     let action: String
     let workspaceID: String?
     let workspaceName: String?
+    let targetWorkspaceID: String?
+    let targetWorkspaceName: String?
     let projectID: String?
     let projectPath: String?
     let configurationID: String?
@@ -76,13 +91,28 @@ struct LocalControlRequest: Codable, Sendable {
     let command: String?
     let workingDirectory: String?
     let webURL: String?
+    let clearWebURL: Bool?
+    let clearProject: Bool?
     let autoOpenWeb: Bool?
+    let autoOpenWebDelaySeconds: Int?
+    let includeRelated: Bool?
+    let startAfterCreate: Bool?
     let environmentInjectionCommand: String?
     let clearEnvironmentInjection: Bool?
     let reuseExisting: Bool?
     let runningOnly: Bool?
+    let stateFilter: [String]?
+    let compact: Bool?
     let waitSeconds: Double?
+    let waitPort: Int?
+    let waitAnyPort: Bool?
+    let waitLogPattern: String?
     let tailLines: Int?
+    let grepPattern: String?
+    let sinceCurrentRun: Bool?
+    let force: Bool?
+    let openInspector: Bool?
+    let confirmed: Bool?
     let preferredPort: Int?
     let rangeStart: Int?
     let rangeEnd: Int?
@@ -95,6 +125,8 @@ struct LocalControlRequest: Codable, Sendable {
         action: String,
         workspaceID: String? = nil,
         workspaceName: String? = nil,
+        targetWorkspaceID: String? = nil,
+        targetWorkspaceName: String? = nil,
         projectID: String? = nil,
         projectPath: String? = nil,
         configurationID: String? = nil,
@@ -103,13 +135,28 @@ struct LocalControlRequest: Codable, Sendable {
         command: String? = nil,
         workingDirectory: String? = nil,
         webURL: String? = nil,
+        clearWebURL: Bool? = nil,
+        clearProject: Bool? = nil,
         autoOpenWeb: Bool? = nil,
+        autoOpenWebDelaySeconds: Int? = nil,
+        includeRelated: Bool? = nil,
+        startAfterCreate: Bool? = nil,
         environmentInjectionCommand: String? = nil,
         clearEnvironmentInjection: Bool? = nil,
         reuseExisting: Bool? = nil,
         runningOnly: Bool? = nil,
+        stateFilter: [String]? = nil,
+        compact: Bool? = nil,
         waitSeconds: Double? = nil,
+        waitPort: Int? = nil,
+        waitAnyPort: Bool? = nil,
+        waitLogPattern: String? = nil,
         tailLines: Int? = nil,
+        grepPattern: String? = nil,
+        sinceCurrentRun: Bool? = nil,
+        force: Bool? = nil,
+        openInspector: Bool? = nil,
+        confirmed: Bool? = nil,
         preferredPort: Int? = nil,
         rangeStart: Int? = nil,
         rangeEnd: Int? = nil,
@@ -121,6 +168,8 @@ struct LocalControlRequest: Codable, Sendable {
         self.action = action
         self.workspaceID = workspaceID
         self.workspaceName = workspaceName
+        self.targetWorkspaceID = targetWorkspaceID
+        self.targetWorkspaceName = targetWorkspaceName
         self.projectID = projectID
         self.projectPath = projectPath
         self.configurationID = configurationID
@@ -129,13 +178,28 @@ struct LocalControlRequest: Codable, Sendable {
         self.command = command
         self.workingDirectory = workingDirectory
         self.webURL = webURL
+        self.clearWebURL = clearWebURL
+        self.clearProject = clearProject
         self.autoOpenWeb = autoOpenWeb
+        self.autoOpenWebDelaySeconds = autoOpenWebDelaySeconds
+        self.includeRelated = includeRelated
+        self.startAfterCreate = startAfterCreate
         self.environmentInjectionCommand = environmentInjectionCommand
         self.clearEnvironmentInjection = clearEnvironmentInjection
         self.reuseExisting = reuseExisting
         self.runningOnly = runningOnly
+        self.stateFilter = stateFilter
+        self.compact = compact
         self.waitSeconds = waitSeconds
+        self.waitPort = waitPort
+        self.waitAnyPort = waitAnyPort
+        self.waitLogPattern = waitLogPattern
         self.tailLines = tailLines
+        self.grepPattern = grepPattern
+        self.sinceCurrentRun = sinceCurrentRun
+        self.force = force
+        self.openInspector = openInspector
+        self.confirmed = confirmed
         self.preferredPort = preferredPort
         self.rangeStart = rangeStart
         self.rangeEnd = rangeEnd
@@ -148,6 +212,20 @@ struct LocalControlRequest: Codable, Sendable {
 struct LocalControlErrorPayload: Codable, Equatable, Sendable {
     let code: String
     let message: String
+    let reason: String?
+    let hints: [String]?
+
+    init(
+        code: String,
+        message: String,
+        reason: String? = nil,
+        hints: [String]? = nil
+    ) {
+        self.code = code
+        self.message = message
+        self.reason = reason
+        self.hints = hints?.isEmpty == false ? hints : nil
+    }
 }
 
 struct LocalControlPingPayload: Codable, Equatable, Sendable {
@@ -172,6 +250,25 @@ struct LocalControlProjectItem: Codable, Equatable, Sendable {
     let path: String
     let availability: String
     let environmentInjectionCommand: String?
+    let gitBranch: String?
+
+    init(
+        id: String,
+        workspaceID: String,
+        title: String,
+        path: String,
+        availability: String,
+        environmentInjectionCommand: String?,
+        gitBranch: String? = nil
+    ) {
+        self.id = id
+        self.workspaceID = workspaceID
+        self.title = title
+        self.path = path
+        self.availability = availability
+        self.environmentInjectionCommand = environmentInjectionCommand
+        self.gitBranch = gitBranch
+    }
 }
 
 struct LocalControlListenerItem: Codable, Equatable, Sendable {
@@ -223,7 +320,10 @@ struct LocalControlConfigurationItem: Codable, Equatable, Sendable {
     let resolvedWorkingDirectory: String?
     let webURL: String?
     let autoOpenWeb: Bool
+    let autoOpenWebDelaySeconds: Int?
     let isEnabled: Bool
+    let hasInvalidProjectAssociation: Bool?
+    let effectiveEnvironmentInjection: String?
     let sessionState: String
     let statusTitle: String
     let isLive: Bool
@@ -234,6 +334,62 @@ struct LocalControlConfigurationItem: Codable, Equatable, Sendable {
     let failureMessage: String?
     let ownedProcessIDs: [Int32]?
     let listeners: [LocalControlListenerItem]
+
+    init(
+        id: String,
+        workspaceID: String,
+        workspaceName: String,
+        projectID: String?,
+        projectTitle: String?,
+        projectPath: String?,
+        name: String,
+        command: String,
+        workingDirectory: String,
+        resolvedWorkingDirectory: String?,
+        webURL: String?,
+        autoOpenWeb: Bool,
+        autoOpenWebDelaySeconds: Int? = nil,
+        isEnabled: Bool,
+        hasInvalidProjectAssociation: Bool? = nil,
+        effectiveEnvironmentInjection: String? = nil,
+        sessionState: String,
+        statusTitle: String,
+        isLive: Bool,
+        isRunning: Bool,
+        isReady: Bool,
+        startedAt: Date?,
+        lastExitCode: Int32?,
+        failureMessage: String?,
+        ownedProcessIDs: [Int32]?,
+        listeners: [LocalControlListenerItem]
+    ) {
+        self.id = id
+        self.workspaceID = workspaceID
+        self.workspaceName = workspaceName
+        self.projectID = projectID
+        self.projectTitle = projectTitle
+        self.projectPath = projectPath
+        self.name = name
+        self.command = command
+        self.workingDirectory = workingDirectory
+        self.resolvedWorkingDirectory = resolvedWorkingDirectory
+        self.webURL = webURL
+        self.autoOpenWeb = autoOpenWeb
+        self.autoOpenWebDelaySeconds = autoOpenWebDelaySeconds
+        self.isEnabled = isEnabled
+        self.hasInvalidProjectAssociation = hasInvalidProjectAssociation
+        self.effectiveEnvironmentInjection = effectiveEnvironmentInjection
+        self.sessionState = sessionState
+        self.statusTitle = statusTitle
+        self.isLive = isLive
+        self.isRunning = isRunning
+        self.isReady = isReady
+        self.startedAt = startedAt
+        self.lastExitCode = lastExitCode
+        self.failureMessage = failureMessage
+        self.ownedProcessIDs = ownedProcessIDs
+        self.listeners = listeners
+    }
 }
 
 struct LocalControlStatusPayload: Codable, Equatable, Sendable {
@@ -245,27 +401,60 @@ struct LocalControlStatusPayload: Codable, Equatable, Sendable {
 struct LocalControlWorkspaceMutationPayload: Codable, Equatable, Sendable {
     let workspace: LocalControlWorkspaceItem
     let created: Bool
+    let warnings: [String]?
+    let hints: [String]?
+
+    init(
+        workspace: LocalControlWorkspaceItem,
+        created: Bool,
+        warnings: [String]? = nil,
+        hints: [String]? = nil
+    ) {
+        self.workspace = workspace
+        self.created = created
+        self.warnings = warnings?.isEmpty == false ? warnings : nil
+        self.hints = hints?.isEmpty == false ? hints : nil
+    }
 }
 
 struct LocalControlProjectMutationPayload: Codable, Equatable, Sendable {
     let project: LocalControlProjectItem
     let workspace: LocalControlWorkspaceItem
     let created: Bool
+    let warnings: [String]?
+    let hints: [String]?
+
+    init(
+        project: LocalControlProjectItem,
+        workspace: LocalControlWorkspaceItem,
+        created: Bool,
+        warnings: [String]? = nil,
+        hints: [String]? = nil
+    ) {
+        self.project = project
+        self.workspace = workspace
+        self.created = created
+        self.warnings = warnings?.isEmpty == false ? warnings : nil
+        self.hints = hints?.isEmpty == false ? hints : nil
+    }
 }
 
 struct LocalControlConfigurationMutationPayload: Codable, Equatable, Sendable {
     let configuration: LocalControlConfigurationItem
     let created: Bool
     let warnings: [String]?
+    let hints: [String]?
 
     init(
         configuration: LocalControlConfigurationItem,
         created: Bool,
-        warnings: [String]? = nil
+        warnings: [String]? = nil,
+        hints: [String]? = nil
     ) {
         self.configuration = configuration
         self.created = created
         self.warnings = warnings?.isEmpty == false ? warnings : nil
+        self.hints = hints?.isEmpty == false ? hints : nil
     }
 }
 
@@ -273,6 +462,76 @@ struct LocalControlRunActionPayload: Codable, Equatable, Sendable {
     let action: String
     let configuration: LocalControlConfigurationItem
     let recentOutput: String?
+    let waitSatisfied: Bool?
+    let waitTimedOut: Bool?
+    let waitReason: String?
+    let matchedPort: UInt16?
+    let openedURL: String?
+    let warnings: [String]?
+    let hints: [String]?
+
+    init(
+        action: String,
+        configuration: LocalControlConfigurationItem,
+        recentOutput: String?,
+        waitSatisfied: Bool? = nil,
+        waitTimedOut: Bool? = nil,
+        waitReason: String? = nil,
+        matchedPort: UInt16? = nil,
+        openedURL: String? = nil,
+        warnings: [String]? = nil,
+        hints: [String]? = nil
+    ) {
+        self.action = action
+        self.configuration = configuration
+        self.recentOutput = recentOutput
+        self.waitSatisfied = waitSatisfied
+        self.waitTimedOut = waitTimedOut
+        self.waitReason = waitReason
+        self.matchedPort = matchedPort
+        self.openedURL = openedURL
+        self.warnings = warnings?.isEmpty == false ? warnings : nil
+        self.hints = hints?.isEmpty == false ? hints : nil
+    }
+}
+
+struct LocalControlBatchRunItem: Codable, Equatable, Sendable {
+    let configurationID: String
+    let name: String
+    let outcome: String
+    let sessionState: String
+    let statusTitle: String
+    let reason: String?
+    let message: String?
+
+    init(
+        configurationID: String,
+        name: String,
+        outcome: String,
+        sessionState: String,
+        statusTitle: String,
+        reason: String? = nil,
+        message: String? = nil
+    ) {
+        self.configurationID = configurationID
+        self.name = name
+        self.outcome = outcome
+        self.sessionState = sessionState
+        self.statusTitle = statusTitle
+        self.reason = reason
+        self.message = message
+    }
+}
+
+struct LocalControlBatchRunPayload: Codable, Equatable, Sendable {
+    let action: String
+    let workspaceID: String
+    let workspaceName: String
+    let totalCount: Int
+    let succeededCount: Int
+    let skippedCount: Int
+    let failedCount: Int
+    let results: [LocalControlBatchRunItem]
 }
 
 struct LocalControlLogsPayload: Codable, Equatable, Sendable {
@@ -284,6 +543,32 @@ struct LocalControlLogsPayload: Codable, Equatable, Sendable {
     let failureMessage: String?
     let totalLines: Int
     let output: String
+    let matchedLines: Int?
+    let sinceCurrentRun: Bool?
+
+    init(
+        configurationID: String,
+        name: String,
+        sessionState: String,
+        statusTitle: String,
+        lastExitCode: Int32?,
+        failureMessage: String?,
+        totalLines: Int,
+        output: String,
+        matchedLines: Int? = nil,
+        sinceCurrentRun: Bool? = nil
+    ) {
+        self.configurationID = configurationID
+        self.name = name
+        self.sessionState = sessionState
+        self.statusTitle = statusTitle
+        self.lastExitCode = lastExitCode
+        self.failureMessage = failureMessage
+        self.totalLines = totalLines
+        self.output = output
+        self.matchedLines = matchedLines
+        self.sinceCurrentRun = sinceCurrentRun
+    }
 }
 
 struct LocalControlLivePortItem: Codable, Equatable, Sendable {
@@ -338,6 +623,7 @@ struct LocalControlResponsePayload: Codable, Equatable, Sendable {
     let projectMutation: LocalControlProjectMutationPayload?
     let configurationMutation: LocalControlConfigurationMutationPayload?
     let runAction: LocalControlRunActionPayload?
+    let batchRun: LocalControlBatchRunPayload?
     let logs: LocalControlLogsPayload?
     let ports: LocalControlPortsPayload?
     let portRecommendation: LocalControlPortRecommendationPayload?
@@ -350,6 +636,7 @@ struct LocalControlResponsePayload: Codable, Equatable, Sendable {
         projectMutation: LocalControlProjectMutationPayload? = nil,
         configurationMutation: LocalControlConfigurationMutationPayload? = nil,
         runAction: LocalControlRunActionPayload? = nil,
+        batchRun: LocalControlBatchRunPayload? = nil,
         logs: LocalControlLogsPayload? = nil,
         ports: LocalControlPortsPayload? = nil,
         portRecommendation: LocalControlPortRecommendationPayload? = nil,
@@ -361,6 +648,7 @@ struct LocalControlResponsePayload: Codable, Equatable, Sendable {
         self.projectMutation = projectMutation
         self.configurationMutation = configurationMutation
         self.runAction = runAction
+        self.batchRun = batchRun
         self.logs = logs
         self.ports = ports
         self.portRecommendation = portRecommendation
@@ -378,8 +666,20 @@ struct LocalControlResponse: Codable, Equatable, Sendable {
         Self(id: id, ok: true, error: nil, data: data)
     }
 
-    static func failure(id: String, code: String, message: String) -> Self {
-        Self(id: id, ok: false, error: LocalControlErrorPayload(code: code, message: message), data: nil)
+    static func failure(
+        id: String,
+        code: String,
+        message: String,
+        reason: String? = nil,
+        hints: [String]? = nil,
+        data: LocalControlResponsePayload? = nil
+    ) -> Self {
+        Self(
+            id: id,
+            ok: false,
+            error: LocalControlErrorPayload(code: code, message: message, reason: reason, hints: hints),
+            data: data
+        )
     }
 }
 

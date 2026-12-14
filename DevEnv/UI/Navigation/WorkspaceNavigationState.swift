@@ -1,7 +1,7 @@
 import Foundation
 
 /// 主区顶层路由（DEC-010 / DEC-014）：默认直达终端舞台，低频管理视图全幅展开。
-enum MainRoute: Hashable, CaseIterable, Sendable {
+enum MainRoute: String, Hashable, CaseIterable, Sendable {
     case terminalStage
     case configurations
     case projects
@@ -116,16 +116,100 @@ enum TerminalStageLayout: String, CaseIterable, Sendable {
     }
 }
 
+/// 网格模式展示作用域（DEC-012: A）：默认展示「跨工作区活跃终端」，支持一键切回「当前工作区全部」。
+enum TerminalGridScope: String, CaseIterable, Sendable {
+    case crossWorkspaceActive
+    case currentWorkspaceAll
+
+    static let storageKey = "terminalGridScope"
+
+    var title: String {
+        switch self {
+        case .crossWorkspaceActive: "全部活跃"
+        case .currentWorkspaceAll: "当前工作区"
+        }
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: storageKey).flatMap(Self.init(rawValue:)) ?? .crossWorkspaceActive
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.storageKey)
+    }
+}
+
 /// 左侧工作区服务树筛选模式。
 enum SidebarTreeFilter: String, CaseIterable, Sendable {
     case active
     case all
+
+    static let storageKey = "sidebarTreeFilter"
 
     var title: String {
         switch self {
         case .active: "活跃终端"
         case .all: "全部"
         }
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: storageKey).flatMap(Self.init(rawValue:)) ?? .all
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.storageKey)
+    }
+}
+
+/// 左侧栏 `⌘P` 快速定位搜索的键盘导航状态机（DEC-012: A）。
+enum SidebarKeyboardNavigator {
+    static func stepSelection(currentID: String?, in orderedIDs: [String], delta: Int) -> String? {
+        guard !orderedIDs.isEmpty else { return nil }
+        guard let currentID, let currentIndex = orderedIDs.firstIndex(of: currentID) else {
+            return delta >= 0 ? orderedIDs.first : orderedIDs.last
+        }
+        let count = orderedIDs.count
+        let nextIndex = (currentIndex + delta % count + count) % count
+        return orderedIDs[nextIndex]
+    }
+
+    static func resolvedEnterTarget(highlightedID: String?, in orderedIDs: [String]) -> String? {
+        if let highlightedID, orderedIDs.contains(highlightedID) {
+            return highlightedID
+        }
+        return orderedIDs.first
+    }
+}
+
+/// 主窗口后台静默承接新启动会话的策略（DEC-001: A / REV-001）：
+/// 当 CLI/外部触发启动新服务时，仅当主窗口当前停留在终端舞台且当前全部可见槽位/卡片均无活跃或异常终端
+/// （含双屏左右两槽、导播台主副槽、网格卡片及全屏卡片）时才静默切入，绝不打断用户正在查看的活跃/异常终端或管理页。
+enum TerminalAutoFocusOnLaunchPolicy {
+    static func shouldSilentlyFocusLaunchedTerminal(
+        selectedRoute: MainRoute,
+        terminalStageLayout: TerminalStageLayout,
+        visibleStageConfigurationIDs: [String],
+        hasAnyLiveOrFailedVisibleTerminal: Bool,
+        fullscreenConfigurationID: String?,
+        fullscreenIsLiveOrFailed: Bool,
+        launchedConfigurationID: String
+    ) -> Bool {
+        guard selectedRoute == .terminalStage else { return false }
+        if fullscreenConfigurationID != nil && fullscreenIsLiveOrFailed {
+            return false
+        }
+        if hasAnyLiveOrFailedVisibleTerminal {
+            return false
+        }
+        if terminalStageLayout == .grid {
+            return !visibleStageConfigurationIDs.contains(launchedConfigurationID)
+                && fullscreenConfigurationID == nil
+        }
+        if visibleStageConfigurationIDs.first == launchedConfigurationID {
+            return false
+        }
+        return true
     }
 }
 
@@ -331,6 +415,34 @@ enum WindowChromeLayout {
     }
 }
 
+/// 管理页跳转与工作区同步的纯状态决策（REV-004）：
+/// 当设置页存在未保存修改且目标路由需要离开设置页时，必须先拦截确认，绝不提前改写 `selectedWorkspaceID`。
+enum RouteWorkspaceTransitionResult: Equatable, Sendable {
+    case promptUnsavedSettings(pendingRoute: MainRoute, pendingWorkspaceID: String?)
+    case applyImmediately(route: MainRoute, workspaceID: String?, routeChanged: Bool)
+}
+
+enum RouteWorkspaceTransition {
+    static func resolve(
+        currentRoute: MainRoute,
+        hasUnsavedSettings: Bool,
+        targetRoute: MainRoute,
+        targetWorkspaceID: String?
+    ) -> RouteWorkspaceTransitionResult {
+        if currentRoute == .settings, hasUnsavedSettings, targetRoute != .settings {
+            return .promptUnsavedSettings(
+                pendingRoute: targetRoute,
+                pendingWorkspaceID: targetWorkspaceID
+            )
+        }
+        return .applyImmediately(
+            route: targetRoute,
+            workspaceID: targetWorkspaceID,
+            routeChanged: targetRoute != currentRoute
+        )
+    }
+}
+
 /// 跨视图网格拖拽重排辅助（REV-002）：接收当前视图显式有序 ID，同时保留被筛选隐藏的同工作区配置顺序，避免截断 `runTileOrder`。
 enum WorkspaceTileOrderHelper {
     static func reordering(
@@ -359,5 +471,80 @@ enum WorkspaceTileOrderHelper {
             merged.append(id)
         }
         return RunTileOrder.moving(draggedID, to: targetID, after: after, in: merged)
+    }
+}
+
+/// 管理页左右分栏（左列表 + 右详情）的纯布局计算与独立持久化辅助（DEC-019）。
+struct ManagementSplitPaneLayout: Equatable, Sendable {
+    let storageKey: String
+    let handleWidth: CGFloat
+    let minimumListWidth: CGFloat
+    let minimumDetailWidth: CGFloat
+    let defaultDetailRatio: CGFloat
+    let defaultDetailMinimumWidth: CGFloat
+    let defaultDetailMaximumWidth: CGFloat
+
+    static let runConfigurations = Self(
+        storageKey: "runConfigurationDetailWidth",
+        handleWidth: 6,
+        minimumListWidth: 360,
+        minimumDetailWidth: 380,
+        defaultDetailRatio: 0.45,
+        defaultDetailMinimumWidth: 420,
+        defaultDetailMaximumWidth: 680
+    )
+
+    static let projects = Self(
+        storageKey: "projectDetailWidth",
+        handleWidth: 6,
+        minimumListWidth: 320,
+        minimumDetailWidth: 360,
+        defaultDetailRatio: 0.44,
+        defaultDetailMinimumWidth: 400,
+        defaultDetailMaximumWidth: 640
+    )
+
+    func defaultDetailWidth(totalWidth: CGFloat) -> CGFloat {
+        guard totalWidth.isFinite, totalWidth > 0 else { return 0 }
+        return min(max(totalWidth * defaultDetailRatio, defaultDetailMinimumWidth), defaultDetailMaximumWidth)
+    }
+
+    func resolvedDetailWidth(storedWidth: CGFloat?, totalWidth: CGFloat) -> CGFloat {
+        let proposed: CGFloat
+        if let storedWidth, storedWidth.isFinite, storedWidth > 0 {
+            proposed = storedWidth
+        } else {
+            proposed = defaultDetailWidth(totalWidth: totalWidth)
+        }
+        return clampedDetailWidth(proposed, totalWidth: totalWidth)
+    }
+
+    func clampedDetailWidth(_ proposed: CGFloat, totalWidth: CGFloat) -> CGFloat {
+        guard totalWidth.isFinite else { return 0 }
+        let usableWidth = max(0, totalWidth - handleWidth)
+        guard usableWidth > 0 else { return 0 }
+        let fallback = defaultDetailWidth(totalWidth: totalWidth)
+        let candidate = (proposed.isFinite && proposed > 0) ? proposed : fallback
+        let effectiveMinimum = min(minimumDetailWidth, usableWidth)
+        let effectiveMaximum = max(effectiveMinimum, usableWidth - minimumListWidth)
+        return min(max(candidate, effectiveMinimum), effectiveMaximum)
+    }
+
+    func loadStoredDetailWidth(from defaults: UserDefaults = .standard) -> CGFloat? {
+        guard let number = defaults.object(forKey: storageKey) as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        let value = CGFloat(number.doubleValue)
+        guard value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    func saveDetailWidth(_ width: CGFloat?, to defaults: UserDefaults = .standard) {
+        guard let width, width.isFinite, width > 0 else {
+            defaults.removeObject(forKey: storageKey)
+            return
+        }
+        defaults.set(Double(width), forKey: storageKey)
     }
 }

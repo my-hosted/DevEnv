@@ -8,6 +8,7 @@ import Combine
 enum DevEnvSkillConfiguration {
     static let skillName = "devenv"
     static let managedMetadataFilename = ".devenv-managed.json"
+    static let managedSkillRevision = 2
     static let autoSyncDefaultsKey = "DevEnv.autoSyncSkillOnLaunch"
     static let defaultAutoSync = true
 
@@ -35,9 +36,30 @@ struct DevEnvManagedSkillMetadata: Codable, Equatable, Sendable {
     let skillName: String
     let appVersion: String
     let appBuild: String
+    let managedSkillRevision: Int?
     let contentSHA256: String
     let files: [String: String]
     let installedAt: Date
+
+    init(
+        managedBy: String,
+        skillName: String,
+        appVersion: String,
+        appBuild: String,
+        managedSkillRevision: Int? = DevEnvSkillConfiguration.managedSkillRevision,
+        contentSHA256: String,
+        files: [String: String],
+        installedAt: Date
+    ) {
+        self.managedBy = managedBy
+        self.skillName = skillName
+        self.appVersion = appVersion
+        self.appBuild = appBuild
+        self.managedSkillRevision = managedSkillRevision
+        self.contentSHA256 = contentSHA256
+        self.files = files
+        self.installedAt = installedAt
+    }
 }
 
 enum SkillPrimaryState: String, Codable, Equatable, Sendable {
@@ -479,7 +501,8 @@ struct DevEnvSkillInstaller: Sendable {
         }
         if metadata.contentSHA256 == bundleManifest.combinedHash
             && metadata.appVersion == bundledVersion
-            && metadata.appBuild == bundledBuild {
+            && metadata.appBuild == bundledBuild
+            && (metadata.managedSkillRevision ?? 1) == DevEnvSkillConfiguration.managedSkillRevision {
             return (.upToDate, metadata)
         }
         return (.updateAvailable, metadata)

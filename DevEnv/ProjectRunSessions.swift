@@ -650,6 +650,7 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     private(set) var isAutoScrollLocked = false
     private(set) var terminalColorSchemePreference = TerminalColorSchemePreference.load()
     private(set) var appliedTerminalPalette: TerminalPalette?
+    private(set) var appliedFontSize: Double = TerminalFontSettings.defaultSize
     private var isApplyingTerminalTheme = false
     private var historyGrowthLines = TerminalOptions.default.scrollback
     private var maximumHistoryLines = 10_000
@@ -710,6 +711,19 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
             )
         })
         layer?.backgroundColor = palette.background.cgColor
+        needsDisplay = true
+    }
+
+    func applyTerminalFontSize(_ size: Double, force: Bool = false) {
+        let clamped = TerminalFontSettings.clamped(size)
+        guard force || abs(appliedFontSize - clamped) > 0.01 || abs(Double(font.pointSize) - clamped) > 0.01 else {
+            return
+        }
+        let previousIgnore = isIgnoringScrollCallbacks
+        isIgnoringScrollCallbacks = true
+        defer { isIgnoringScrollCallbacks = previousIgnore }
+        appliedFontSize = clamped
+        font = TerminalFontSettings.resolvedFont(size: clamped)
         needsDisplay = true
     }
 
@@ -864,24 +878,64 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
         return low
     }
 
-    @discardableResult
-    func searchNext(_ term: String, caseSensitive: Bool = false) -> Bool {
-        let trimmed = term
-        guard !trimmed.isEmpty else {
-            clearLogSearch()
-            return false
+    func scrollToBottomAndUnlock() {
+        setAutoScrollLocked(false, scrollToBottomIfUnlocked: true)
+    }
+
+    static func isScrollToBottomKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard modifiers == .command else { return false }
+        let downArrowString = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        return event.keyCode == 125 || event.charactersIgnoringModifiers == downArrowString
+    }
+
+    /// 仅当当前终端自身为 `firstResponder` 时响应 `⌘↓` 滚至底部并解锁，绝不劫持任何文本输入框的系统 `⌘↓`（REV-003）。
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if Self.isScrollToBottomKeyEquivalent(event),
+           window?.firstResponder === self {
+            scrollToBottomAndUnlock()
+            return true
         }
-        return findNext(trimmed, options: SearchOptions(caseSensitive: caseSensitive), scrollToResult: true)
+        return super.performKeyEquivalent(with: event)
     }
 
     @discardableResult
-    func searchPrevious(_ term: String, caseSensitive: Bool = false) -> Bool {
+    func searchNext(
+        _ term: String,
+        caseSensitive: Bool = false,
+        regex: Bool = false,
+        wholeWord: Bool = false
+    ) -> Bool {
         let trimmed = term
         guard !trimmed.isEmpty else {
             clearLogSearch()
             return false
         }
-        return findPrevious(trimmed, options: SearchOptions(caseSensitive: caseSensitive), scrollToResult: true)
+        return findNext(
+            trimmed,
+            options: SearchOptions(caseSensitive: caseSensitive, regex: regex, wholeWord: wholeWord),
+            scrollToResult: true
+        )
+    }
+
+    @discardableResult
+    func searchPrevious(
+        _ term: String,
+        caseSensitive: Bool = false,
+        regex: Bool = false,
+        wholeWord: Bool = false
+    ) -> Bool {
+        let trimmed = term
+        guard !trimmed.isEmpty else {
+            clearLogSearch()
+            return false
+        }
+        return findPrevious(
+            trimmed,
+            options: SearchOptions(caseSensitive: caseSensitive, regex: regex, wholeWord: wholeWord),
+            scrollToResult: true
+        )
     }
 
     func clearLogSearch() {
@@ -983,11 +1037,6 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
         }
         return ProjectRunPhysicalMemory.total(processIDs: processIDs)
     }
-    private static let preferredTerminalFont: NSFont? = {
-        let fontFamilies = NSFontManager.shared.availableFontFamilies
-            .filter { $0.hasSuffix("Nerd Font Mono") }.sorted() + ["MesloLGS NF"]
-        return fontFamilies.lazy.compactMap { NSFont(name: $0, size: NSFont.systemFontSize) }.first
-    }()
 
     private let processMonitorBox = ProjectRunDispatchSourceBox()
     private var ownershipSubscriptionID: UUID?
@@ -1001,9 +1050,7 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
 
     override init() {
         super.init()
-        if let font = Self.preferredTerminalFont {
-            terminal.font = font
-        }
+        terminal.applyTerminalFontSize(TerminalFontSettings.load(), force: true)
         terminal.applyTerminalTheme(preference: TerminalColorSchemePreference.load(), force: true)
         terminal.processDelegate = self
         terminal.onInput = { [weak self] data in
@@ -1391,6 +1438,83 @@ final class ProjectRunSession: ObservableObject, Identifiable {
     var ownedProcessIDs: Set<pid_t>? { engine.ownedProcessIDs }
     var physicalMemoryBytes: UInt64? { engine.physicalMemoryBytes }
     var recentOutputText: String { engine.recentOutputText() }
+    var hasPendingRunTransition: Bool { pendingLaunch != nil || pendingRestart != nil }
+    fileprivate(set) var currentRunOutputBaseline: String?
+
+    var currentRunOutputText: String {
+        Self.sliceOutputSinceBaseline(fullText: recentOutputText, baseline: currentRunOutputBaseline)
+    }
+
+    static func sliceOutputSinceBaseline(fullText: String, baseline: String?) -> String {
+        guard let baseline, !baseline.isEmpty else { return fullText }
+        if fullText == baseline { return "" }
+        if fullText.hasPrefix(baseline) {
+            var suffix = String(fullText.dropFirst(baseline.count))
+            if suffix.hasPrefix("\r\n") {
+                suffix.removeFirst(2)
+            } else if suffix.hasPrefix("\n") {
+                suffix.removeFirst()
+            }
+            return suffix
+        }
+        let baselineLines = baseline.components(separatedBy: "\n")
+        let fullLines = fullText.components(separatedBy: "\n")
+        if baselineLines.count > 1 {
+            let stablePrefix = Array(baselineLines.dropLast())
+            if fullLines.count >= stablePrefix.count,
+               Array(fullLines.prefix(stablePrefix.count)) == stablePrefix {
+                if fullLines.count >= baselineLines.count,
+                   fullLines[baselineLines.count - 1] == baselineLines.last {
+                    return fullLines.dropFirst(baselineLines.count).joined(separator: "\n")
+                }
+                return fullLines.dropFirst(stablePrefix.count).joined(separator: "\n")
+            }
+        } else if let firstBaseline = baselineLines.first, !firstBaseline.isEmpty {
+            if fullLines.first == firstBaseline {
+                return fullLines.dropFirst(1).joined(separator: "\n")
+            }
+        }
+
+        // Scrollback eviction only removes lines from the top, so any surviving baseline tail
+        // must align at the start (prefix) of `fullLines`. Never scan backwards from the end
+        // with a single-line prompt anchor, which would falsely match a post-crash prompt.
+        let maxExactOverlap = min(baselineLines.count, fullLines.count)
+        if maxExactOverlap >= 2 {
+            for overlap in stride(from: maxExactOverlap, through: 2, by: -1) {
+                let tail = Array(baselineLines.suffix(overlap))
+                if tail.filter({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }).count >= 2,
+                   Array(fullLines.prefix(overlap)) == tail {
+                    return fullLines.dropFirst(overlap).joined(separator: "\n")
+                }
+            }
+        }
+
+        // Also handle top eviction when the final baseline line was an interactive prompt
+        // overwritten in place by the new command (e.g. baseline ending with "% ").
+        if baselineLines.count > 1, let promptLine = baselineLines.last {
+            let stableLines = Array(baselineLines.dropLast())
+            let maxStableOverlap = min(stableLines.count, fullLines.count)
+            if maxStableOverlap >= 1 {
+                for overlap in stride(from: maxStableOverlap, through: 1, by: -1) {
+                    let tail = Array(stableLines.suffix(overlap))
+                    let nonEmptyCount = tail.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+                    let matchesPrefix = Array(fullLines.prefix(overlap)) == tail
+                    guard matchesPrefix else { continue }
+                    if nonEmptyCount >= 2 {
+                        return fullLines.dropFirst(overlap).joined(separator: "\n")
+                    }
+                    if nonEmptyCount == 1,
+                       !promptLine.isEmpty,
+                       fullLines.count > overlap,
+                       fullLines[overlap].hasPrefix(promptLine) {
+                        return fullLines.dropFirst(overlap).joined(separator: "\n")
+                    }
+                }
+            }
+        }
+
+        return fullText
+    }
 
     fileprivate let engine: any ProjectRunProcessEngine
     fileprivate var pendingStopExitCode: Int32?
@@ -1418,6 +1542,10 @@ final class ProjectRunSession: ObservableObject, Identifiable {
             isAutoScrollLocked = locked
             onAutoScrollLockStateChange?()
         }
+    }
+
+    func scrollToBottomAndUnlock() {
+        setAutoScrollLocked(false)
     }
 }
 
@@ -1493,12 +1621,23 @@ struct ProjectRunBatchStartSummary {
     }
 }
 
+struct ProjectRunLaunchEvent: Equatable, Sendable {
+    let id: UUID
+    let configurationID: String
+
+    init(id: UUID = UUID(), configurationID: String) {
+        self.id = id
+        self.configurationID = configurationID
+    }
+}
+
 @MainActor
 final class ProjectRunCoordinator: ObservableObject {
     static let batchStartConfirmationThreshold = 5
     static let defaultBatchStartChunkSize = 4
 
     @Published private(set) var sessions: [String: ProjectRunSession] = [:]
+    @Published private(set) var lastLaunchedEvent: ProjectRunLaunchEvent?
     @Published private(set) var pendingDeletion: ProjectRunDeletionIntent?
     @Published private(set) var activeDeletion: ProjectRunDeletionIntent?
     @Published private(set) var canEscapeActiveDeletion = false
@@ -1528,6 +1667,7 @@ final class ProjectRunCoordinator: ObservableObject {
     private var portRefreshPending = false
     private var terminalColorSchemePreference = TerminalColorSchemePreference.load()
     private var activeAppAppearance: AppAppearance = AppAppearance.load()
+    private var terminalFontSize: Double = TerminalFontSettings.load()
 
     init(
         projectsModel: ProjectsViewModel,
@@ -2546,6 +2686,7 @@ final class ProjectRunCoordinator: ObservableObject {
         session.activityID = session.pendingLaunch != nil ? session.currentExecution?.id ?? UUID() : UUID()
         session.isClosing = false
         session.removeAfterClose = false
+        session.currentRunOutputBaseline = nil
         session.state = .starting
         try session.engine.startShell(executable: shellProvider.defaultLoginShell(), workingDirectory: workingDirectory)
         session.hasTerminal = true
@@ -2564,7 +2705,9 @@ final class ProjectRunCoordinator: ObservableObject {
     }
 
     func clearTerminal(configurationID: String) {
-        sessions[configurationID]?.engine.clearTerminal()
+        guard let session = sessions[configurationID] else { return }
+        session.engine.clearTerminal()
+        session.currentRunOutputBaseline = ""
     }
 
     private func availabilityMessage(_ project: ProjectRecord) -> String? {
@@ -2634,6 +2777,7 @@ final class ProjectRunCoordinator: ObservableObject {
             } else {
                 try startShell(session, workingDirectory: request.workingDirectory)
             }
+            lastLaunchedEvent = ProjectRunLaunchEvent(configurationID: request.configuration.id)
             return .started
         } catch {
             session.pendingLaunch = nil
@@ -2658,6 +2802,7 @@ final class ProjectRunCoordinator: ObservableObject {
             session.failureMessage = nil
             session.failureAt = nil
             session.lastExitCode = nil
+            session.currentRunOutputBaseline = session.engine.recentOutputText()
             let script = ProjectRunCommandScript.compose(
                 command: request.command,
                 environmentInjection: request.environmentInjection
@@ -2737,9 +2882,20 @@ final class ProjectRunCoordinator: ObservableObject {
         }
     }
 
+    func applyTerminalFontSize(_ size: Double) {
+        let clamped = TerminalFontSettings.clamped(size)
+        terminalFontSize = clamped
+        for session in sessions.values {
+            if let terminal = session.terminalView as? AdaptiveProjectRunTerminalView {
+                terminal.applyTerminalFontSize(clamped)
+            }
+        }
+    }
+
     private func makeSession(for configurationID: String) -> ProjectRunSession {
         let session = ProjectRunSession(configurationID: configurationID, engine: makeEngine())
         if let terminal = session.terminalView as? AdaptiveProjectRunTerminalView {
+            terminal.applyTerminalFontSize(terminalFontSize, force: true)
             terminal.applyTerminalTheme(
                 preference: terminalColorSchemePreference,
                 appearanceOverride: activeAppAppearance.nsAppearance,

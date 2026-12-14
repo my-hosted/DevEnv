@@ -18,15 +18,15 @@
 
 ```mermaid
 flowchart TD
-    A["AI 完成代码修改，准备执行 E2E 验证"] --> B["执行 devenv status --project 根目录 --json"]
+    A["AI 完成代码修改，准备执行 E2E 验证"] --> B["执行 devenv status --project-path 根目录 --json"]
     B --> C{"已有匹配运行配置？"}
     C -->|"是：sessionState == running"| D["直接复用现成监听端口与 webURL 执行 E2E"]
-    C -->|"是：ready / inactive / stopped / exited"| E["执行 devenv start config-id --wait 3 --json"]
-    E --> F["执行 devenv logs 与 status 确认服务就绪"]
+    C -->|"是：ready / inactive / stopped / exited"| E["执行 devenv start config-id --wait-port --json"]
+    E --> F["执行 devenv logs --since-current-run 与 status 确认服务就绪"]
     F --> D
     C -->|"否：尚无运行配置"| G["复用或创建工作区与项目记录，按需配置项目级开发环境变量"]
     G --> H["执行 devenv ports 与 port find 双源查重，分配无冲突端口"]
-    H --> I["以开发环境命令创建运行配置并启动"]
+    H --> I["以开发环境命令创建运行配置并等待端口就绪"]
     I --> F
 ```
 
@@ -34,12 +34,12 @@ flowchart TD
 
 ```bash
 # 1. 先检查当前项目是否已有运行配置及服务是否已在运行
-devenv status --project "/Users/you/Projects/web-app" --json
+devenv status --project-path "/Users/you/Projects/web-app" --json
 
 # 2a. 若 sessionState == "running" 且 listeners 正常：直接复用对应端口/URL 做 E2E 验证
-# 2b. 若已有配置但处于 ready / inactive / stopped / exited：直接启动并验证日志
-devenv start <config-id> --wait 3 --json
-devenv logs <config-id> --tail 80 --json
+# 2b. 若已有配置但处于 ready / inactive / stopped / exited：启动并等待监听端口就绪，读取当次启动日志
+devenv start <config-id> --wait-port --json
+devenv logs <config-id> --since-current-run --tail 80 --json
 
 # 3. 若尚无配置：幂等复用/创建工作区与项目，配置开发环境注入并双源避让端口
 devenv workspace create --name "Web App" --json
@@ -48,7 +48,7 @@ devenv project env --project <project-id> --command "source .env.development" --
 devenv ports --json
 devenv port find --prefer 5173 --json
 
-# 使用推荐的空闲端口创建开发环境配置并启动
+# 使用推荐的空闲端口创建开发环境配置并启动等待端口就绪
 devenv config create \
   --workspace <ws-id> \
   --project <project-id> \
@@ -57,10 +57,10 @@ devenv config create \
   --cwd "/Users/you/Projects/web-app" \
   --web-url "http://localhost:<PORT>" \
   --json
-devenv start <config-id> --wait 3 --json
+devenv start <config-id> --wait-port <PORT> --json
 
 # 4. 页面未登录时：显式定位工作区按需查询关联账号完成登录
-devenv accounts --project "/Users/you/Projects/web-app" --json
+devenv accounts --project-path "/Users/you/Projects/web-app" --json
 devenv accounts --workspace <ws-id> --account "管理员" --reveal --json
 ```
 
@@ -88,57 +88,57 @@ devenv accounts --workspace <ws-id> --account "管理员" --reveal --json
 
 ### `devenv` CLI 常用命令速查
 
-所有查询与变更命令均支持 `--json` 结构化输出：
+所有查询与变更命令均支持 `--json` 结构化输出与 `--flag=value` 写法：
 
 | 目的 | 命令 |
 | --- | --- |
 | 连通性检查 / 查看版本 | `devenv ping --json` / `devenv version --json` |
-| 按项目或配置查看实时状态与监听端口 | `devenv status [config-id] [--workspace <id\|name>] [--project <path>] [--running] --json` |
-| 列出工作区、项目与运行配置 | `devenv list [--workspace <id\|name>] [--project <path>] [--running] --json` |
-| 查看或创建工作区（默认同名复用） | `devenv workspace list --json` / `devenv workspace create --name <name> [--no-reuse] --json` |
-| 添加项目记录（默认同路径复用） | `devenv project add --path <dir> [--workspace <id\|name>] [--title <title>] [--env-injection <cmd>] --json` |
-| 设置或清除项目级环境变量注入 | `devenv project env --project <id> (--command <cmd> \| --clear) --json` |
-| 创建运行配置（默认同名复用） | `devenv config create --name <name> --command <cmd> [--workspace <id\|name>] [--project <id>] [--cwd <dir>] [--web-url <url>] [--auto-open] [--no-reuse] --json` |
-| 更新运行配置 | `devenv config update --id <config-id> [--name <name>] [--command <cmd>] [--cwd <dir>] [--web-url <url>] [--auto-open] --json` |
-| 启动 / 停止 / 重启服务 | `devenv start <config-id> [--wait <sec>] --json` / `devenv stop <config-id> --json` / `devenv restart <config-id> [--wait <sec>] --json` |
-| 读取最近终端日志 | `devenv logs <config-id> [--tail <lines>] --json` |
+| 按项目或配置查看实时状态与监听端口 | `devenv status [config-id] [--workspace <id\|name>] [--project-path <path>] [--running] [--state <states>] [--compact] --json` |
+| 列出工作区、项目与运行配置 | `devenv list [--workspace <id\|name>] [--project-path <path>] [--running] [--state <states>] [--compact] --json` |
+| 查看、创建或重命名工作区（默认同名复用） | `devenv workspace <list\|create\|rename> ... --json` |
+| 管理项目记录与项目级环境变量注入 | `devenv project <list\|add\|rename\|move\|env> ... --json` |
+| 创建、更新、迁移或启禁用运行配置（非破坏性） | `devenv config <create\|update\|move\|disable\|enable> ... --json` |
+| 启动 / 停止 / 重启 / 等待真就绪 | `devenv start <target> [--wait-port [port]] [--wait-log <regex>] --json` / `devenv stop <target> [--wait <sec>] --json` / `devenv restart <target> [--wait-port [port]] --json` / `devenv wait <target> [--wait-port [port]] [--wait-log <regex>] --json` |
+| 工作区批量启动 / 停止（`>5` 个需 `--yes`） | `devenv start --workspace <id\|name> [--yes] --json` / `devenv stop --workspace <id\|name> [--yes] --json` |
+| 读取与过滤终端日志（支持仅当次运行切片） | `devenv logs <target> [--tail <lines>] [--grep <regex>] [--since-current-run] --json` |
+| 关闭托管会话 / 清空终端 / 显式聚焦主窗或打开网页 | `devenv close <target> [--force] --json` / `devenv clear <target> --json` / `devenv focus <target> [--inspector] --json` / `devenv open <target> --json` |
 | 双源查看已占用端口 / 推荐空闲端口 | `devenv ports --json` / `devenv port find [--prefer <port>] [--start <port>] [--end <port>] [--exclude <p1,p2>] --json` |
-| 查看工作区关联账号（需显式定位，默认脱敏） | `devenv accounts (<workspace-id\|name> \| --workspace <id\|name> \| --project <path> \| --config <config-id>) [--account <id\|label>] [--reveal] [--json]` |
+| 查看工作区关联账号（需显式定位，默认脱敏） | `devenv accounts (<workspace-id\|name> \| --workspace <id\|name> \| --project-path <path> \| --config <config-id>) [--account <id\|label>] [--reveal] [--json]` |
 | 检查、同步或卸载 `devenv` SKILL | `devenv skill <status\|install\|uninstall> [--force] --json` |
 
-## 图形工作台与运行监控
+## 三端协同：终端优先图形工作台与菜单栏一键面板
 
-除了面向 AI Agent 的本地控制面，DevEnv 同样是一个面向持续日志与交互排错优化的**终端优先**原生 macOS 图形工作台（即开即用、零冷启动扫描阻塞）：
+DevEnv 采用清晰的三端分工——**`devenv` CLI + SKILL 面向 AI Agent 默认静默后台控制**、**菜单栏面板负责日常一键启停与速查**、**主窗口聚焦持续日志与交互排错**（即开即用、零冷启动扫描阻塞）：
 
-- **可折叠工作区服务树与 46pt 融合顶栏**：主窗口采用单行 46pt 融合顶栏与交通灯对齐（支持 `⌘\` 一键收起侧栏，将 82%–100% 窗口面积留给终端）；左侧栏聚合工作区与运行服务树，底部提供 2×2 紧凑管理入口（**配置 / 项目 / 账号 / 端口**）以及**全部运行中**与**设置**，侧栏折叠时所有全幅管理页顶栏标题自动升级为轻量分组切换器。
-- **四态终端舞台与终端查看增强**：支持 **单屏 / 双屏 / 导播台（主 + 副）/ 网格** 四种终端布局（自动记忆偏好），提供终端内日志搜索（`⌘F` 原生高亮与上下跳转）、自动滚动/暂停跟随锁（含满缓冲防漂移与精确触底判定）、`🔑 账号速查` Popover（所属工作区账号默认掩码、一键复制与直开登录页）、右侧滑出详情抽屉（`⌘I`，不卸载底层终端）以及大画布/紧凑卡片两档内容内边距；每条配置在内置持续交互终端中运行（支持默认登录 Shell 为 `zsh`、`bash`、`fish` 或 `sh`），命令结束后仍可继续手动输入命令，且不会改写已保存配置。
+- **可折叠工作区服务树与 46pt 融合顶栏**：主窗口采用单行 46pt 融合顶栏与交通灯对齐（支持 `⌘\` 一键收起侧栏，将 82%–100% 窗口面积留给终端，支持 `⌘P` 侧栏搜索键盘 `↑/↓/Return` 直达）；左侧栏聚合工作区与运行服务树（常驻「全部运行中」汇总入口），底部提供单行紧凑管理图标栏（**配置 / 项目 / 账号 / 端口 / 设置**），侧栏折叠时所有全幅管理页顶栏标题自动升级为轻量分组切换器。
+- **四态终端舞台与终端查看增强**：支持 **单屏 / 双屏（可拖拽分隔条调宽）/ 导播台（主 + 副，支持快捷换槽）/ 网格（默认跨工作区活跃终端）** 四种布局并自动记忆偏好；提供终端字号热缩放（`⌘+` / `⌘-` / `⌘0`）、`⌘K` 清屏、`⌘↓` 滚底恢复跟随锁、终端内日志搜索（`⌘F` / `⌘G` / `⇧⌘G`，支持正则/整词匹配、最新输出反向定位及网格全屏态搜索）、自动滚动/暂停跟随锁、`🔑 账号速查` Popover、右侧滑出详情抽屉（`⌘I`，不卸载底层终端）以及两档内容内边距；每条配置在内置持续交互终端中运行（支持 `zsh`、`bash`、`fish`、`sh`）。
 - **浅/深色双模终端配色与热切换**：跟随系统深/浅色外观（浅色模式默认采用柔和浅色终端画布与 WCAG AA 高对比 ANSI 16 色板，深色模式采用矿物炭蓝协调色板）；设置页提供「终端外观：跟随应用 / 始终深色」热切换，零重启即时刷新全部会话。
-- **配置管理、项目锚点与工作区关联账号**：全幅管理页分工明确——「配置」页提供 7 字段多词搜索筛选、按启动命令关键词自动识别的 7 套运行时品牌图标、一键批量启停（超过 5 个时二次确认并分批拉起）与多选批量清理/启禁用；「项目」页聚焦轻量目录路径锚点（供 AI `--project` 精确匹配）、实时 `.git/HEAD` 分支展示与项目级前置环境注入命令（如 `source .env.development`）；「账号」页在工作区统一维护多角色登录账号（默认掩码、单条显隐与一键复制），供同工作区多个前后端服务共用。
+- **配置管理、项目锚点与工作区关联账号**：全幅管理页职责纯粹——「配置」与「项目」两页均支持左右自由拖拽分栏与独立宽度持久化（双击分隔条还原默认）；「配置」页直出配置详情与「前往终端查看」（不重复内嵌终端），提供 7 字段多词搜索筛选、7 套运行时品牌图标、批量启停与多选批量清理/启禁用；「项目」页聚焦轻量目录路径锚点（供 AI `--project-path` 精确匹配）、实时 `.git/HEAD` 分支展示与项目级前置环境注入命令；「账号」页在工作区统一维护多角色登录账号（默认掩码、单条显隐与一键复制）。
 - **运行监控（「全部运行中」与「端口占用」）**：
-  - **全部运行中**：跨工作区聚合活动会话与运行失败记录（与侧栏严格统一运行中 / 就绪 / 异常口径）；出现失败时顶部展示单行紧凑异常提示并支持一键跳转定位。
-  - **端口占用**：通过轻量 `PortScanner` 实时展示本机 TCP 监听进程，基于进程树归属区分「DevEnv 托管」与「外部进程」，支持筛选与多词搜索，按托管优先 + 最低端口升序排列，端口与 PID 统一采用无千分位纯数字展示；外部进程严格只读，绝不提供强杀入口。
-- **状态栏常驻保活**：切换工作区或关闭主窗口都不会结束运行中的服务，菜单栏提供跨工作区会话状态汇总与快捷操作；仅在完全退出 App 时结束 DevEnv 持有的全部会话。
-- **精简设置页**：集中管理外观（浅色 / 深色 / 跟随系统与终端外观热切换）、AI 技能与本地控制（含「允许 AI 读取工作区账号凭证」独立开关）、端口刷新设置（仅在存在活动会话或查看端口占用页时轮询，空闲零 `lsof`）与检查更新。
+  - **全部运行中**：跨工作区聚合活动会话与运行失败记录（与侧栏及菜单栏严格统一运行中 / 就绪 / 异常口径）；出现失败时顶部展示单行紧凑异常提示并支持一键跳转定位。
+  - **端口占用**：通过轻量 `PortScanner` 实时展示本机 TCP 监听进程，基于进程树确定性归属区分「DevEnv 托管」与「外部进程」，支持筛选与多词搜索，按托管优先 + 最低端口升序排列，端口与 PID 统一采用无千分位纯数字展示；外部进程严格只读，绝不提供强杀入口。
+- **菜单栏 SwiftUI 一键操作面板与常驻保活**：切换工作区或关闭主窗口都不会结束运行中的服务；左键点击菜单栏图标呼出跨工作区一键操作 Popover（支持工作区胶囊筛选与多词搜索、单行一键启停/重启/开网页、确证监听端口直开/复制、`>5` 内联确认批量启动、工作区关联账号速查与一键跳转主窗口终端，收起面板时零后台渲染与零明文残留），右键点击呼出精简原生菜单；仅在完全退出 App 时结束 DevEnv 持有的全部会话。
+- **精简设置页**：集中管理外观（浅色 / 深色 / 跟随系统与终端外观/字号）、AI 技能与本地控制（含「允许 AI 读取工作区账号凭证」独立开关）、端口刷新设置（仅在存在活动会话或查看端口占用页时轮询，空闲零 `lsof`）与检查更新。
 
 ## 下载与安装
 
-当前可下载的预览版本为 [`v0.6.0` Private Preview（Build 21）](https://github.com/my-hosted/DevEnv/releases/tag/v0.6.0)，面向受邀测试者，尚不属于稳定正式版。
+当前可下载的预览版本为 [`v0.7.0` Private Preview（Build 22）](https://github.com/my-hosted/DevEnv/releases/tag/v0.7.0)，面向受邀测试者，尚不属于稳定正式版。
 
 发布版要求 **macOS 15.0 及以上、Apple Silicon（arm64）**，不包含 Intel 构建。
 
-1. 从 [v0.6.0 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.6.0) 下载 `DevEnv-0.6.0-arm64.dmg` 和 `DevEnv-0.6.0-arm64.dmg.sha256`。
+1. 从 [v0.7.0 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.7.0) 下载 `DevEnv-0.7.0-arm64.dmg` 和 `DevEnv-0.7.0-arm64.dmg.sha256`。
 2. 将两个文件放在同一目录，在该目录打开终端并执行：
 
    ```bash
-   shasum -a 256 -c DevEnv-0.6.0-arm64.dmg.sha256
+   shasum -a 256 -c DevEnv-0.7.0-arm64.dmg.sha256
    ```
 
-   确认输出 `DevEnv-0.6.0-arm64.dmg: OK` 后再安装。
+   确认输出 `DevEnv-0.7.0-arm64.dmg: OK` 后再安装。
 3. 完全退出旧版 DevEnv，打开 DMG，将 `DevEnv.app` 拖入 `Applications`，然后启动。
 
 发布版使用 ad-hoc 签名，未使用 Developer ID 签名，也未经 Apple 公证。首次打开若被 Gatekeeper 阻止，请先尝试打开，再到“系统设置 → 隐私与安全性”确认打开；不要全局关闭 Gatekeeper 或递归移除隔离属性。
 
-DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可在菜单栏、应用菜单或设置页中点击「检查更新…」。发现新的预览版后，可在应用内直接下载 DMG 并校验 SHA-256，再打开安装包手动完成更新；DevEnv 不会自动替换已安装的 App。升级前建议备份 App 数据，并结束需要保留的工作后完全退出旧版；运行会话和终端输出不会跨 App 进程恢复。版本变更与已知限制见 [v0.6.0 Release Notes](docs/releases/v0.6.0.md)。
+DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可在菜单栏、应用菜单或设置页中点击「检查更新…」。发现新的预览版后，可在应用内直接下载 DMG 并校验 SHA-256，再打开安装包手动完成更新；DevEnv 不会自动替换已安装的 App。升级前建议备份 App 数据，并结束需要保留的工作后完全退出旧版；运行会话和终端输出不会跨 App 进程恢复。版本变更与已知限制见 [v0.7.0 Release Notes](docs/releases/v0.7.0.md)。
 
 ## 安全与使用边界
 

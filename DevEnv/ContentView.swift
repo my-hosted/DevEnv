@@ -41,6 +41,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) var scenePhase
     @AppStorage(AppAppearance.storageKey) var appAppearance = AppAppearance.load()
     @AppStorage(TerminalColorSchemePreference.storageKey) var terminalColorSchemePreference = TerminalColorSchemePreference.load()
+    @AppStorage(TerminalFontSettings.storageKey) var terminalFontSize = TerminalFontSettings.load()
     @ObservedObject var projectsModel: ProjectsViewModel
     @ObservedObject var runCoordinator: ProjectRunCoordinator
     @ObservedObject var localControlController: LocalControlController
@@ -49,15 +50,20 @@ struct ContentView: View {
     // T1 导航与终端舞台状态
     @State var selectedRoute: MainRoute = .terminalStage
     @State var terminalStageLayout: TerminalStageLayout = TerminalStageLayout.load()
-    @State var sidebarTreeFilter: SidebarTreeFilter = .all
+    @State var terminalGridScope: TerminalGridScope = TerminalGridScope.load()
+    @State var sidebarTreeFilter: SidebarTreeFilter = SidebarTreeFilter.load()
     @State var sidebarTreeSearchText = ""
+    @State var sidebarHighlightedConfigurationID: String?
     @State var collapsedWorkspaceIDs: Set<String> = []
     @State var columnVisibility: NavigationSplitViewVisibility = .all
     @State var isMainWindowFullScreen = false
 
-    // 阶段 2：四态槽位、Inspector 抽屉、账号速查与终端内日志搜索状态
+    // 阶段 2 / DEC-012：四态槽位、双屏拖拽比例、Inspector 抽屉、账号速查与终端内日志搜索状态
     @State var secondarySplitConfigurationID: String?
     @State var activeSplitSlot: TerminalSplitSlot = .primary
+    @State var terminalSplitPrimaryRatio: CGFloat = TerminalSplitRatio.defaultRatio
+    @State var terminalSplitResizeStartRatio: CGFloat?
+    @State var isTerminalSplitDividerHovering = false
     @State var directorStackOrder: [String] = []
     @State var isTerminalInspectorVisible = false
     @State var isShowingAccountQuickPopover = false
@@ -65,6 +71,9 @@ struct ContentView: View {
     @State var terminalSearchOwnerConfigurationID: String?
     @State var terminalSearchQuery = ""
     @State var terminalSearchCaseSensitive = false
+    @State var terminalSearchRegex = false
+    @State var terminalSearchWholeWord = false
+    @State var terminalSearchHasInvalidRegex = false
     @State var terminalSearchCurrentIndex = 0
     @State var terminalSearchTotalMatches = 0
 
@@ -75,6 +84,7 @@ struct ContentView: View {
     @State var settingsDraft = AutoRefreshSettings.load()
     @AppStorage(UpdateConfiguration.automaticCheckDefaultsKey) var autoCheckForUpdates = true
     @State var pendingRoute: MainRoute?
+    @State var pendingRouteWorkspaceID: String?
     @State var pendingTerminalFocus: (configuration: ProjectRunConfiguration, exitGridIfNeeded: Bool)?
     @State var isShowingSettingsExitConfirmation = false
     @State var usesForegroundRefreshInterval = NSApplication.shared.isActive
@@ -87,6 +97,7 @@ struct ContentView: View {
     @State var pendingProjectRemovalIDs: Set<String> = []
     @State var isConfirmingProjectStoreReset = false
     @State var selectedProjectID: String?
+    @State var projectDetailWidth: CGFloat? = ManagementSplitPaneLayout.projects.loadStoredDetailWidth()
     @State var projectSearchText = ""
     @State var activeRunsWorkspaceFilterID: String?
     @State var portOccupancyFilter: PortOccupancyFilter = .all
@@ -134,9 +145,7 @@ struct ContentView: View {
     // 运行配置与终端视图状态
     @State var selectedRunConfigurationID: String?
     @State var isRunDetailVisible = true
-    @State var runDetailWidth: CGFloat?
-    @State var runResizeStartWidth: CGFloat?
-    @State var isRunSplitterHovering = false
+    @State var runDetailWidth: CGFloat? = ManagementSplitPaneLayout.runConfigurations.loadStoredDetailWidth()
     @AppStorage("runTiledCardsPerRow") var runTiledCardsPerRow = 2
     @State var runTileOrder: [String] = []
     @State var draggingRunConfigurationID: String?
@@ -145,7 +154,6 @@ struct ContentView: View {
     @State var fullscreenRunConfigurationID: String?
     @State var runSearchText = ""
     @State var runStatusFilter = RunListStatusFilter.all
-    @State var runDetailTab = "终端"
 
     // 聚焦保护状态（禁止终端抢走输入框与中文 IME 焦点）
     @FocusState var sidebarSearchIsFocused: Bool
@@ -184,6 +192,12 @@ struct ContentView: View {
                 }
                 if let secID = secondarySplitConfigurationID, !idSet.contains(secID) {
                     secondarySplitConfigurationID = nil
+                }
+                if let fsID = fullscreenRunConfigurationID, !idSet.contains(fsID) {
+                    fullscreenRunConfigurationID = nil
+                    if terminalStageLayout == .grid {
+                        closeTerminalLogSearch()
+                    }
                 }
                 directorStackOrder.removeAll { !idSet.contains($0) }
                 if let configuration = editingRunConfiguration, !idSet.contains(configuration.id) {
@@ -260,6 +274,13 @@ struct ContentView: View {
                     preference,
                     appAppearance: appAppearance
                 )
+            }
+            .onChange(of: terminalFontSize, initial: true) { _, size in
+                runCoordinator.applyTerminalFontSize(size)
+            }
+            .onChange(of: runCoordinator.lastLaunchedEvent) { _, event in
+                guard let event else { return }
+                handleSilentAutoFocusForLaunchedConfiguration(event.configurationID)
             }
             .onChange(of: appColorScheme) { _, _ in
                 runCoordinator.applyTerminalColorSchemePreference(
@@ -352,6 +373,27 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: .devEnvFocusSearch)) { _ in
                 handleFocusSearchCommand()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvSearchNext)) { _ in
+                handleTerminalSearchStepCommand(forward: true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvSearchPrevious)) { _ in
+                handleTerminalSearchStepCommand(forward: false)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvTerminalFontZoomIn)) { _ in
+                handleTerminalFontZoomCommand(delta: TerminalFontSettings.step)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvTerminalFontZoomOut)) { _ in
+                handleTerminalFontZoomCommand(delta: -TerminalFontSettings.step)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvTerminalFontZoomReset)) { _ in
+                handleTerminalFontResetCommand()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvClearTerminal)) { _ in
+                handleClearTerminalCommand()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .devEnvScrollTerminalToBottom)) { _ in
+                handleScrollTerminalToBottomCommand()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .devEnvRefresh)) { _ in
                 handleRefreshCommand()
             }
@@ -397,31 +439,104 @@ struct ContentView: View {
         guard let rawAction = notification.userInfo?["action"] as? String,
               let action = DevEnvStatusBarAction(rawValue: rawAction) else { return }
         switch action {
+        case .focusTerminal:
+            handleDirectFocusTerminalNotification(notification)
         case .open:
             if let configurationID = notification.userInfo?["configurationID"] as? String,
-               selectWorkspaceForRun(configurationID) {
-                clearTerminalLogSearchState()
-                selectedRunConfigurationID = configurationID
+               let configuration = runCoordinator.runConfigurations().first(where: { $0.id == configurationID }) {
                 let detailTab = notification.userInfo?["detailTab"] as? String ?? "终端"
                 if detailTab == "详情" {
-                    isRunDetailVisible = true
-                    runDetailTab = "详情"
-                    selectRoute(.configurations)
+                    if selectWorkspaceForRun(configurationID) {
+                        clearTerminalLogSearchState()
+                        selectedRunConfigurationID = configurationID
+                        isRunDetailVisible = true
+                        selectRoute(.configurations)
+                    }
                 } else {
-                    setTerminalStageLayout(.single)
-                    selectRoute(.terminalStage)
+                    focusTerminal(configuration: configuration, exitGridIfNeeded: true)
+                    if notification.userInfo?["openInspector"] as? Bool == true {
+                        isTerminalInspectorVisible = true
+                    }
                 }
             }
         case .showRuns:
             selectRoute(.terminalStage)
+        case .openRoute:
+            if let rawRoute = notification.userInfo?["route"] as? String,
+               let route = MainRoute(rawValue: rawRoute) {
+                let workspaceID = notification.userInfo?["workspaceID"] as? String
+                requestRoute(route, workspaceID: workspaceID)
+            }
         }
+    }
+
+    private func handleDirectFocusTerminalNotification(_ notification: Notification) {
+        guard let configurationID = notification.userInfo?["configurationID"] as? String,
+              let configuration = runCoordinator.runConfigurations().first(where: { $0.id == configurationID }) else {
+            return
+        }
+        focusTerminal(configuration: configuration, exitGridIfNeeded: true)
+        if notification.userInfo?["openInspector"] as? Bool == true {
+            isTerminalInspectorVisible = true
+        }
+    }
+
+    /// DEC-001: A / REV-001：当 CLI/外部启动新服务且主窗口当前全部可见舞台槽位均处于空/未启动非异常态时，静默切入该终端（不抢占系统焦点）。
+    private func handleSilentAutoFocusForLaunchedConfiguration(_ configurationID: String) {
+        guard !hasBlockingModalSheet,
+              let launched = runCoordinator.runConfigurations().first(where: { $0.id == configurationID }) else {
+            return
+        }
+        let visibleIDs = visibleStageConfigurationIDs
+        let isLiveOrFailed: (String) -> Bool = { id in
+            guard let session = runCoordinator.session(for: id) else { return false }
+            return session.state.isLive || session.failureMessage != nil
+        }
+        let hasAnyLiveOrFailedVisible = visibleIDs.contains(where: isLiveOrFailed)
+        let fullscreenIsLiveOrFailed = fullscreenRunConfigurationID.map(isLiveOrFailed) ?? false
+
+        guard TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
+            selectedRoute: selectedRoute,
+            terminalStageLayout: terminalStageLayout,
+            visibleStageConfigurationIDs: visibleIDs,
+            hasAnyLiveOrFailedVisibleTerminal: hasAnyLiveOrFailedVisible,
+            fullscreenConfigurationID: fullscreenRunConfigurationID,
+            fullscreenIsLiveOrFailed: fullscreenIsLiveOrFailed,
+            launchedConfigurationID: configurationID
+        ) else {
+            return
+        }
+        applyTerminalFocus(configuration: launched, exitGridIfNeeded: false)
+    }
+
+    private var visibleStageConfigurationIDs: [String] {
+        switch terminalStageLayout {
+        case .single:
+            return [focusedTerminalConfiguration?.id].compactMap { $0 }
+        case .split:
+            let assignment = currentSplitAssignment
+            return [assignment.primaryID, assignment.secondaryID].compactMap { $0 }
+        case .director:
+            let assignment = currentDirectorAssignment
+            return [assignment.masterID].compactMap { $0 } + assignment.stackIDs
+        case .grid:
+            return stageGridConfigurations.map(\.id)
+        }
+    }
+
+    private var liveTerminalViewsByConfigurationID: [String: NSView] {
+        var views: [String: NSView] = [:]
+        for (configID, session) in runCoordinator.sessions where session.hasTerminal {
+            views[configID] = session.terminalView
+        }
+        return views
     }
 
     private func handleFocusSearchCommand() {
         guard !hasBlockingModalSheet else { return }
         switch selectedRoute {
         case .terminalStage:
-            if terminalStageLayout == .grid {
+            if terminalStageLayout == .grid, fullscreenRunConfigurationID == nil {
                 if columnVisibility == .detailOnly {
                     columnVisibility = .all
                 }
@@ -440,6 +555,74 @@ struct ContentView: View {
         }
     }
 
+    private func handleTerminalSearchStepCommand(forward: Bool) {
+        let hasTerminal = activeStageConfiguration
+            .flatMap { runCoordinator.session(for: $0.id)?.hasTerminal } ?? false
+        guard selectedRoute == .terminalStage,
+              !hasBlockingModalSheet,
+              TerminalStageSearchPolicy.canSearchTerminalLogs(
+                  layout: terminalStageLayout,
+                  fullscreenConfigurationID: fullscreenRunConfigurationID,
+                  hasTerminal: hasTerminal
+              ) else { return }
+        if !isTerminalSearchVisible {
+            openTerminalLogSearch()
+            return
+        }
+        performTerminalLogSearch(forward: forward)
+    }
+
+    private func handleTerminalFontZoomCommand(delta: Double) {
+        guard selectedRoute == .terminalStage, !hasBlockingModalSheet else { return }
+        let updated = delta > 0
+            ? TerminalFontSettings.zoomedIn(from: terminalFontSize)
+            : TerminalFontSettings.zoomedOut(from: terminalFontSize)
+        terminalFontSize = updated
+    }
+
+    private func handleTerminalFontResetCommand() {
+        guard selectedRoute == .terminalStage, !hasBlockingModalSheet else { return }
+        terminalFontSize = TerminalFontSettings.defaultSize
+    }
+
+    private func handleClearTerminalCommand() {
+        let firstResponder = NSApp.keyWindow?.firstResponder
+        guard selectedRoute == .terminalStage,
+              !hasBlockingModalSheet,
+              !isAnyTextInputFocused,
+              ProjectTerminalContainerView.shouldStealFocus(from: firstResponder),
+              let targetID = TerminalFocusedCommandTarget.resolveConfigurationID(
+                  firstResponder: firstResponder,
+                  terminalViewsByConfigurationID: liveTerminalViewsByConfigurationID,
+                  layout: terminalStageLayout,
+                  fullscreenConfigurationID: fullscreenRunConfigurationID,
+                  activeStageConfigurationID: activeStageConfiguration?.id
+              ),
+              runCoordinator.session(for: targetID)?.hasTerminal == true else { return }
+        if terminalSearchOwnerConfigurationID == targetID {
+            clearTerminalLogSearchState()
+        }
+        runCoordinator.clearTerminal(configurationID: targetID)
+    }
+
+    private func handleScrollTerminalToBottomCommand() {
+        let firstResponder = NSApp.keyWindow?.firstResponder
+        guard selectedRoute == .terminalStage,
+              !hasBlockingModalSheet,
+              !isAnyTextInputFocused,
+              ProjectTerminalContainerView.shouldStealFocus(from: firstResponder),
+              let targetID = TerminalFocusedCommandTarget.resolveConfigurationID(
+                  firstResponder: firstResponder,
+                  terminalViewsByConfigurationID: liveTerminalViewsByConfigurationID,
+                  layout: terminalStageLayout,
+                  fullscreenConfigurationID: fullscreenRunConfigurationID,
+                  activeStageConfigurationID: activeStageConfiguration?.id
+              ),
+              let session = runCoordinator.session(for: targetID),
+              session.hasTerminal else { return }
+        session.scrollToBottomAndUnlock()
+    }
+
     private func handleRefreshCommand() {
         guard !hasBlockingModalSheet else { return }
         refreshCurrentRoute()
@@ -449,6 +632,7 @@ struct ContentView: View {
         mainContentWithShortcuts
             .sheet(isPresented: $isShowingSettingsExitConfirmation, onDismiss: {
                 pendingRoute = nil
+                pendingRouteWorkspaceID = nil
                 pendingTerminalFocus = nil
             }) {
                 settingsExitConfirmation
@@ -760,14 +944,26 @@ struct ContentView: View {
         }
     }
 
-    func requestRoute(_ route: MainRoute) {
-        guard route != selectedRoute else { return }
-        if selectedRoute == .settings, settingsDraft != autoRefreshSettings {
-            pendingRoute = route
+    func requestRoute(_ route: MainRoute, workspaceID: String? = nil) {
+        let decision = RouteWorkspaceTransition.resolve(
+            currentRoute: selectedRoute,
+            hasUnsavedSettings: settingsDraft != autoRefreshSettings,
+            targetRoute: route,
+            targetWorkspaceID: workspaceID
+        )
+        switch decision {
+        case let .promptUnsavedSettings(pendingRoute, pendingWorkspaceID):
+            self.pendingRoute = pendingRoute
+            self.pendingRouteWorkspaceID = pendingWorkspaceID
             isShowingSettingsExitConfirmation = true
-            return
+        case let .applyImmediately(targetRoute, targetWorkspaceID, routeChanged):
+            if let targetWorkspaceID {
+                _ = projectsModel.selectWorkspace(targetWorkspaceID)
+            }
+            if routeChanged {
+                selectRoute(targetRoute)
+            }
         }
-        selectRoute(route)
     }
 
     func selectRoute(_ route: MainRoute) {

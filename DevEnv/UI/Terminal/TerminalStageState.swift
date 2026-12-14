@@ -15,6 +15,79 @@ struct TerminalDirectorAssignment: Equatable, Sendable {
     let stackIDs: [String]
 }
 
+/// 双屏模式左右分隔比例约束（DEC-012: A）。
+enum TerminalSplitRatio {
+    static let defaultRatio: CGFloat = 0.5
+    static let minRatio: CGFloat = 0.25
+    static let maxRatio: CGFloat = 0.75
+
+    static func clamped(_ ratio: CGFloat) -> CGFloat {
+        guard ratio.isFinite else { return defaultRatio }
+        return min(max(ratio, minRatio), maxRatio)
+    }
+}
+
+/// 终端舞台日志搜索准入策略（REV-002）：未全屏网格态不允许打开悬浮搜索或执行 `⌘G`/`⇧⌘G`，防止幽灵搜索态与高亮残留。
+enum TerminalStageSearchPolicy {
+    static func canSearchTerminalLogs(
+        layout: TerminalStageLayout,
+        fullscreenConfigurationID: String?,
+        hasTerminal: Bool
+    ) -> Bool {
+        guard hasTerminal else { return false }
+        if layout == .grid {
+            return fullscreenConfigurationID != nil
+        }
+        return true
+    }
+}
+
+/// 终端舞台全屏卡片 ID 生命周期校验策略（REV-002）：
+/// 按全局配置集合与当前网格可见卡片集合联合校验，跨工作区全屏不会因当前工作区配置变动被误踢出，
+/// 且当全屏卡片停止并移出当前网格列表时立即清零。
+enum TerminalGridFullscreenPolicy {
+    static func validatedFullscreenID(
+        _ fullscreenID: String?,
+        layout: TerminalStageLayout,
+        gridConfigurationIDs: [String],
+        allConfigurationIDs: Set<String>
+    ) -> String? {
+        guard let fullscreenID, allConfigurationIDs.contains(fullscreenID) else {
+            return nil
+        }
+        if layout == .grid {
+            return gridConfigurationIDs.contains(fullscreenID) ? fullscreenID : nil
+        }
+        return fullscreenID
+    }
+}
+
+/// 终端快捷键（`⌘K` / 菜单「滚至终端底部」）的目标会话解析策略（REV-003）：
+/// 1. 优先命中当前 `firstResponder` 所在的托管终端视图（支持未全屏网格卡片、双屏副槽、导播台副屏）；
+/// 2. 未命中具体终端视图时，未全屏网格态返回 `nil` 防止误操作旧焦点终端，其余布局回退至 `activeStageConfigurationID`。
+enum TerminalFocusedCommandTarget {
+    @MainActor
+    static func resolveConfigurationID(
+        firstResponder: NSResponder?,
+        terminalViewsByConfigurationID: [String: NSView],
+        layout: TerminalStageLayout,
+        fullscreenConfigurationID: String?,
+        activeStageConfigurationID: String?
+    ) -> String? {
+        if let responderView = firstResponder as? NSView {
+            for (configurationID, terminalView) in terminalViewsByConfigurationID {
+                if responderView === terminalView || responderView.isDescendant(of: terminalView) {
+                    return configurationID
+                }
+            }
+        }
+        if layout == .grid && fullscreenConfigurationID == nil {
+            return nil
+        }
+        return activeStageConfigurationID
+    }
+}
+
 /// 终端舞台独立「✕ 关闭终端」图标按钮显示策略（DEC-006）：
 /// `.ready` 态下主操作按钮本身已切换为「✕ 关闭」，不得再在同栏重复展示第二个「✕」关闭按钮。
 enum TerminalCloseButtonPolicy {
@@ -169,6 +242,45 @@ enum TerminalStageSlots {
         return TerminalDirectorAssignment(masterID: promotedID, stackIDs: deduped)
     }
 
+    /// 导播台副屏指定槽位换槽（DEC-012: A）：
+    /// - 若目标配置已在主屏，则原子互换主屏与该副屏；
+    /// - 若目标配置已在另一副屏槽位，则原子互换两个副屏；
+    /// - 否则将目标配置替换进该副屏槽位，严格保证全舞台零重复挂载。
+    static func assignDirectorStackSlot(
+        at index: Int,
+        configurationID: String,
+        current: TerminalDirectorAssignment
+    ) -> TerminalDirectorAssignment {
+        guard current.stackIDs.indices.contains(index) else { return current }
+        let existingAtSlot = current.stackIDs[index]
+        guard existingAtSlot != configurationID else { return current }
+
+        if configurationID == current.masterID {
+            var nextStack = current.stackIDs
+            // 主屏与该副屏原子互换：原副屏成为主屏，原主屏落入该副屏槽位
+            nextStack[index] = configurationID
+            return TerminalDirectorAssignment(masterID: existingAtSlot, stackIDs: nextStack)
+        }
+
+        var nextStack = current.stackIDs
+        if let otherIndex = nextStack.firstIndex(of: configurationID) {
+            nextStack[otherIndex] = existingAtSlot
+            nextStack[index] = configurationID
+        } else {
+            nextStack[index] = configurationID
+        }
+
+        var deduped: [String] = []
+        var seen: Set<String> = []
+        if let masterID = current.masterID {
+            seen.insert(masterID)
+        }
+        for id in nextStack where seen.insert(id).inserted {
+            deduped.append(id)
+        }
+        return TerminalDirectorAssignment(masterID: current.masterID, stackIDs: deduped)
+    }
+
     private static func prioritizedCandidates(
         excluding excluded: Set<String>,
         currentWorkspaceID: String,
@@ -198,17 +310,51 @@ enum TerminalStageSlots {
 
 /// 终端缓冲区日志搜索计数与索引循环辅助（纯逻辑，供悬浮搜索条与单测使用）。
 enum TerminalBufferSearchHelper {
+    struct MatchResult: Equatable, Sendable {
+        let count: Int
+        let hasInvalidRegex: Bool
+    }
+
     static func matchCount(in text: String, query: String, caseSensitive: Bool) -> Int {
-        guard !query.isEmpty, !text.isEmpty else { return 0 }
-        let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
-        var count = 0
-        var searchStart = text.startIndex
-        while searchStart < text.endIndex,
-              let range = text.range(of: query, options: options, range: searchStart ..< text.endIndex) {
-            count += 1
-            searchStart = range.upperBound
+        evaluateMatches(in: text, query: query, caseSensitive: caseSensitive, regex: false, wholeWord: false).count
+    }
+
+    static func evaluateMatches(
+        in text: String,
+        query: String,
+        caseSensitive: Bool,
+        regex: Bool,
+        wholeWord: Bool
+    ) -> MatchResult {
+        guard !query.isEmpty, !text.isEmpty else {
+            return MatchResult(count: 0, hasInvalidRegex: false)
         }
-        return count
+        if !regex && !wholeWord {
+            let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
+            var count = 0
+            var searchStart = text.startIndex
+            while searchStart < text.endIndex,
+                  let range = text.range(of: query, options: options, range: searchStart ..< text.endIndex) {
+                count += 1
+                searchStart = range.upperBound
+            }
+            return MatchResult(count: count, hasInvalidRegex: false)
+        }
+
+        let basePattern = regex ? query : NSRegularExpression.escapedPattern(for: query)
+        let pattern = wholeWord ? "\\b(?:\(basePattern))\\b" : basePattern
+        let options: NSRegularExpression.Options = caseSensitive ? [] : [.caseInsensitive]
+        guard let expression = try? NSRegularExpression(pattern: pattern, options: options) else {
+            return MatchResult(count: 0, hasInvalidRegex: true)
+        }
+        let range = NSRange(text.startIndex ..< text.endIndex, in: text)
+        let count = expression.numberOfMatches(in: text, options: [], range: range)
+        return MatchResult(count: count, hasInvalidRegex: false)
+    }
+
+    static func initialIndex(total: Int, newestFirst: Bool) -> Int {
+        guard total > 0 else { return 0 }
+        return newestFirst ? total : 1
     }
 
     static func stepIndex(current: Int, total: Int, forward: Bool) -> Int {
@@ -224,10 +370,13 @@ enum TerminalBufferSearchHelper {
     }
 }
 
-/// 悬浮在终端画布右上角的日志搜索条（对齐 t1-tree-focus.png）。
+/// 悬浮在终端画布右上角的日志搜索条（DEC-012: A，支持大小写、正则、整词与 ⌘G/⇧⌘G）。
 struct TerminalLogSearchBar: View {
     @Binding var query: String
     @Binding var caseSensitive: Bool
+    @Binding var useRegex: Bool
+    @Binding var wholeWord: Bool
+    let hasInvalidRegex: Bool
     let currentMatch: Int
     let totalMatches: Int
     let terminalColorScheme: ColorScheme
@@ -238,43 +387,53 @@ struct TerminalLogSearchBar: View {
     let onClose: () -> Void
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(hasInvalidRegex ? AppTheme.statusError : .secondary)
 
             TextField("搜索终端日志…", text: $query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, design: .monospaced))
-                .frame(width: 156)
+                .frame(width: 152)
                 .focused(isSearchFocused)
                 .onSubmit { onSubmitNext() }
                 .accessibilityLabel("搜索终端日志")
 
             Text(countLabel)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(totalMatches > 0 ? AppTheme.statusWarning : .secondary)
-                .frame(minWidth: 36, alignment: .trailing)
+                .foregroundStyle(hasInvalidRegex ? AppTheme.statusError : (totalMatches > 0 ? AppTheme.statusWarning : .secondary))
+                .frame(minWidth: 38, alignment: .trailing)
 
-            Button {
+            searchOptionToggle(
+                label: "Aa",
+                isActive: caseSensitive,
+                help: caseSensitive ? "区分大小写（已开启）" : "区分大小写（已关闭）",
+                accessibilityLabel: "切换区分大小写"
+            ) {
                 caseSensitive.toggle()
-            } label: {
-                Text("Aa")
-                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(caseSensitive ? AppTheme.accent : .secondary)
-                    .frame(width: 24, height: 22)
-                    .background(
-                        caseSensitive ? AppTheme.accent.opacity(0.18) : AppTheme.terminalControlFill,
-                        in: RoundedRectangle(cornerRadius: 5)
-                    )
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help(caseSensitive ? "区分大小写（已开启）" : "区分大小写（已关闭）")
-            .accessibilityLabel("切换区分大小写")
 
-            searchIconButton("chevron.up", help: "上一处匹配", disabled: query.isEmpty, action: onPrevious)
-            searchIconButton("chevron.down", help: "下一处匹配", disabled: query.isEmpty, action: onNext)
+            searchOptionToggle(
+                label: ".*",
+                isActive: useRegex,
+                help: useRegex ? "正则表达式（已开启）" : "正则表达式（已关闭）",
+                accessibilityLabel: "切换正则表达式搜索"
+            ) {
+                useRegex.toggle()
+            }
+
+            searchOptionToggle(
+                label: "W",
+                isActive: wholeWord,
+                help: wholeWord ? "整词匹配（已开启）" : "整词匹配（已关闭）",
+                accessibilityLabel: "切换整词匹配"
+            ) {
+                wholeWord.toggle()
+            }
+
+            searchIconButton("chevron.up", help: "上一处匹配 (⇧⌘G)", disabled: query.isEmpty || hasInvalidRegex, action: onPrevious)
+            searchIconButton("chevron.down", help: "下一处匹配 (⌘G)", disabled: query.isEmpty || hasInvalidRegex, action: onNext)
             searchIconButton("xmark", help: "关闭搜索 (Esc)", disabled: false, action: onClose)
         }
         .padding(.horizontal, 10)
@@ -282,7 +441,7 @@ struct TerminalLogSearchBar: View {
         .background(AppTheme.terminalHeader.opacity(0.96), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(AppTheme.accent.opacity(0.38))
+                .stroke(hasInvalidRegex ? AppTheme.statusError.opacity(0.65) : AppTheme.accent.opacity(0.38))
         }
         .shadow(
             color: .black.opacity(terminalColorScheme == .dark ? 0.42 : 0.14),
@@ -297,9 +456,34 @@ struct TerminalLogSearchBar: View {
 
     private var countLabel: String {
         if query.isEmpty { return "" }
+        if hasInvalidRegex { return "正则无效" }
         if totalMatches == 0 { return "0/0" }
         let displayedCurrent = max(1, min(currentMatch, totalMatches))
         return "\(displayedCurrent)/\(totalMatches)"
+    }
+
+    private func searchOptionToggle(
+        label: String,
+        isActive: Bool,
+        help: String,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(isActive ? AppTheme.accent : .secondary)
+                .frame(width: 24, height: 22)
+                .background(
+                    isActive ? AppTheme.accent.opacity(0.18) : AppTheme.terminalControlFill,
+                    in: RoundedRectangle(cornerRadius: 5)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     private func searchIconButton(
