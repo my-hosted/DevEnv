@@ -1438,6 +1438,58 @@ final class ProjectRunSession: ObservableObject, Identifiable {
     var ownedProcessIDs: Set<pid_t>? { engine.ownedProcessIDs }
     var physicalMemoryBytes: UInt64? { engine.physicalMemoryBytes }
     var recentOutputText: String { engine.recentOutputText() }
+    var hasPendingRunTransition: Bool { pendingLaunch != nil || pendingRestart != nil }
+    fileprivate(set) var currentRunOutputBaseline: String?
+
+    var currentRunOutputText: String {
+        Self.sliceOutputSinceBaseline(fullText: recentOutputText, baseline: currentRunOutputBaseline)
+    }
+
+    static func sliceOutputSinceBaseline(fullText: String, baseline: String?) -> String {
+        guard let baseline, !baseline.isEmpty else { return fullText }
+        if fullText == baseline { return "" }
+        if fullText.hasPrefix(baseline) {
+            var suffix = String(fullText.dropFirst(baseline.count))
+            if suffix.hasPrefix("\r\n") {
+                suffix.removeFirst(2)
+            } else if suffix.hasPrefix("\n") {
+                suffix.removeFirst()
+            }
+            return suffix
+        }
+        let baselineLines = baseline.components(separatedBy: "\n")
+        let fullLines = fullText.components(separatedBy: "\n")
+        if baselineLines.count > 1 {
+            let stablePrefix = Array(baselineLines.dropLast())
+            if fullLines.count >= stablePrefix.count,
+               Array(fullLines.prefix(stablePrefix.count)) == stablePrefix {
+                if fullLines.count >= baselineLines.count,
+                   fullLines[baselineLines.count - 1] == baselineLines.last {
+                    return fullLines.dropFirst(baselineLines.count).joined(separator: "\n")
+                }
+                return fullLines.dropFirst(stablePrefix.count).joined(separator: "\n")
+            }
+        } else if let firstBaseline = baselineLines.first, !firstBaseline.isEmpty {
+            if fullLines.first == firstBaseline {
+                return fullLines.dropFirst(1).joined(separator: "\n")
+            }
+        }
+        // Fallback when scrollback ring buffer has evicted earlier lines: match the longest trailing non-empty anchor.
+        let nonEmptyBaseline = baselineLines.filter { !$0.isEmpty }
+        let maxAnchor = min(5, nonEmptyBaseline.count)
+        if maxAnchor > 0 {
+            for anchorLength in stride(from: maxAnchor, through: 1, by: -1) {
+                let anchor = Array(nonEmptyBaseline.suffix(anchorLength))
+                guard fullLines.count >= anchorLength else { continue }
+                for startIndex in stride(from: fullLines.count - anchorLength, through: 0, by: -1) {
+                    if Array(fullLines[startIndex ..< (startIndex + anchorLength)]) == anchor {
+                        return fullLines.dropFirst(startIndex + anchorLength).joined(separator: "\n")
+                    }
+                }
+            }
+        }
+        return fullText
+    }
 
     fileprivate let engine: any ProjectRunProcessEngine
     fileprivate var pendingStopExitCode: Int32?
@@ -2609,6 +2661,7 @@ final class ProjectRunCoordinator: ObservableObject {
         session.activityID = session.pendingLaunch != nil ? session.currentExecution?.id ?? UUID() : UUID()
         session.isClosing = false
         session.removeAfterClose = false
+        session.currentRunOutputBaseline = nil
         session.state = .starting
         try session.engine.startShell(executable: shellProvider.defaultLoginShell(), workingDirectory: workingDirectory)
         session.hasTerminal = true
@@ -2627,7 +2680,9 @@ final class ProjectRunCoordinator: ObservableObject {
     }
 
     func clearTerminal(configurationID: String) {
-        sessions[configurationID]?.engine.clearTerminal()
+        guard let session = sessions[configurationID] else { return }
+        session.engine.clearTerminal()
+        session.currentRunOutputBaseline = ""
     }
 
     private func availabilityMessage(_ project: ProjectRecord) -> String? {
@@ -2722,6 +2777,7 @@ final class ProjectRunCoordinator: ObservableObject {
             session.failureMessage = nil
             session.failureAt = nil
             session.lastExitCode = nil
+            session.currentRunOutputBaseline = session.engine.recentOutputText()
             let script = ProjectRunCommandScript.compose(
                 command: request.command,
                 environmentInjection: request.environmentInjection

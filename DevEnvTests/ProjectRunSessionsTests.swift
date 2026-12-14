@@ -4681,6 +4681,42 @@ final class ProjectRunSessionsTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(120))
         XCTAssertEqual(factory.engines.count, countAfterTerminate, "应用退出后后台分批任务不得再拉起新 Shell")
     }
+
+    func testSliceOutputSinceBaselineHandlesPrefixPromptRewriteAndScrollbackEviction() {
+        // 1. Empty/nil baseline returns full text
+        XCTAssertEqual(ProjectRunSession.sliceOutputSinceBaseline(fullText: "hello\nworld", baseline: nil), "hello\nworld")
+        XCTAssertEqual(ProjectRunSession.sliceOutputSinceBaseline(fullText: "hello\nworld", baseline: ""), "hello\nworld")
+
+        // 2. Identical baseline returns empty string
+        XCTAssertEqual(ProjectRunSession.sliceOutputSinceBaseline(fullText: "run1", baseline: "run1"), "")
+
+        // 3. Exact prefix match strips prior output cleanly
+        XCTAssertEqual(
+            ProjectRunSession.sliceOutputSinceBaseline(fullText: "old-a\nold-b\nnew-1\nnew-2", baseline: "old-a\nold-b"),
+            "new-1\nnew-2"
+        )
+
+        // 4. Prompt line rewritten in place
+        XCTAssertEqual(
+            ProjectRunSession.sliceOutputSinceBaseline(fullText: "old-a\n$ npm run dev\nready", baseline: "old-a\n$ "),
+            "npm run dev\nready"
+        )
+
+        // 5. Scrollback eviction fallback matches trailing anchor lines
+        XCTAssertEqual(
+            ProjectRunSession.sliceOutputSinceBaseline(
+                fullText: "old-3\nold-4\nnew-a\nnew-b",
+                baseline: "old-1\nold-2\nold-3\nold-4"
+            ),
+            "new-a\nnew-b"
+        )
+
+        // 6. Full eviction returns entire buffer
+        XCTAssertEqual(
+            ProjectRunSession.sliceOutputSinceBaseline(fullText: "fresh-1\nfresh-2", baseline: "evicted-1\nevicted-2"),
+            "fresh-1\nfresh-2"
+        )
+    }
 }
 
 @MainActor

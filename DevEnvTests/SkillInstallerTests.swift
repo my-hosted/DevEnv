@@ -375,4 +375,43 @@ final class SkillInstallerTests: XCTestCase {
         XCTAssertEqual(afterUninstall.cliLink.state, .missing)
         XCTAssertTrue(FileManager.default.fileExists(atPath: siblingSkill.path))
     }
+
+    func testManagedRevisionBumpAutoUpgradesLegacyManagedSkillWithoutBreakingLocalEditProtection() throws {
+        let root = try makeFixtureRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+
+        let bundle = try makeBundledSkill(in: root, content: "---\nname: devenv\ndescription: rev2\n---\n# Rev2\n")
+        let installer = DevEnvSkillInstaller(
+            homeDirectory: home,
+            bundleSkillDirectory: bundle,
+            cliExecutableURL: nil,
+            bundledVersion: "0.6.0",
+            bundledBuild: "21"
+        )
+        _ = try installer.sync(force: false)
+
+        // Simulate legacy revision 1 metadata (omitting managedSkillRevision) with identical appVersion/appBuild/hashes
+        let metadataURL = home.appendingPathComponent(".agents/skills/devenv/.devenv-managed.json")
+        let rawObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: metadataURL)) as? [String: Any])
+        var legacyObj = rawObj
+        legacyObj.removeValue(forKey: "managedSkillRevision")
+        let legacyData = try JSONSerialization.data(withJSONObject: legacyObj, options: [.prettyPrinted, .sortedKeys])
+        try legacyData.write(to: metadataURL)
+
+        XCTAssertEqual(installer.inspect().primaryState, .updateAvailable, "缺少新托管 revision 的未修改目录应触发自动更新")
+        let upgraded = try installer.sync(force: false)
+        XCTAssertEqual(upgraded.primaryState, .upToDate)
+
+        // Now verify legacy metadata + local manual modification STILL protects user edits
+        try legacyData.write(to: metadataURL)
+        let skillFile = home.appendingPathComponent(".agents/skills/devenv/SKILL.md")
+        try Data("# Hand edited by user\n".utf8).write(to: skillFile)
+        XCTAssertEqual(installer.inspect().primaryState, .locallyModified)
+        let skipped = try installer.sync(force: false)
+        XCTAssertEqual(skipped.primaryState, .locallyModified)
+        XCTAssertEqual(try String(contentsOf: skillFile, encoding: .utf8), "# Hand edited by user\n")
+    }
 }

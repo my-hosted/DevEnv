@@ -465,6 +465,11 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         statusBarPanelModel.onClosePopover = { [weak self] in
             self?.closeStatusPopover()
         }
+        localControlController.onFocusTerminal = { [weak self] configurationID, openInspector in
+            guard let self else { return false }
+            self.focusTerminalInMainWindow(configurationID: configurationID, openInspector: openInspector)
+            return true
+        }
     }
 
     private func installStatusItem() {

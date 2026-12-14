@@ -1700,6 +1700,747 @@ final class LocalControlServerTests: XCTestCase {
         XCTAssertTrue(content.contains("ephemeral_configuration_rejected"))
         XCTAssertTrue(content.contains("config_limit_exceeded"))
         XCTAssertTrue(content.contains("devenv config update"))
+        // Task-CLISkill-003 additions
+        XCTAssertTrue(content.contains("~/Applications/DevEnv.app/Contents/Helpers/devenv"))
+        XCTAssertTrue(content.contains("devenv focus"))
+        XCTAssertTrue(content.contains("devenv open"))
+        XCTAssertTrue(content.contains("devenv wait"))
+        XCTAssertTrue(content.contains("devenv close"))
+        XCTAssertTrue(content.contains("devenv clear"))
+        XCTAssertTrue(content.contains("devenv config disable"))
+        XCTAssertTrue(content.contains("--since-current-run"))
+        XCTAssertTrue(content.contains("--grep"))
+        XCTAssertTrue(content.contains("--compact"))
+        XCTAssertTrue(content.contains("--wait-port"))
+        XCTAssertTrue(content.contains("--wait-log"))
+        XCTAssertTrue(content.contains("ambiguous_configuration"))
+        XCTAssertTrue(content.contains("configuration_session_live"))
+        XCTAssertTrue(content.contains("四态终端舞台"))
+        XCTAssertTrue(content.contains("Menu Bar"))
+    }
+
+    // MARK: - Task-CLISkill-003 Defect Fixes & DEC-001 / DEC-013 ~ DEC-018 Tests
+
+    @MainActor
+    func testPortOwnershipIgnoresNonLiveSessionsAndUsesDeterministicOrdering() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-livepid")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, engineBox) = makeModels(in: tempDir)
+
+        let cfg = try XCTUnwrap(projectsModel.createRunConfiguration(
+            name: "Reused PID Service",
+            command: "node server.js",
+            workingDirectory: tempDir.path
+        ))
+
+        let listener = PortListenerProcess(
+            processName: "external-postgres",
+            pid: 55123,
+            bindings: [ListenerBinding(address: "127.0.0.1", port: 15432, family: .ipv4)]
+        )
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanListeningPorts: { [listener] }
+        )
+
+        _ = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runStart.rawValue,
+            configurationID: cfg.id,
+            waitSeconds: 0.2
+        ))
+        let engine = try XCTUnwrap(engineBox.engines.first)
+        engine.ownedProcessIDs = [55123]
+
+        // Live session owns PID 55123
+        let livePorts = await handler.handle(LocalControlRequest(action: LocalControlAction.portsList.rawValue))
+        XCTAssertTrue(livePorts.ok)
+        XCTAssertEqual(livePorts.data?.ports?.liveListeners.first?.ownedByConfigurationID, cfg.id)
+
+        // Simulate shell exit (transitioning to non-live .exited) while stale PID remains cached in engine.ownedProcessIDs
+        engine.ownedProcessIDs = []
+        engine.onExit?(0)
+        engine.ownedProcessIDs = [55123]
+        let exitedSession = try XCTUnwrap(coordinator.session(for: cfg.id))
+        XCTAssertFalse(exitedSession.state.isLive)
+
+        let afterExitPorts = await handler.handle(LocalControlRequest(action: LocalControlAction.portsList.rawValue))
+        XCTAssertTrue(afterExitPorts.ok)
+        XCTAssertNil(
+            afterExitPorts.data?.ports?.liveListeners.first?.ownedByConfigurationID,
+            "已退出会话的残留 PID 绝不可误标为 DevEnv 托管端口"
+        )
+
+        let afterExitStatus = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.status.rawValue,
+            configurationID: cfg.id
+        ))
+        let item = try XCTUnwrap(afterExitStatus.data?.status?.configurations.first)
+        XCTAssertEqual(item.listeners, [])
+        XCTAssertNil(item.ownedProcessIDs)
+    }
+
+    @MainActor
+    func testStopWaitReadinessWaitPortLogEarlyExitAndLogsGrepSinceCurrentRun() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-wait")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, engineBox) = makeModels(in: tempDir)
+
+        final class PortHolder: @unchecked Sendable {
+            let lock = NSLock()
+            var listeners: [PortListenerProcess] = []
+            func set(_ items: [PortListenerProcess]) {
+                lock.lock(); listeners = items; lock.unlock()
+            }
+            func get() -> [PortListenerProcess] {
+                lock.lock(); defer { lock.unlock() }; return listeners
+            }
+        }
+        let portHolder = PortHolder()
+
+        let cfg = try XCTUnwrap(projectsModel.createRunConfiguration(
+            name: "Wait Target",
+            command: "node app.js --port 18080",
+            workingDirectory: tempDir.path,
+            webURL: "http://localhost:18080"
+        ))
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanListeningPorts: { portHolder.get() }
+        )
+
+        // 1. Start with --wait-port 18080 and --wait-log "ready" satisfied asynchronously
+        let startTask = Task { @MainActor in
+            await handler.handle(LocalControlRequest(
+                action: LocalControlAction.runStart.rawValue,
+                configurationID: cfg.id,
+                waitSeconds: 3.0,
+                waitPort: 18080,
+                waitLogPattern: "Server ready on :18080"
+            ))
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        let engine = try XCTUnwrap(engineBox.engines.first)
+        engine.ownedProcessIDs = [61001]
+        engine.outputText = "booting run 1\nServer ready on :18080\nINFO ok"
+        portHolder.set([
+            PortListenerProcess(
+                processName: "node",
+                pid: 61001,
+                bindings: [ListenerBinding(address: "127.0.0.1", port: 18080, family: .ipv4)]
+            ),
+        ])
+        let startResp = await startTask.value
+        XCTAssertTrue(startResp.ok)
+        XCTAssertEqual(startResp.data?.runAction?.waitSatisfied, true)
+        XCTAssertEqual(startResp.data?.runAction?.waitTimedOut, false)
+        XCTAssertEqual(startResp.data?.runAction?.matchedPort, 18080)
+
+        // 2. stop --wait actually waits for delayed interrupt completion
+        engine.deferInterruptCompletion = true
+        let stopStart = Date()
+        let stopTask = Task { @MainActor in
+            await handler.handle(LocalControlRequest(
+                action: LocalControlAction.runStop.rawValue,
+                configurationID: cfg.id,
+                waitSeconds: 3.0
+            ))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        engine.isShellReady = true
+        engine.onShellState?(true, 130)
+        let stopResp = await stopTask.value
+        XCTAssertTrue(stopResp.ok)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(stopStart), 0.25, "stop --wait 必须真实等待进程结束，而非硬编码 150ms 返回")
+        XCTAssertEqual(stopResp.data?.runAction?.waitSatisfied, true)
+        XCTAssertEqual(stopResp.data?.runAction?.configuration.sessionState, "ready")
+
+        // 3. Second run isolates --since-current-run logs and supports --grep regex
+        engine.deferInterruptCompletion = false
+        portHolder.set([])
+        _ = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runStart.rawValue,
+            configurationID: cfg.id,
+            waitSeconds: 0.1
+        ))
+        engine.outputText += "\nrun 2 booting\nERROR db failed\nWARN retry\nERROR timeout"
+
+        let fullLogs = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runLogs.rawValue,
+            configurationID: cfg.id
+        ))
+        XCTAssertTrue(fullLogs.data?.logs?.output.contains("booting run 1") == true)
+
+        let currentRunLogs = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runLogs.rawValue,
+            configurationID: cfg.id,
+            sinceCurrentRun: true
+        ))
+        XCTAssertTrue(currentRunLogs.ok)
+        XCTAssertEqual(currentRunLogs.data?.logs?.sinceCurrentRun, true)
+        XCTAssertFalse(currentRunLogs.data?.logs?.output.contains("booting run 1") == true)
+        XCTAssertTrue(currentRunLogs.data?.logs?.output.contains("run 2 booting") == true)
+
+        let grepLogs = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runLogs.rawValue,
+            configurationID: cfg.id,
+            tailLines: 10,
+            grepPattern: "^ERROR ",
+            sinceCurrentRun: true
+        ))
+        XCTAssertTrue(grepLogs.ok)
+        XCTAssertEqual(grepLogs.data?.logs?.matchedLines, 2)
+        XCTAssertEqual(grepLogs.data?.logs?.output, "ERROR db failed\nERROR timeout")
+
+        let badRegex = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runLogs.rawValue,
+            configurationID: cfg.id,
+            grepPattern: "[unclosed"
+        ))
+        XCTAssertFalse(badRegex.ok)
+        XCTAssertEqual(badRegex.error?.code, "invalid_argument")
+
+        // 4. devenv wait early-exits immediately when process crashes (does not burn 10s timeout)
+        let waitBegin = Date()
+        let waitTask = Task { @MainActor in
+            await handler.handle(LocalControlRequest(
+                action: LocalControlAction.runWait.rawValue,
+                configurationID: cfg.id,
+                waitSeconds: 10.0,
+                waitPort: 18080
+            ))
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        engine.isShellReady = true
+        engine.onShellState?(true, 1) // non-zero exit
+        let waitResp = await waitTask.value
+        XCTAssertLessThan(Date().timeIntervalSince(waitBegin), 3.0, "进程提前退出必须立即早退，不应空等 10 秒")
+        XCTAssertFalse(waitResp.ok)
+        XCTAssertEqual(waitResp.error?.code, "wait_failed")
+        XCTAssertEqual(waitResp.data?.runAction?.waitSatisfied, false)
+        XCTAssertEqual(waitResp.data?.runAction?.waitTimedOut, false)
+        XCTAssertEqual(waitResp.data?.runAction?.configuration.lastExitCode, 1)
+    }
+
+    @MainActor
+    func testConfigUpdateCompletenessRandomSuffixGuardAndDisableEnable() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-cfgupd")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projDir = tempDir.appendingPathComponent("svc", isDirectory: true)
+        try FileManager.default.createDirectory(at: projDir, withIntermediateDirectories: true)
+
+        let (projectsModel, coordinator, engineBox) = makeModels(in: tempDir)
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanListeningPorts: { [] }
+        )
+
+        let proj = try XCTUnwrap(projectsModel.addProject(path: projDir.path, workspaceID: projectsModel.document.selectedWorkspaceID))
+        let cfg = try XCTUnwrap(projectsModel.createRunConfiguration(
+            projectID: proj.id,
+            name: "API Service",
+            command: "npm run dev",
+            workingDirectory: ".",
+            webURL: "http://localhost:3000",
+            autoOpenWeb: true,
+            autoOpenWebDelaySeconds: 2
+        ))
+
+        // 1. config update rejects random ephemeral suffix on new name
+        let badRename = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configUpdate.rawValue,
+            configurationID: cfg.id,
+            name: "api-probe-fe253f2038"
+        ))
+        XCTAssertFalse(badRename.ok)
+        XCTAssertEqual(badRename.error?.code, "ephemeral_configuration_rejected")
+
+        // 2. config update supports --no-auto-open, --auto-open-delay, --clear-web-url, --clear-project, and rebind
+        let cleared = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configUpdate.rawValue,
+            configurationID: cfg.id,
+            clearWebURL: true,
+            clearProject: true,
+            autoOpenWeb: false,
+            autoOpenWebDelaySeconds: 7
+        ))
+        XCTAssertTrue(cleared.ok)
+        let clearedCfg = try XCTUnwrap(cleared.data?.configurationMutation?.configuration)
+        XCTAssertNil(clearedCfg.webURL)
+        XCTAssertNil(clearedCfg.projectID)
+        XCTAssertFalse(clearedCfg.autoOpenWeb)
+        XCTAssertEqual(clearedCfg.autoOpenWebDelaySeconds, 7)
+
+        let rebound = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configUpdate.rawValue,
+            projectPath: projDir.path,
+            configurationID: cfg.id
+        ))
+        XCTAssertTrue(rebound.ok)
+        XCTAssertEqual(rebound.data?.configurationMutation?.configuration.projectID, proj.id)
+        XCTAssertEqual(rebound.data?.configurationMutation?.configuration.hasInvalidProjectAssociation, false)
+
+        // 3. config disable blocks live session, succeeds once closed, blocks run.start with detailed reason, enable restores
+        _ = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runStart.rawValue,
+            configurationID: cfg.id,
+            waitSeconds: 0.2
+        ))
+        let disableWhileLive = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configDisable.rawValue,
+            configurationID: cfg.id
+        ))
+        XCTAssertFalse(disableWhileLive.ok)
+        XCTAssertEqual(disableWhileLive.error?.code, "configuration_session_live")
+
+        let engine = try XCTUnwrap(engineBox.engines.first)
+        engine.autoExitOnSighup = true
+        _ = await handler.handle(LocalControlRequest(action: LocalControlAction.runStop.rawValue, configurationID: cfg.id, waitSeconds: 1.0))
+        _ = await handler.handle(LocalControlRequest(action: LocalControlAction.runClose.rawValue, configurationID: cfg.id, waitSeconds: 1.0))
+
+        let disabled = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configDisable.rawValue,
+            configurationID: cfg.id
+        ))
+        XCTAssertTrue(disabled.ok)
+        XCTAssertEqual(disabled.data?.configurationMutation?.configuration.isEnabled, false)
+
+        let rejectedStart = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runStart.rawValue,
+            configurationID: cfg.id
+        ))
+        XCTAssertFalse(rejectedStart.ok)
+        XCTAssertEqual(rejectedStart.error?.code, "run_rejected")
+        XCTAssertEqual(rejectedStart.error?.reason, "configuration_disabled")
+
+        let enabled = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configEnable.rawValue,
+            configurationID: cfg.id
+        ))
+        XCTAssertTrue(enabled.ok)
+        XCTAssertEqual(enabled.data?.configurationMutation?.configuration.isEnabled, true)
+    }
+
+    @MainActor
+    func testRunFocusOpenCloseClearAndSilentStartContract() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-focus")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, engineBox) = makeModels(in: tempDir)
+
+        var focusedCalls: [(String, Bool)] = []
+        var openedURLs: [URL] = []
+
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanListeningPorts: { [] },
+            onFocusTerminal: { configID, inspector in
+                focusedCalls.append((configID, inspector))
+                return true
+            },
+            openURL: { url in
+                openedURLs.append(url)
+                return true
+            }
+        )
+
+        let webCfg = try XCTUnwrap(projectsModel.createRunConfiguration(
+            name: "Web App",
+            command: "npm run dev",
+            workingDirectory: tempDir.path,
+            webURL: "http://localhost:5173"
+        ))
+        let workerCfg = try XCTUnwrap(projectsModel.createRunConfiguration(
+            name: "Worker",
+            command: "node worker.js",
+            workingDirectory: tempDir.path
+        ))
+
+        // start/restart MUST remain silent (never invoke onFocusTerminal)
+        _ = await handler.handle(LocalControlRequest(action: LocalControlAction.runStart.rawValue, configurationID: webCfg.id, waitSeconds: 0.1))
+        _ = await handler.handle(LocalControlRequest(action: LocalControlAction.runRestart.rawValue, configurationID: webCfg.id, waitSeconds: 0.1))
+        XCTAssertTrue(focusedCalls.isEmpty, "start/restart 必须保持后台静默不抢焦点")
+
+        // Explicit focus calls callback with exact configurationID and openInspector
+        let focusResp = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runFocus.rawValue,
+            name: "Web App",
+            openInspector: true
+        ))
+        XCTAssertTrue(focusResp.ok)
+        XCTAssertEqual(focusedCalls.count, 1)
+        XCTAssertEqual(focusedCalls.first?.0, webCfg.id)
+        XCTAssertEqual(focusedCalls.first?.1, true)
+
+        // open opens configured URL and rejects config without webURL
+        let openResp = await handler.handle(LocalControlRequest(action: LocalControlAction.runOpen.rawValue, configurationID: webCfg.id))
+        XCTAssertTrue(openResp.ok)
+        XCTAssertEqual(openResp.data?.runAction?.openedURL, "http://localhost:5173")
+        XCTAssertEqual(openedURLs.map(\.absoluteString), ["http://localhost:5173"])
+
+        let openMissing = await handler.handle(LocalControlRequest(action: LocalControlAction.runOpen.rawValue, configurationID: workerCfg.id))
+        XCTAssertFalse(openMissing.ok)
+        XCTAssertEqual(openMissing.error?.code, "web_url_not_configured")
+
+        // clear resets terminal output
+        let engine = try XCTUnwrap(engineBox.engines.first)
+        engine.outputText = "line 1\nline 2"
+        let clearResp = await handler.handle(LocalControlRequest(action: LocalControlAction.runClear.rawValue, configurationID: webCfg.id))
+        XCTAssertTrue(clearResp.ok)
+        XCTAssertEqual(engine.outputText, "")
+
+        // close rejects running session without --force, allows after stop or with --force
+        let closeRunning = await handler.handle(LocalControlRequest(action: LocalControlAction.runClose.rawValue, configurationID: webCfg.id))
+        XCTAssertFalse(closeRunning.ok)
+        XCTAssertEqual(closeRunning.error?.code, "session_running")
+
+        engine.autoExitOnSighup = true
+        let closeForced = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runClose.rawValue,
+            configurationID: webCfg.id,
+            waitSeconds: 1.0,
+            force: true
+        ))
+        XCTAssertTrue(closeForced.ok)
+        XCTAssertNil(coordinator.session(for: webCfg.id))
+    }
+
+    @MainActor
+    func testAmbiguityFailClosedReuseWarningsMovesCompactStatusAndBatchGuardrail() async throws {
+        let tempDir = try makeShortTempDir(prefix: "devenv-dec16")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let repoDir = tempDir.appendingPathComponent("repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try Data("ref: refs/heads/feat/cli-v2\n".utf8).write(to: repoDir.appendingPathComponent(".git/HEAD"))
+
+        let (projectsModel, coordinator, _) = makeModels(in: tempDir)
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanListeningPorts: { [] }
+        )
+
+        // 1. Duplicate workspace names fail closed on status / workspace.create / project.add
+        let dup1 = try XCTUnwrap(projectsModel.createWorkspace(name: "SharedName", select: false))
+        let dup2 = try XCTUnwrap(projectsModel.createWorkspace(name: "SharedName", select: false))
+        let ambigStatus = await handler.handle(LocalControlRequest(action: LocalControlAction.status.rawValue, workspaceName: "SharedName"))
+        XCTAssertFalse(ambigStatus.ok)
+        XCTAssertEqual(ambigStatus.error?.code, "ambiguous_workspace")
+
+        // workspace rename resolves ambiguity
+        let renamedWS = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.workspaceRename.rawValue,
+            workspaceID: dup2.id,
+            name: "TargetWS"
+        ))
+        XCTAssertTrue(renamedWS.ok)
+        XCTAssertEqual(renamedWS.data?.workspaceMutation?.workspace.name, "TargetWS")
+
+        // 2. project add + reuse divergence warning + gitBranch + project rename + project move
+        let projAdd1 = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectAdd.rawValue,
+            workspaceID: dup1.id,
+            projectPath: repoDir.path,
+            title: "Original Title",
+            environmentInjectionCommand: "export A=1"
+        ))
+        XCTAssertTrue(projAdd1.ok)
+        let projID = try XCTUnwrap(projAdd1.data?.projectMutation?.project.id)
+        XCTAssertEqual(projAdd1.data?.projectMutation?.project.gitBranch, "feat/cli-v2")
+
+        let projReuseDiff = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectAdd.rawValue,
+            workspaceID: dup1.id,
+            projectPath: repoDir.path,
+            title: "Different Title",
+            environmentInjectionCommand: "export A=2"
+        ))
+        XCTAssertTrue(projReuseDiff.ok)
+        XCTAssertEqual(projReuseDiff.data?.projectMutation?.created, false)
+        XCTAssertEqual(projReuseDiff.data?.projectMutation?.warnings?.count, 2)
+        XCTAssertFalse(projReuseDiff.data?.projectMutation?.hints?.isEmpty ?? true)
+
+        let projRename = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectRename.rawValue,
+            projectID: projID,
+            title: "Renamed Repo"
+        ))
+        XCTAssertTrue(projRename.ok)
+        XCTAssertEqual(projRename.data?.projectMutation?.project.title, "Renamed Repo")
+
+        // 3. config create --start + reuse divergence warning + ambiguous_configuration
+        let cfgA = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            workspaceID: dup1.id,
+            projectID: projID,
+            name: "Dev",
+            command: "npm run dev -- --port 3100",
+            workingDirectory: ".",
+            webURL: "http://localhost:3100",
+            startAfterCreate: true,
+            waitSeconds: 0.2
+        ))
+        XCTAssertTrue(cfgA.ok)
+        XCTAssertEqual(cfgA.data?.configurationMutation?.created, true)
+        XCTAssertEqual(cfgA.data?.configurationMutation?.configuration.effectiveEnvironmentInjection, "export A=1")
+        XCTAssertEqual(cfgA.data?.runAction?.action, "start")
+        let cfgAID = try XCTUnwrap(cfgA.data?.configurationMutation?.configuration.id)
+
+        let cfgAReuseDiff = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            workspaceID: dup1.id,
+            projectID: projID,
+            name: "Dev",
+            command: "npm run dev -- --port 3999",
+            workingDirectory: "."
+        ))
+        XCTAssertTrue(cfgAReuseDiff.ok)
+        XCTAssertEqual(cfgAReuseDiff.data?.configurationMutation?.created, false)
+        XCTAssertFalse(cfgAReuseDiff.data?.configurationMutation?.warnings?.isEmpty ?? true)
+        XCTAssertFalse(cfgAReuseDiff.data?.configurationMutation?.hints?.isEmpty ?? true)
+
+        let cfgB = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configCreate.rawValue,
+            workspaceID: dup2.id,
+            name: "Dev",
+            command: "npm run dev -- --port 3200",
+            workingDirectory: tempDir.path
+        ))
+        XCTAssertTrue(cfgB.ok)
+
+        // Ambiguous config name across workspaces fails closed; disambiguates with --workspace
+        let ambigCfg = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runLogs.rawValue,
+            name: "Dev"
+        ))
+        XCTAssertFalse(ambigCfg.ok)
+        XCTAssertEqual(ambigCfg.error?.code, "ambiguous_configuration")
+
+        let disambigCfg = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runLogs.rawValue,
+            workspaceID: dup1.id,
+            name: "Dev"
+        ))
+        XCTAssertTrue(disambigCfg.ok)
+        XCTAssertEqual(disambigCfg.data?.logs?.configurationID, cfgAID)
+
+        // 4. status --compact + --state filtering
+        let compactRunning = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.status.rawValue,
+            stateFilter: ["running"],
+            compact: true
+        ))
+        XCTAssertTrue(compactRunning.ok)
+        XCTAssertEqual(compactRunning.data?.status?.configurations.map(\.id), [cfgAID])
+        XCTAssertEqual(compactRunning.data?.status?.workspaces.map(\.id), [dup1.id])
+
+        // 5. config move without related project invalidates association & reports warning
+        let moveCfg = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.configMove.rawValue,
+            targetWorkspaceID: dup2.id,
+            configurationID: cfgAID,
+            includeRelated: false
+        ))
+        XCTAssertTrue(moveCfg.ok)
+        XCTAssertEqual(moveCfg.data?.configurationMutation?.configuration.workspaceID, dup2.id)
+        XCTAssertEqual(moveCfg.data?.configurationMutation?.configuration.hasInvalidProjectAssociation, true)
+        XCTAssertFalse(moveCfg.data?.configurationMutation?.warnings?.isEmpty ?? true)
+
+        // 6. project move moves project to TargetWS
+        let moveProj = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.projectMove.rawValue,
+            targetWorkspaceID: dup2.id,
+            projectID: projID
+        ))
+        XCTAssertTrue(moveProj.ok)
+        XCTAssertEqual(moveProj.data?.projectMutation?.workspace.id, dup2.id)
+
+        // 7. Workspace batch start/stop >5 guardrail + per-item results
+        let batchWS = try XCTUnwrap(projectsModel.createWorkspace(name: "BatchWS", select: false))
+        for i in 1...6 {
+            _ = try XCTUnwrap(projectsModel.createRunConfiguration(
+                workspaceID: batchWS.id,
+                name: "Service \(i)",
+                command: "node svc\(i).js",
+                workingDirectory: tempDir.path
+            ))
+        }
+        let batchBlocked = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runBatchStart.rawValue,
+            workspaceID: batchWS.id
+        ))
+        XCTAssertFalse(batchBlocked.ok)
+        XCTAssertEqual(batchBlocked.error?.code, "confirmation_required")
+
+        let batchConfirmed = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runBatchStart.rawValue,
+            workspaceID: batchWS.id,
+            waitSeconds: 0.2,
+            confirmed: true
+        ))
+        XCTAssertTrue(batchConfirmed.ok)
+        XCTAssertEqual(batchConfirmed.data?.batchRun?.totalCount, 6)
+        XCTAssertEqual(batchConfirmed.data?.batchRun?.succeededCount, 6)
+        XCTAssertEqual(batchConfirmed.data?.batchRun?.results.count, 6)
+
+        let batchStopBlocked = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runBatchStop.rawValue,
+            workspaceID: batchWS.id
+        ))
+        XCTAssertFalse(batchStopBlocked.ok)
+        XCTAssertEqual(batchStopBlocked.error?.code, "confirmation_required")
+
+        let batchStopConfirmed = await handler.handle(LocalControlRequest(
+            action: LocalControlAction.runBatchStop.rawValue,
+            workspaceID: batchWS.id,
+            waitSeconds: 0.3,
+            confirmed: true
+        ))
+        XCTAssertTrue(batchStopConfirmed.ok)
+        XCTAssertEqual(batchStopConfirmed.data?.batchRun?.succeededCount, 6)
+    }
+
+    @MainActor
+    func testBundledCLIComprehensiveParsingHelpAndNewSubcommandsEndToEnd() async throws {
+        let testBundleURL = Bundle(for: Self.self).bundleURL
+        let appBundleURL = testBundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cliBinaryURL = appBundleURL.appendingPathComponent("Contents/Helpers/devenv")
+        guard FileManager.default.isExecutableFile(atPath: cliBinaryURL.path) else {
+            return XCTFail("未找到打包进 DevEnv.app 的 CLI 可执行文件：\(cliBinaryURL.path)")
+        }
+
+        let tempDir = try makeShortTempDir(prefix: "devenv-e2e2")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (projectsModel, coordinator, engineBox) = makeModels(in: tempDir)
+        let socketURL = tempDir.appendingPathComponent("e2e2.sock")
+
+        var focusedID: String?
+        var openedURL: String?
+        let handler = LocalControlRequestHandler(
+            projectsModel: projectsModel,
+            runCoordinator: coordinator,
+            scanListeningPorts: { [] },
+            canBindPort: { _ in true },
+            socketPathProvider: { socketURL.path },
+            onFocusTerminal: { id, _ in focusedID = id; return true },
+            openURL: { url in openedURL = url.absoluteString; return true }
+        )
+        let server = LocalControlUnixSocketServer(socketURL: socketURL) { request in
+            await handler.handle(request)
+        }
+        try server.start()
+        defer { server.stop() }
+
+        let socketPath = socketURL.path
+        func runCLI(_ arguments: [String]) async throws -> (status: Int32, stdout: String, stderr: String) {
+            try await Task.detached {
+                let process = Process()
+                process.executableURL = cliBinaryURL
+                process.arguments = arguments
+                var env = ProcessInfo.processInfo.environment
+                env["DEVENV_SOCKET"] = socketPath
+                env["DEVENV_NO_LAUNCH"] = "1"
+                process.environment = env
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                process.standardOutput = outPipe
+                process.standardError = errPipe
+                try process.run()
+                process.waitUntilExit()
+                let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                return (process.terminationStatus, stdout, stderr)
+            }.value
+        }
+
+        // 1. Subcommand --help prints specific help & exits 0
+        let startHelp = try await runCLI(["start", "--help"])
+        XCTAssertEqual(startHelp.status, 0)
+        XCTAssertTrue(startHelp.stdout.contains("--wait-port"))
+        XCTAssertTrue(startHelp.stdout.contains("--wait-log"))
+
+        // 2. Invalid numeric arguments MUST fail with exit code 2 (never silently nil)
+        for badArgs in [
+            ["logs", "cfg-x", "--tail", "abc"],
+            ["start", "cfg-x", "--wait", "-1"],
+            ["port", "find", "--prefer", "99999"],
+            ["port", "find", "--exclude", "3000,nope"],
+            ["config", "update", "--id", "cfg-x", "--auto-open-delay=99"],
+        ] {
+            let res = try await runCLI(badArgs)
+            XCTAssertEqual(res.status, 2, "非法数值参数必须报错退出 2：\(badArgs) -> \(res.stdout) \(res.stderr)")
+        }
+
+        // 3. --flag=value AND --command containing "--help" does NOT trigger CLI help
+        let wsCreate = try await runCLI(["workspace", "create", "--name=CLI Suite", "--json"])
+        XCTAssertEqual(wsCreate.status, 0, wsCreate.stderr)
+        let wsID = try XCTUnwrap(LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(wsCreate.stdout.utf8)).data?.workspaceMutation?.workspace.id)
+
+        let cfgCreate = try await runCLI([
+            "config", "create",
+            "--workspace=\(wsID)",
+            "--name=Help Value Test",
+            "--command=vite --help",
+            "--cwd=\(tempDir.path)",
+            "--web-url=http://localhost:5179",
+            "--auto-open",
+            "--auto-open-delay=4",
+            "--start",
+            "--wait=0.2",
+            "--json",
+        ])
+        XCTAssertEqual(cfgCreate.status, 0, cfgCreate.stderr)
+        let cfgDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(cfgCreate.stdout.utf8))
+        let cfgID = try XCTUnwrap(cfgDecoded.data?.configurationMutation?.configuration.id)
+        XCTAssertEqual(cfgDecoded.data?.configurationMutation?.configuration.command, "vite --help")
+        XCTAssertEqual(cfgDecoded.data?.configurationMutation?.configuration.autoOpenWebDelaySeconds, 4)
+        XCTAssertEqual(cfgDecoded.data?.runAction?.action, "start")
+
+        // 4. focus / open / logs --grep --since-current-run / clear / stop --wait / close / disable / enable
+        let focusCLI = try await runCLI(["focus", "--workspace=\(wsID)", "--name=Help Value Test", "--json"])
+        XCTAssertEqual(focusCLI.status, 0, focusCLI.stderr)
+        XCTAssertEqual(focusedID, cfgID)
+
+        let openCLI = try await runCLI(["open", cfgID, "--json"])
+        XCTAssertEqual(openCLI.status, 0, openCLI.stderr)
+        XCTAssertEqual(openedURL, "http://localhost:5179")
+
+        let engine = try XCTUnwrap(engineBox.engines.first)
+        engine.outputText = "alpha\nMATCH_ME 123\nbeta"
+        let grepCLI = try await runCLI(["logs", cfgID, "--grep=MATCH_ME", "--since-current-run", "--tail=5", "--json"])
+        XCTAssertEqual(grepCLI.status, 0, grepCLI.stderr)
+        let grepDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(grepCLI.stdout.utf8))
+        XCTAssertEqual(grepDecoded.data?.logs?.output, "MATCH_ME 123")
+        XCTAssertEqual(grepDecoded.data?.logs?.matchedLines, 1)
+
+        let clearCLI = try await runCLI(["clear", cfgID, "--json"])
+        XCTAssertEqual(clearCLI.status, 0, clearCLI.stderr)
+        XCTAssertEqual(engine.outputText, "")
+
+        engine.autoExitOnSighup = true
+        let stopCLI = try await runCLI(["stop", cfgID, "--wait=1", "--json"])
+        XCTAssertEqual(stopCLI.status, 0, stopCLI.stderr)
+        let closeCLI = try await runCLI(["close", cfgID, "--json"])
+        XCTAssertEqual(closeCLI.status, 0, closeCLI.stderr)
+
+        let disableCLI = try await runCLI(["config", "disable", cfgID, "--json"])
+        XCTAssertEqual(disableCLI.status, 0, disableCLI.stderr)
+        let enableCLI = try await runCLI(["config", "enable", cfgID, "--json"])
+        XCTAssertEqual(enableCLI.status, 0, enableCLI.stderr)
+
+        let updateCLI = try await runCLI(["config", "update", "--id=\(cfgID)", "--clear-web-url", "--no-auto-open", "--json"])
+        XCTAssertEqual(updateCLI.status, 0, updateCLI.stderr)
+        let updatedDecoded = try LocalControlSocketIO.makeDecoder().decode(LocalControlResponse.self, from: Data(updateCLI.stdout.utf8))
+        XCTAssertNil(updatedDecoded.data?.configurationMutation?.configuration.webURL)
+        XCTAssertEqual(updatedDecoded.data?.configurationMutation?.configuration.autoOpenWeb, false)
+
+        // 5. status --compact --json & project list
+        let compactCLI = try await runCLI(["status", "--workspace=\(wsID)", "--compact", "--json"])
+        XCTAssertEqual(compactCLI.status, 0, compactCLI.stderr)
+        let projListCLI = try await runCLI(["project", "list", "--workspace=\(wsID)", "--json"])
+        XCTAssertEqual(projListCLI.status, 0, projListCLI.stderr)
     }
 }
 
@@ -1722,6 +2463,8 @@ private final class FakeControlProcessEngine: ProjectRunProcessEngine {
     var outputText = ""
     var interruptCalled = false
     var executeCount = 0
+    var deferInterruptCompletion = false
+    var autoExitOnSighup = false
 
     func startShell(executable _: String, workingDirectory _: String) throws {
         isShellReady = true
@@ -1736,14 +2479,22 @@ private final class FakeControlProcessEngine: ProjectRunProcessEngine {
 
     func interrupt() -> Bool {
         interruptCalled = true
-        isShellReady = true
-        onShellState?(true, 130)
+        if !deferInterruptCompletion {
+            isShellReady = true
+            onShellState?(true, 130)
+        }
         return true
     }
 
     func start(executable _: String, arguments _: [String], loginName _: String, workingDirectory _: String) throws {}
     func clearTerminal() { outputText = "" }
-    func signalProcessGroups(_: Int32) -> Bool { true }
+    func signalProcessGroups(_ signal: Int32) -> Bool {
+        if autoExitOnSighup && signal == SIGHUP {
+            ownedProcessIDs = []
+            onExit?(0)
+        }
+        return true
+    }
     func recentOutputText() -> String { outputText }
 }
 
