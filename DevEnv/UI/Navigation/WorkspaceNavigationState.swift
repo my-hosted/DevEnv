@@ -116,16 +116,89 @@ enum TerminalStageLayout: String, CaseIterable, Sendable {
     }
 }
 
+/// 网格模式展示作用域（DEC-012: A）：默认展示「跨工作区活跃终端」，支持一键切回「当前工作区全部」。
+enum TerminalGridScope: String, CaseIterable, Sendable {
+    case crossWorkspaceActive
+    case currentWorkspaceAll
+
+    static let storageKey = "terminalGridScope"
+
+    var title: String {
+        switch self {
+        case .crossWorkspaceActive: "全部活跃"
+        case .currentWorkspaceAll: "当前工作区"
+        }
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: storageKey).flatMap(Self.init(rawValue:)) ?? .crossWorkspaceActive
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.storageKey)
+    }
+}
+
 /// 左侧工作区服务树筛选模式。
 enum SidebarTreeFilter: String, CaseIterable, Sendable {
     case active
     case all
+
+    static let storageKey = "sidebarTreeFilter"
 
     var title: String {
         switch self {
         case .active: "活跃终端"
         case .all: "全部"
         }
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: storageKey).flatMap(Self.init(rawValue:)) ?? .all
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.storageKey)
+    }
+}
+
+/// 左侧栏 `⌘P` 快速定位搜索的键盘导航状态机（DEC-012: A）。
+enum SidebarKeyboardNavigator {
+    static func stepSelection(currentID: String?, in orderedIDs: [String], delta: Int) -> String? {
+        guard !orderedIDs.isEmpty else { return nil }
+        guard let currentID, let currentIndex = orderedIDs.firstIndex(of: currentID) else {
+            return delta >= 0 ? orderedIDs.first : orderedIDs.last
+        }
+        let count = orderedIDs.count
+        let nextIndex = (currentIndex + delta % count + count) % count
+        return orderedIDs[nextIndex]
+    }
+
+    static func resolvedEnterTarget(highlightedID: String?, in orderedIDs: [String]) -> String? {
+        if let highlightedID, orderedIDs.contains(highlightedID) {
+            return highlightedID
+        }
+        return orderedIDs.first
+    }
+}
+
+/// 主窗口后台静默承接新启动会话的策略（DEC-001: A）：
+/// 当 CLI/外部触发启动新服务时，仅当主窗口当前停留在终端舞台且聚焦画布处于空/未启动非异常态时静默切入，
+/// 绝不打断用户正在查看的活跃/异常终端或管理页。
+enum TerminalAutoFocusOnLaunchPolicy {
+    static func shouldSilentlyFocusLaunchedTerminal(
+        selectedRoute: MainRoute,
+        focusedConfigurationID: String?,
+        focusedSessionState: ProjectRunSessionState,
+        focusedHasFailure: Bool,
+        launchedConfigurationID: String
+    ) -> Bool {
+        guard selectedRoute == .terminalStage else { return false }
+        guard let focusedConfigurationID else { return true }
+        if focusedConfigurationID == launchedConfigurationID {
+            return false
+        }
+        return !focusedSessionState.isLive && !focusedHasFailure
     }
 }
 

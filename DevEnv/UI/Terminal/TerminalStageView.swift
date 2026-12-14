@@ -48,7 +48,7 @@ extension ContentView {
         )
     }
 
-    /// 当前用于 Inspector 抽屉、日志搜索与账号速查的激活配置（双屏模式下跟随当前激活窗格）。
+    /// 当前用于 Inspector 抽屉、日志搜索与账号速查的激活配置（双屏跟随当前激活窗格，网格放大态跟随全屏卡片）。
     var activeStageConfiguration: ProjectRunConfiguration? {
         let allConfigs = runCoordinator.runConfigurations()
         switch terminalStageLayout {
@@ -60,7 +60,13 @@ extension ContentView {
             return targetID.flatMap { id in allConfigs.first { $0.id == id } }
         case .director:
             return currentDirectorAssignment.masterID.flatMap { id in allConfigs.first { $0.id == id } }
-        case .single, .grid:
+        case .grid:
+            if let fullscreenID = fullscreenRunConfigurationID,
+               let zoomed = allConfigs.first(where: { $0.id == fullscreenID }) {
+                return zoomed
+            }
+            return focusedTerminalConfiguration
+        case .single:
             return focusedTerminalConfiguration
         }
     }
@@ -80,12 +86,17 @@ extension ContentView {
         )
     }
 
-    /// 网格模式下展示的配置集合（优先展示当前工作区所有配置，按用户拖拽顺序排列）。
+    /// 网格模式下展示的配置集合（DEC-012: A）：默认展示跨工作区全部活跃/异常终端，可一键切回当前工作区全部配置。
     var stageGridConfigurations: [ProjectRunConfiguration] {
-        let base = runCoordinator.activeConfigurationsFirst(
-            runCoordinator.runConfigurations(workspaceID: projectsModel.currentWorkspace.id)
-        )
-        return RunTileOrder.arrange(base, storedOrder: runTileOrder)
+        switch terminalGridScope {
+        case .crossWorkspaceActive:
+            return crossWorkspaceActiveSessionItems.map(\.configuration)
+        case .currentWorkspaceAll:
+            let base = runCoordinator.activeConfigurationsFirst(
+                runCoordinator.runConfigurations(workspaceID: projectsModel.currentWorkspace.id)
+            )
+            return RunTileOrder.arrange(base, storedOrder: runTileOrder)
+        }
     }
 
     private func isConfigurationLiveOrFailed(_ configurationID: String) -> Bool {
@@ -156,10 +167,24 @@ extension ContentView {
             }
         }
         .onChange(of: terminalSearchQuery) { _, _ in
-            performTerminalLogSearch(forward: true, resetIndex: true)
+            performTerminalLogSearch(forward: false, resetIndex: true)
         }
         .onChange(of: terminalSearchCaseSensitive) { _, _ in
-            performTerminalLogSearch(forward: true, resetIndex: true)
+            performTerminalLogSearch(forward: false, resetIndex: true)
+        }
+        .onChange(of: terminalSearchRegex) { _, _ in
+            performTerminalLogSearch(forward: false, resetIndex: true)
+        }
+        .onChange(of: terminalSearchWholeWord) { _, _ in
+            performTerminalLogSearch(forward: false, resetIndex: true)
+        }
+        .onChange(of: fullscreenRunConfigurationID) { _, newValue in
+            if terminalStageLayout == .grid {
+                clearOwnerSearchHighlightsIfNeeded(excluding: newValue)
+                if newValue == nil {
+                    closeTerminalLogSearch()
+                }
+            }
         }
         .onChange(of: terminalStageLayout) { _, newLayout in
             fullscreenRunConfigurationID = nil
@@ -169,7 +194,7 @@ extension ContentView {
                 if let active = activeStageConfiguration,
                    runCoordinator.session(for: active.id)?.hasTerminal == true {
                     clearOwnerSearchHighlightsIfNeeded(excluding: active.id)
-                    performTerminalLogSearch(forward: true, resetIndex: true)
+                    performTerminalLogSearch(forward: false, resetIndex: true)
                 } else {
                     closeTerminalLogSearch()
                 }
@@ -181,7 +206,7 @@ extension ContentView {
             clearOwnerSearchHighlightsIfNeeded(excluding: nextID)
             if isTerminalSearchVisible {
                 if let nextID, runCoordinator.session(for: nextID)?.hasTerminal == true {
-                    performTerminalLogSearch(forward: true, resetIndex: true)
+                    performTerminalLogSearch(forward: false, resetIndex: true)
                 } else {
                     closeTerminalLogSearch()
                 }
@@ -212,7 +237,7 @@ extension ContentView {
         terminalSearchOwnerConfigurationID = config.id
         isTerminalSearchVisible = true
         if !terminalSearchQuery.isEmpty {
-            performTerminalLogSearch(forward: true, resetIndex: true)
+            performTerminalLogSearch(forward: false, resetIndex: true)
         }
         DispatchQueue.main.async {
             terminalSearchIsFocused = true
@@ -228,6 +253,7 @@ extension ContentView {
         terminalSearchOwnerConfigurationID = nil
         isTerminalSearchVisible = false
         terminalSearchIsFocused = false
+        terminalSearchHasInvalidRegex = false
         terminalSearchCurrentIndex = 0
         terminalSearchTotalMatches = 0
     }
@@ -236,6 +262,7 @@ extension ContentView {
         if isTerminalSearchVisible || terminalSearchOwnerConfigurationID != nil {
             closeTerminalLogSearch()
         } else {
+            terminalSearchHasInvalidRegex = false
             terminalSearchCurrentIndex = 0
             terminalSearchTotalMatches = 0
         }
@@ -247,6 +274,7 @@ extension ContentView {
               session.hasTerminal,
               let terminal = session.terminalView as? AdaptiveProjectRunTerminalView else {
             clearOwnerSearchHighlightsIfNeeded()
+            terminalSearchHasInvalidRegex = false
             terminalSearchTotalMatches = 0
             terminalSearchCurrentIndex = 0
             return
@@ -256,26 +284,47 @@ extension ContentView {
         let query = terminalSearchQuery
         guard !query.isEmpty else {
             terminal.clearLogSearch()
+            terminalSearchHasInvalidRegex = false
             terminalSearchTotalMatches = 0
             terminalSearchCurrentIndex = 0
             return
         }
         let bufferText = terminal.copyableBufferText()
-        let total = TerminalBufferSearchHelper.matchCount(
+        let evaluation = TerminalBufferSearchHelper.evaluateMatches(
             in: bufferText,
             query: query,
-            caseSensitive: terminalSearchCaseSensitive
+            caseSensitive: terminalSearchCaseSensitive,
+            regex: terminalSearchRegex,
+            wholeWord: terminalSearchWholeWord
         )
+        terminalSearchHasInvalidRegex = evaluation.hasInvalidRegex
+        if evaluation.hasInvalidRegex {
+            terminal.clearLogSearch()
+            terminalSearchTotalMatches = 0
+            terminalSearchCurrentIndex = 0
+            return
+        }
+        let total = evaluation.count
         terminalSearchTotalMatches = total
         if resetIndex {
             terminal.clearLogSearch()
         }
         let found = forward
-            ? terminal.searchNext(query, caseSensitive: terminalSearchCaseSensitive)
-            : terminal.searchPrevious(query, caseSensitive: terminalSearchCaseSensitive)
+            ? terminal.searchNext(
+                query,
+                caseSensitive: terminalSearchCaseSensitive,
+                regex: terminalSearchRegex,
+                wholeWord: terminalSearchWholeWord
+            )
+            : terminal.searchPrevious(
+                query,
+                caseSensitive: terminalSearchCaseSensitive,
+                regex: terminalSearchRegex,
+                wholeWord: terminalSearchWholeWord
+            )
         if found && total > 0 {
             terminalSearchCurrentIndex = resetIndex
-                ? 1
+                ? TerminalBufferSearchHelper.initialIndex(total: total, newestFirst: !forward)
                 : TerminalBufferSearchHelper.stepIndex(
                     current: terminalSearchCurrentIndex,
                     total: total,
@@ -341,7 +390,6 @@ extension ContentView {
         let project = configuration.associatedProject(in: projectsModel.records)
         let session = runCoordinator.session(for: configuration.id)
         let state = session?.state ?? .inactive
-        let terminal = session?.terminalView as? AdaptiveProjectRunTerminalView
         let hasOutput = session?.hasTerminal == true
         let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
         let canStart = state.canStart && configuration.isEnabled && !projectUnavailable
@@ -418,37 +466,8 @@ extension ContentView {
                 // 🔑 账号速查 Popover
                 stageAccountQuickButton(forWorkspaceID: configuration.workspaceID)
 
-                stageHeaderIconButton(
-                    systemImage: "doc.on.doc",
-                    help: "复制全部终端输出（有选中内容时复制选中）",
-                    accessibilityLabel: "复制终端输出",
-                    disabled: !hasOutput || terminal == nil
-                ) {
-                    copyTerminalOutput(terminal)
-                }
-
-                stageHeaderIconButton(
-                    systemImage: "trash",
-                    help: "清空终端输出",
-                    accessibilityLabel: "清空终端输出",
-                    disabled: !hasOutput
-                ) {
-                    runCoordinator.clearTerminal(configurationID: configuration.id)
-                }
-
-                if TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: hasOutput, state: state) {
-                    stageHeaderIconButton(
-                        systemImage: "xmark",
-                        help: "关闭终端会话",
-                        accessibilityLabel: "关闭终端会话",
-                        disabled: false
-                    ) {
-                        clearTerminalLogSearchState()
-                        runCoordinator.closeTerminal(configurationID: configuration.id)
-                    }
-                }
-
-                stageMoreActionsMenu(configuration)
+                // 低频终端维护动作（复制输出 / 清空 ⌘K / 关闭终端 / 字体缩放）与配置操作统一收进 ⋯（DEC-011: A）
+                stageMoreActionsMenu(configuration, includeTerminalActions: true)
 
                 stageInspectorToggleButton
 
@@ -491,24 +510,38 @@ extension ContentView {
                         )
                         .onExitCommand { fullscreenRunConfigurationID = nil }
                     } else if let secondary {
-                        HStack(spacing: 1) {
-                            splitPaneCard(
-                                configuration: primary,
-                                slot: .primary,
-                                isFocusedPane: activeSplitSlot == .primary,
-                                isZoomed: false,
-                                assignment: assignment
-                            )
-                            Rectangle()
-                                .fill(AppTheme.accent.opacity(0.24))
-                                .frame(width: 1)
-                            splitPaneCard(
-                                configuration: secondary,
-                                slot: .secondary,
-                                isFocusedPane: activeSplitSlot == .secondary,
-                                isZoomed: false,
-                                assignment: assignment
-                            )
+                        GeometryReader { geometry in
+                            let dividerWidth: CGFloat = 6
+                            let usableWidth = max(geometry.size.width - dividerWidth, 0)
+                            let ratio = TerminalSplitRatio.clamped(terminalSplitPrimaryRatio)
+                            let primaryWidth = usableWidth * ratio
+                            let secondaryWidth = max(0, usableWidth - primaryWidth)
+
+                            HStack(spacing: 0) {
+                                splitPaneCard(
+                                    configuration: primary,
+                                    slot: .primary,
+                                    isFocusedPane: activeSplitSlot == .primary,
+                                    isZoomed: false,
+                                    assignment: assignment
+                                )
+                                .frame(width: primaryWidth)
+                                .frame(maxHeight: .infinity)
+
+                                terminalSplitHandle(usableWidth: usableWidth)
+                                    .frame(width: dividerWidth)
+                                    .frame(maxHeight: .infinity)
+
+                                splitPaneCard(
+                                    configuration: secondary,
+                                    slot: .secondary,
+                                    isFocusedPane: activeSplitSlot == .secondary,
+                                    isZoomed: false,
+                                    assignment: assignment
+                                )
+                                .frame(width: secondaryWidth)
+                                .frame(maxHeight: .infinity)
+                            }
                         }
                         .background(AppTheme.terminalCanvas)
                         .environment(\.colorScheme, resolvedTerminalColorScheme)
@@ -798,8 +831,8 @@ extension ContentView {
 
                             if hasStack {
                                 VStack(spacing: 10) {
-                                    ForEach(stackConfigs) { stackConfig in
-                                        directorStackCard(stackConfig, assignment: assignment)
+                                    ForEach(Array(stackConfigs.enumerated()), id: \.element.id) { index, stackConfig in
+                                        directorStackCard(stackConfig, stackIndex: index, assignment: assignment)
                                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     }
                                 }
@@ -959,6 +992,7 @@ extension ContentView {
 
     private func directorStackCard(
         _ configuration: ProjectRunConfiguration,
+        stackIndex: Int,
         assignment: TerminalDirectorAssignment
     ) -> some View {
         let project = configuration.associatedProject(in: projectsModel.records)
@@ -975,10 +1009,40 @@ extension ContentView {
         return VStack(spacing: 0) {
             HStack(spacing: 7) {
                 runConfigurationLogo(configuration, size: 18)
-                Text(configuration.name)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(hasFailure ? AppTheme.terminalErrorText : .primary)
-                    .lineLimit(1)
+                Menu {
+                    ForEach(runCoordinator.runConfigurations()) { candidate in
+                        Button {
+                            clearTerminalLogSearchState()
+                            let updated = TerminalStageSlots.assignDirectorStackSlot(
+                                at: stackIndex,
+                                configurationID: candidate.id,
+                                current: assignment
+                            )
+                            selectedRunConfigurationID = updated.masterID
+                            directorStackOrder = updated.stackIDs
+                        } label: {
+                            if candidate.id == configuration.id {
+                                Label(candidate.name, systemImage: "checkmark")
+                            } else {
+                                Text(candidate.name)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(configuration.name)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(hasFailure ? AppTheme.terminalErrorText : .primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.primary.opacity(0.55))
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("切换此副屏槽位展示的服务终端")
 
                 if hasFailure {
                     Text(session?.lastExitCode.map { "异常 exit \($0)" } ?? "异常")
@@ -1095,7 +1159,32 @@ extension ContentView {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(AppTheme.canvas)
             } else if gridConfigs.isEmpty {
-                terminalStageEmptyWorkspaceView(showsHeader: false)
+                if terminalGridScope == .crossWorkspaceActive {
+                    let workspaceTotal = WorkspaceTreeProjection.currentWorkspaceConfigurationCount(
+                        in: runCoordinator.runConfigurations(),
+                        workspaceID: projectsModel.currentWorkspace.id
+                    )
+                    ContentUnavailableView {
+                        Label("当前没有活跃终端", systemImage: "square.grid.2x2")
+                    } description: {
+                        Text("启动任意工作区的运行配置后，会在这里跨工作区同屏巡检；也可切换查看当前工作区的全部配置。")
+                    } actions: {
+                        if workspaceTotal > 0 {
+                            Button("查看当前工作区全部 (\(workspaceTotal))") {
+                                setTerminalGridScope(.currentWorkspaceAll)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        } else {
+                            Button("新建运行配置", action: beginCreatingRunConfiguration)
+                                .buttonStyle(.borderedProminent)
+                                .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AppTheme.canvas)
+                } else {
+                    terminalStageEmptyWorkspaceView(showsHeader: false)
+                }
             } else {
                 ScrollView {
                     LazyVGrid(columns: tiledColumns, alignment: .leading, spacing: 10) {
@@ -1113,11 +1202,19 @@ extension ContentView {
             HStack(spacing: 12) {
                 HStack(spacing: 5) {
                     Circle().fill(AppTheme.statusRunning).frame(width: 6, height: 6)
-                    Text("共 \(gridConfigs.count) 个终端卡片")
-                        .foregroundStyle(.primary.opacity(0.78))
+                    Text(
+                        terminalGridScope == .crossWorkspaceActive
+                            ? "共 \(gridConfigs.count) 个跨工作区活跃终端"
+                            : "共 \(gridConfigs.count) 个终端卡片"
+                    )
+                    .foregroundStyle(.primary.opacity(0.78))
                 }
-                Text("点击卡片右上放大按钮可原地全屏，拖动卡片头可调整顺序")
-                    .foregroundStyle(.secondary)
+                Text(
+                    terminalGridScope == .crossWorkspaceActive
+                        ? "点击卡片右上放大按钮可原地全屏并按 ⌘F 搜日志"
+                        : "点击卡片右上放大按钮可原地全屏并按 ⌘F 搜日志，拖动卡片头可调整顺序"
+                )
+                .foregroundStyle(.secondary)
                 Spacer(minLength: 4)
             }
             .font(.system(size: 11, design: .monospaced))
@@ -1129,22 +1226,23 @@ extension ContentView {
     }
 
     private func terminalStageGridHeader(
-        configurations: [ProjectRunConfiguration],
+        configurations _: [ProjectRunConfiguration],
         runningCount: Int,
         readyCount: Int,
         failedCount: Int
     ) -> some View {
-        let startCount = runCoordinator.batchStartCandidates(in: configurations).count
-        let closesTerminals = runCoordinator.canCloseBatch(in: configurations)
-
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             if columnVisibility == .detailOnly {
                 sidebarExpandTopBarButton
             }
 
-            Text("\(projectsModel.currentWorkspace.name) · 实时终端巡检")
-                .font(.system(size: 13.5, weight: .bold))
-                .lineLimit(1)
+            Text(
+                terminalGridScope == .crossWorkspaceActive
+                    ? "跨工作区活跃终端"
+                    : "\(projectsModel.currentWorkspace.name) · 全部终端"
+            )
+            .font(.system(size: 13.5, weight: .bold))
+            .lineLimit(1)
 
             if runningCount > 0 {
                 stageCountBadge("\(runningCount) 运行中", color: AppTheme.statusRunning)
@@ -1159,35 +1257,9 @@ extension ContentView {
             Spacer(minLength: 8)
 
             HStack(spacing: 8) {
+                terminalGridScopePicker
+
                 runTiledColumnStepper
-
-                Button {
-                    guard runCoordinator.canStartBatch(in: configurations) else { return }
-                    runCoordinator.startBatch(in: configurations)
-                } label: {
-                    Label(startCount > 1 ? "启动未运行 (\(startCount))" : "启动未运行", systemImage: "play.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .padding(.horizontal, 9)
-                        .frame(height: 27)
-                        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
-                }
-                .buttonStyle(.plain)
-                .disabled(startCount == 0)
-
-                Button {
-                    runCoordinator.stopBatch(in: configurations, closeReadyTerminals: true)
-                } label: {
-                    Label(closesTerminals ? "全部关闭" : "全部停止", systemImage: closesTerminals ? "xmark" : "stop.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(AppTheme.statusError)
-                        .padding(.horizontal, 9)
-                        .frame(height: 27)
-                        .background(AppTheme.statusError.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.statusError.opacity(0.24)))
-                }
-                .buttonStyle(.plain)
-                .disabled(!runCoordinator.canStopBatch(in: configurations))
 
                 stageAccountQuickButton(forWorkspaceID: projectsModel.currentWorkspace.id)
 
@@ -1199,6 +1271,44 @@ extension ContentView {
         .padding(.trailing, 14)
         .frame(height: 46)
         .background(AppTheme.toolbar)
+    }
+
+    private var terminalGridScopePicker: some View {
+        HStack(spacing: 2) {
+            ForEach(TerminalGridScope.allCases, id: \.self) { scope in
+                let isSelected = terminalGridScope == scope
+                Button {
+                    setTerminalGridScope(scope)
+                } label: {
+                    Text(scope.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 23)
+                        .background(
+                            isSelected ? AppTheme.cardRaised : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(AppTheme.border))
+        .fixedSize()
+    }
+
+    func setTerminalGridScope(_ scope: TerminalGridScope) {
+        guard terminalGridScope != scope else { return }
+        fullscreenRunConfigurationID = nil
+        clearTerminalLogSearchState()
+        terminalGridScope = scope
+        scope.save()
     }
 
     private func fullscreenStageGridConfiguration(in configurations: [ProjectRunConfiguration]) -> ProjectRunConfiguration? {
@@ -1298,13 +1408,25 @@ extension ContentView {
                 fullscreen: true
             )
             Divider().opacity(0.45)
-            runTileCardTerminal(
-                configuration,
-                session: session,
-                hasOutput: hasOutput,
-                autoFocus: !isAnyTextInputFocused,
-                paddingStyle: .regular
-            )
+            ZStack(alignment: .topTrailing) {
+                VStack(spacing: 0) {
+                    if let failure = session?.failureMessage {
+                        terminalFailureInlineBanner(configuration: configuration, message: failure)
+                    }
+                    runTileCardTerminal(
+                        configuration,
+                        session: session,
+                        hasOutput: hasOutput,
+                        autoFocus: !isAnyTextInputFocused,
+                        paddingStyle: .regular
+                    )
+                }
+                if isTerminalSearchVisible {
+                    floatingTerminalSearchBar
+                        .padding(.top, 10)
+                        .padding(.trailing, 18)
+                }
+            }
         }
         .background(AppTheme.terminalCardSurface)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -1314,7 +1436,13 @@ extension ContentView {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.colorScheme, resolvedTerminalColorScheme)
-        .onExitCommand { fullscreenRunConfigurationID = nil }
+        .onExitCommand {
+            if isTerminalSearchVisible {
+                closeTerminalLogSearch()
+            } else {
+                fullscreenRunConfigurationID = nil
+            }
+        }
     }
 
     private func stageGridCardHeader(
@@ -1327,14 +1455,18 @@ extension ContentView {
     ) -> some View {
         let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
         let session = runCoordinator.session(for: configuration.id)
+        let hasOutput = session?.hasTerminal == true
         let isClosing = session?.isClosing == true
         let canStart = state.canStart && configuration.isEnabled && !projectUnavailable
         let canStop = state.isLive && !isClosing
         let canRestart = state.canRestart && configuration.isEnabled && !projectUnavailable && !isClosing
         let ports = runListeningPorts(configuration)
+        let workspaceName = projectsModel.document.workspaces.first(where: { $0.id == configuration.workspaceID })?.name
+        let showsWorkspaceTag = terminalGridScope == .crossWorkspaceActive
+            && configuration.workspaceID != projectsModel.currentWorkspace.id
 
         return HStack(spacing: 7) {
-            if !fullscreen {
+            if !fullscreen && terminalGridScope == .currentWorkspaceAll {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.secondary)
@@ -1353,6 +1485,16 @@ extension ContentView {
                 .font(.system(size: 12.5, weight: .bold))
                 .foregroundStyle(hasFailure ? AppTheme.terminalErrorText : .primary)
                 .lineLimit(1)
+
+            if showsWorkspaceTag, let workspaceName {
+                Text(workspaceName)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(AppTheme.terminalControlFill, in: RoundedRectangle(cornerRadius: 4))
+                    .lineLimit(1)
+            }
 
             if hasFailure {
                 Text(session?.lastExitCode.map { "exit \($0)" } ?? "异常")
@@ -1377,6 +1519,29 @@ extension ContentView {
             }
 
             Spacer(minLength: 4)
+
+            if fullscreen {
+                stageTerminalIconButton(
+                    session?.isAutoScrollLocked == true ? "arrow.down.to.line" : "arrow.down",
+                    tint: session?.isAutoScrollLocked == true ? AppTheme.statusWarning : AppTheme.statusRunning,
+                    disabled: !hasOutput,
+                    help: session?.isAutoScrollLocked == true ? "已暂停自动跟随，点击滚到底部恢复 (⌘↓)" : "正在自动跟随最新输出，点击暂停锁定"
+                ) {
+                    session?.setAutoScrollLocked(!(session?.isAutoScrollLocked ?? false))
+                }
+                stageTerminalIconButton(
+                    "magnifyingglass",
+                    tint: isTerminalSearchVisible ? AppTheme.accent : .primary.opacity(0.78),
+                    disabled: !hasOutput,
+                    help: "搜索终端日志 (⌘F)"
+                ) {
+                    if isTerminalSearchVisible {
+                        closeTerminalLogSearch()
+                    } else {
+                        openTerminalLogSearch()
+                    }
+                }
+            }
 
             if configuration.webURL?.isEmpty == false {
                 stageTerminalIconButton("globe", tint: AppTheme.accent, disabled: !runCoordinator.canOpenWebPage(for: configuration), help: "打开网页") {
@@ -1417,6 +1582,9 @@ extension ContentView {
         TerminalLogSearchBar(
             query: $terminalSearchQuery,
             caseSensitive: $terminalSearchCaseSensitive,
+            useRegex: $terminalSearchRegex,
+            wholeWord: $terminalSearchWholeWord,
+            hasInvalidRegex: terminalSearchHasInvalidRegex,
             currentMatch: terminalSearchCurrentIndex,
             totalMatches: terminalSearchTotalMatches,
             terminalColorScheme: resolvedTerminalColorScheme,
@@ -1426,6 +1594,50 @@ extension ContentView {
             onNext: { performTerminalLogSearch(forward: true) },
             onClose: closeTerminalLogSearch
         )
+    }
+
+    /// 双屏模式左右可拖拽分隔条（DEC-012: A，双击还原 50/50）。
+    private func terminalSplitHandle(usableWidth: CGFloat) -> some View {
+        let isActive = isTerminalSplitDividerHovering || terminalSplitResizeStartRatio != nil
+        return ZStack {
+            AppTheme.terminalCanvas
+            Rectangle()
+                .fill(isActive ? AppTheme.accent.opacity(0.75) : AppTheme.accent.opacity(0.24))
+                .frame(width: isActive ? 2.5 : 1)
+                .frame(maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .blocksWindowFillDoubleClick()
+        .onHover { hovering in
+            guard hovering != isTerminalSplitDividerHovering else { return }
+            isTerminalSplitDividerHovering = hovering
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .onTapGesture(count: 2) {
+            terminalSplitPrimaryRatio = TerminalSplitRatio.defaultRatio
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    guard usableWidth > 1 else { return }
+                    if terminalSplitResizeStartRatio == nil {
+                        terminalSplitResizeStartRatio = TerminalSplitRatio.clamped(terminalSplitPrimaryRatio)
+                    }
+                    let startRatio = terminalSplitResizeStartRatio ?? TerminalSplitRatio.defaultRatio
+                    let deltaRatio = value.translation.width / usableWidth
+                    terminalSplitPrimaryRatio = TerminalSplitRatio.clamped(startRatio + deltaRatio)
+                }
+                .onEnded { _ in
+                    terminalSplitResizeStartRatio = nil
+                }
+        )
+        .help("左右拖动调整双屏宽度比例，双击还原 1:1")
+        .accessibilityLabel("调整双屏左右终端宽度")
     }
 
     @ViewBuilder
@@ -1586,8 +1798,43 @@ extension ContentView {
         .accessibilityLabel(isTerminalInspectorVisible ? "收起配置详情抽屉" : "展开配置详情抽屉")
     }
 
-    private func stageMoreActionsMenu(_ configuration: ProjectRunConfiguration) -> some View {
-        Menu {
+    private func stageMoreActionsMenu(
+        _ configuration: ProjectRunConfiguration,
+        includeTerminalActions: Bool = false
+    ) -> some View {
+        let session = runCoordinator.session(for: configuration.id)
+        let state = session?.state ?? .inactive
+        let hasOutput = session?.hasTerminal == true
+        let terminal = session?.terminalView as? AdaptiveProjectRunTerminalView
+
+        return Menu {
+            if includeTerminalActions {
+                Button {
+                    copyTerminalOutput(terminal)
+                } label: {
+                    Label("复制终端输出", systemImage: "doc.on.doc")
+                }
+                .disabled(!hasOutput || terminal == nil)
+
+                Button {
+                    clearTerminalLogSearchState()
+                    runCoordinator.clearTerminal(configurationID: configuration.id)
+                } label: {
+                    Label("清空终端输出 (⌘K)", systemImage: "trash")
+                }
+                .disabled(!hasOutput)
+
+                if TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: hasOutput, state: state) {
+                    Button {
+                        clearTerminalLogSearchState()
+                        runCoordinator.closeTerminal(configurationID: configuration.id)
+                    } label: {
+                        Label("关闭终端会话", systemImage: "xmark")
+                    }
+                }
+
+                Divider()
+            }
             runConfigurationMenu(configuration)
         } label: {
             Image(systemName: "ellipsis")
@@ -1602,7 +1849,7 @@ extension ContentView {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .frame(width: 27, height: 27)
-        .help("更多配置操作")
+        .help("更多终端与配置操作")
         .accessibilityLabel("\(configuration.name) 的更多操作")
     }
 

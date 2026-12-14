@@ -98,10 +98,26 @@ extension ContentView {
                         .textFieldStyle(.plain)
                         .font(.system(size: 11.5))
                         .focused($sidebarSearchIsFocused)
+                        .onSubmit {
+                            submitSidebarSearchSelection(in: snapshot)
+                        }
+                        .onKeyPress(.downArrow) {
+                            stepSidebarSearchHighlight(delta: 1, in: snapshot)
+                            return .handled
+                        }
+                        .onKeyPress(.upArrow) {
+                            stepSidebarSearchHighlight(delta: -1, in: snapshot)
+                            return .handled
+                        }
+                        .onExitCommand {
+                            sidebarSearchIsFocused = false
+                            sidebarHighlightedConfigurationID = nil
+                        }
                         .accessibilityLabel("快速定位终端或工作区")
                     if !sidebarTreeSearchText.isEmpty {
                         Button {
                             sidebarTreeSearchText = ""
+                            sidebarHighlightedConfigurationID = nil
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 11))
@@ -116,7 +132,25 @@ extension ContentView {
                 .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(AppTheme.border)
+                        .stroke(sidebarSearchIsFocused ? AppTheme.accent.opacity(0.55) : AppTheme.border)
+                }
+                .onChange(of: sidebarTreeSearchText) { _, _ in
+                    let visibleIDs = visibleSidebarEntryIDs(in: workspaceTreeSnapshot)
+                    sidebarHighlightedConfigurationID = SidebarKeyboardNavigator.resolvedEnterTarget(
+                        highlightedID: sidebarHighlightedConfigurationID,
+                        in: visibleIDs
+                    )
+                }
+                .onChange(of: sidebarSearchIsFocused) { _, focused in
+                    if focused {
+                        let visibleIDs = visibleSidebarEntryIDs(in: workspaceTreeSnapshot)
+                        sidebarHighlightedConfigurationID = SidebarKeyboardNavigator.resolvedEnterTarget(
+                            highlightedID: sidebarHighlightedConfigurationID,
+                            in: visibleIDs
+                        )
+                    } else {
+                        sidebarHighlightedConfigurationID = nil
+                    }
                 }
             }
             .padding(.horizontal, 10)
@@ -184,102 +218,47 @@ extension ContentView {
 
             Divider().opacity(0.55)
 
-            // 底部 2×2 紧凑管理入口（不抢占终端面积，一点直达全幅管理页）
-            VStack(spacing: 6) {
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: 5),
-                        GridItem(.flexible(), spacing: 5),
-                    ],
-                    spacing: 5
-                ) {
-                    sidebarManagementTile(
-                        route: .configurations,
-                        title: "配置",
-                        symbol: "slider.horizontal.3",
-                        countText: "\(currentWorkspaceConfigsCount)"
-                    )
-                    sidebarManagementTile(
-                        route: .projects,
-                        title: "项目",
-                        symbol: "folder",
-                        countText: "\(currentWorkspaceProjectsCount)"
-                    )
-                    sidebarManagementTile(
-                        route: .accounts,
-                        title: "账号",
-                        symbol: "person.2",
-                        countText: "\(currentWorkspaceAccountsCount)"
-                    )
-                    sidebarManagementTile(
-                        route: .portOccupancy,
-                        title: "端口",
-                        symbol: "network",
-                        countText: sidebarPortCount.map(String.init)
-                    )
-                }
+            // 底部单行紧凑管理图标栏（DEC-010: A）：释放纵向空间给终端树，+ 新建归回管理页与工作区右键菜单
+            HStack(spacing: 4) {
+                sidebarCompactManagementButton(
+                    route: .configurations,
+                    title: "运行配置",
+                    symbol: "slider.horizontal.3",
+                    countText: "\(currentWorkspaceConfigsCount)"
+                )
+                sidebarCompactManagementButton(
+                    route: .projects,
+                    title: "项目",
+                    symbol: "folder",
+                    countText: "\(currentWorkspaceProjectsCount)"
+                )
+                sidebarCompactManagementButton(
+                    route: .accounts,
+                    title: "关联账号",
+                    symbol: "person.2",
+                    countText: "\(currentWorkspaceAccountsCount)"
+                )
+                sidebarCompactManagementButton(
+                    route: .portOccupancy,
+                    title: "端口占用",
+                    symbol: "network",
+                    countText: sidebarPortCount.map(String.init)
+                )
 
-                HStack(spacing: 8) {
-                    Button {
-                        requestRoute(.settings)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "gearshape")
-                                .font(.system(size: 12))
-                            Text("设置")
-                                .font(.system(size: 12, weight: .medium))
-                        }
-                        .foregroundStyle(selectedRoute == .settings ? AppTheme.accent : .secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .background(
-                            selectedRoute == .settings ? AppTheme.accent.opacity(0.12) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                Divider()
+                    .frame(height: 16)
+                    .opacity(0.5)
+                    .padding(.horizontal, 2)
 
-                    Spacer(minLength: 4)
-
-                    Menu {
-                        Button("新建运行配置") {
-                            beginCreatingRunConfiguration()
-                        }
-                        .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
-                        Button("新建工作区") {
-                            renamingWorkspaceID = nil
-                            workspaceNameDraft = ""
-                            isShowingWorkspaceEditor = true
-                        }
-                        .disabled(projectsModel.mutationsArePaused)
-                        Button("添加项目目录…") {
-                            chooseProjectDirectories()
-                        }
-                        .disabled(projectsModel.document.workspaces.isEmpty || projectsModel.mutationsArePaused)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .bold))
-                            Text("新建")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .foregroundStyle(AppTheme.accent)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .disabled(projectsModel.mutationsArePaused)
-                    .accessibilityLabel("新建运行配置、工作区或添加项目")
-                }
-                .padding(.top, 2)
+                sidebarCompactManagementButton(
+                    route: .settings,
+                    title: "设置",
+                    symbol: "gearshape",
+                    countText: nil
+                )
             }
             .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .padding(.bottom, 10)
+            .padding(.vertical, 8)
             .background(AppTheme.innerCard.opacity(0.35))
             .blocksWindowFillDoubleClick()
         }
@@ -291,6 +270,7 @@ extension ContentView {
         let isSelected = sidebarTreeFilter == filter
         return Button {
             sidebarTreeFilter = filter
+            filter.save()
         } label: {
             Text("\(title) (\(count))")
                 .font(.system(size: 11, weight: isSelected ? .semibold : .medium).monospacedDigit())
@@ -418,12 +398,16 @@ extension ContentView {
         let config = entry.configuration
         let isFocusedInStage = selectedRoute == .terminalStage
             && selectedRunConfigurationID == config.id
+        let isKeyboardHighlighted = sidebarSearchIsFocused
+            && sidebarHighlightedConfigurationID == config.id
         let isGridActive = selectedRoute == .terminalStage
             && terminalStageLayout == .grid
-            && config.workspaceID == projectsModel.currentWorkspace.id
             && entry.isLiveOrFailed
+            && (terminalGridScope == .crossWorkspaceActive || config.workspaceID == projectsModel.currentWorkspace.id)
 
-        let rowBackground: Color = if entry.hasFailure {
+        let rowBackground: Color = if isKeyboardHighlighted {
+            AppTheme.accent.opacity(0.22)
+        } else if entry.hasFailure {
             AppTheme.statusError.opacity(isFocusedInStage ? 0.18 : 0.10)
         } else if isFocusedInStage {
             AppTheme.accent.opacity(0.15)
@@ -433,7 +417,9 @@ extension ContentView {
             .clear
         }
 
-        let rowBorder: Color = if entry.hasFailure {
+        let rowBorder: Color = if isKeyboardHighlighted {
+            AppTheme.accent.opacity(0.60)
+        } else if entry.hasFailure {
             AppTheme.statusError.opacity(isFocusedInStage ? 0.45 : 0.24)
         } else if isFocusedInStage {
             AppTheme.accent.opacity(0.32)
@@ -443,6 +429,7 @@ extension ContentView {
 
         return Button {
             sidebarSearchIsFocused = false
+            sidebarHighlightedConfigurationID = nil
             focusTerminal(configuration: config, exitGridIfNeeded: true)
         } label: {
             HStack(spacing: 8) {
@@ -527,6 +514,7 @@ extension ContentView {
                     .fixedSize(horizontal: false, vertical: true)
                 Button("查看全部 (\(snapshot.allTotalCount))") {
                     sidebarTreeFilter = .all
+                    SidebarTreeFilter.all.save()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -547,46 +535,65 @@ extension ContentView {
         .background(AppTheme.innerCard.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func sidebarManagementTile(
+    private func sidebarCompactManagementButton(
         route: MainRoute,
         title: String,
         symbol: String,
         countText: String?
     ) -> some View {
         let isSelected = selectedRoute == route
+        let tooltip = countText.map { "\(title) (\($0))" } ?? title
         return Button {
             requestRoute(route)
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: symbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isSelected ? AppTheme.accent : .secondary)
-                Text(title)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? AppTheme.accent : .primary)
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                if let countText {
-                    Text(countText)
-                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(isSelected ? AppTheme.accent : .secondary)
+            Image(systemName: symbol)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(isSelected ? AppTheme.accent : .secondary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+                .background(
+                    isSelected ? AppTheme.accent.opacity(0.14) : AppTheme.cardSurface.opacity(0.55),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(isSelected ? AppTheme.accent.opacity(0.34) : AppTheme.border)
                 }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(
-                isSelected ? AppTheme.accent.opacity(0.14) : AppTheme.cardSurface.opacity(0.65),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(isSelected ? AppTheme.accent.opacity(0.32) : AppTheme.border)
-            }
-            .contentShape(Rectangle())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(tooltip)
         .accessibilityLabel(countText.map { "\(title)，\($0)" } ?? title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func visibleSidebarEntryIDs(in snapshot: WorkspaceTreeSnapshot) -> [String] {
+        snapshot.sections.flatMap { section in
+            collapsedWorkspaceIDs.contains(section.workspace.id) ? [] : section.entries.map(\.id)
+        }
+    }
+
+    private func stepSidebarSearchHighlight(delta: Int, in snapshot: WorkspaceTreeSnapshot) {
+        let visibleIDs = visibleSidebarEntryIDs(in: snapshot)
+        sidebarHighlightedConfigurationID = SidebarKeyboardNavigator.stepSelection(
+            currentID: sidebarHighlightedConfigurationID,
+            in: visibleIDs,
+            delta: delta
+        )
+    }
+
+    private func submitSidebarSearchSelection(in snapshot: WorkspaceTreeSnapshot) {
+        let visibleIDs = visibleSidebarEntryIDs(in: snapshot)
+        guard let targetID = SidebarKeyboardNavigator.resolvedEnterTarget(
+            highlightedID: sidebarHighlightedConfigurationID,
+            in: visibleIDs
+        ),
+        let configuration = runCoordinator.runConfigurations().first(where: { $0.id == targetID }) else {
+            return
+        }
+        sidebarSearchIsFocused = false
+        sidebarHighlightedConfigurationID = nil
+        focusTerminal(configuration: configuration, exitGridIfNeeded: true)
     }
 
     func toggleSidebar() {

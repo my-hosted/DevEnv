@@ -70,6 +70,53 @@ enum TerminalColorSchemePreference: String, CaseIterable {
     }
 }
 
+/// 终端字号偏好与字体解析（DEC-012: A）：支持 ⌘+ / ⌘- / ⌘0 与设置页即时热缩放，零重启作用于全部终端会话。
+enum TerminalFontSettings {
+    static let storageKey = "terminalFontSize"
+    static let defaultSize: Double = 13
+    static let minSize: Double = 10
+    static let maxSize: Double = 24
+    static let step: Double = 1
+
+    private static let preferredFontFamilyName: String? = {
+        let fontFamilies = NSFontManager.shared.availableFontFamilies
+            .filter { $0.hasSuffix("Nerd Font Mono") }.sorted() + ["MesloLGS NF"]
+        return fontFamilies.first { NSFont(name: $0, size: CGFloat(defaultSize)) != nil }
+    }()
+
+    static func clamped(_ size: Double) -> Double {
+        guard size.isFinite else { return defaultSize }
+        return min(max(size.rounded(), minSize), maxSize)
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> Double {
+        guard defaults.object(forKey: storageKey) != nil else { return defaultSize }
+        let raw = defaults.double(forKey: storageKey)
+        return raw > 0 ? clamped(raw) : defaultSize
+    }
+
+    static func save(_ size: Double, to defaults: UserDefaults = .standard) {
+        defaults.set(clamped(size), forKey: storageKey)
+    }
+
+    static func zoomedIn(from size: Double) -> Double {
+        clamped(clamped(size) + step)
+    }
+
+    static func zoomedOut(from size: Double) -> Double {
+        clamped(clamped(size) - step)
+    }
+
+    static func resolvedFont(size: Double) -> NSFont {
+        let pointSize = CGFloat(clamped(size))
+        if let familyName = preferredFontFamilyName,
+           let custom = NSFont(name: familyName, size: pointSize) {
+            return custom
+        }
+        return NSFont.monospacedSystemFont(ofSize: pointSize, weight: .regular)
+    }
+}
+
 /// 8-bit sRGB 颜色元组（供 SwiftTerm 16-bit ANSI 调色板转换与单元测试复用）。
 struct TerminalRGB: Equatable, Sendable {
     let red: UInt8

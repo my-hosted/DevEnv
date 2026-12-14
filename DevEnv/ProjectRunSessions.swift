@@ -647,10 +647,13 @@ final class ProjectRunProcessSnapshotMonitor {
 final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     var onInput: ((ArraySlice<UInt8>) -> Void)?
     var onAutoScrollLockChange: ((Bool) -> Void)?
+    var onOutputActivity: ((Date) -> Void)?
     private(set) var isAutoScrollLocked = false
     private(set) var terminalColorSchemePreference = TerminalColorSchemePreference.load()
     private(set) var appliedTerminalPalette: TerminalPalette?
+    private(set) var appliedFontSize: Double = TerminalFontSettings.defaultSize
     private var isApplyingTerminalTheme = false
+    private var lastOutputActivityNotifiedAt: Date?
     private var historyGrowthLines = TerminalOptions.default.scrollback
     private var maximumHistoryLines = 10_000
     private var historyLines = TerminalOptions.default.scrollback
@@ -713,6 +716,19 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
         needsDisplay = true
     }
 
+    func applyTerminalFontSize(_ size: Double, force: Bool = false) {
+        let clamped = TerminalFontSettings.clamped(size)
+        guard force || abs(appliedFontSize - clamped) > 0.01 || abs(Double(font.pointSize) - clamped) > 0.01 else {
+            return
+        }
+        let previousIgnore = isIgnoringScrollCallbacks
+        isIgnoringScrollCallbacks = true
+        defer { isIgnoringScrollCallbacks = previousIgnore }
+        appliedFontSize = clamped
+        font = TerminalFontSettings.resolvedFont(size: clamped)
+        needsDisplay = true
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyTerminalTheme()
@@ -729,6 +745,13 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
     }
 
     override func dataReceived(slice: ArraySlice<UInt8>) {
+        if !slice.isEmpty, let onOutputActivity {
+            let now = Date()
+            if lastOutputActivityNotifiedAt == nil || now.timeIntervalSince(lastOutputActivityNotifiedAt ?? .distantPast) >= 1.0 {
+                lastOutputActivityNotifiedAt = now
+                onOutputActivity(now)
+            }
+        }
         growHistory(for: slice)
         let shouldPinViewport = isAutoScrollLocked
         let oldTopRow = shouldPinViewport ? terminal.getTopVisibleRow() : 0
@@ -864,24 +887,46 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
         return low
     }
 
-    @discardableResult
-    func searchNext(_ term: String, caseSensitive: Bool = false) -> Bool {
-        let trimmed = term
-        guard !trimmed.isEmpty else {
-            clearLogSearch()
-            return false
-        }
-        return findNext(trimmed, options: SearchOptions(caseSensitive: caseSensitive), scrollToResult: true)
+    func scrollToBottomAndUnlock() {
+        setAutoScrollLocked(false, scrollToBottomIfUnlocked: true)
     }
 
     @discardableResult
-    func searchPrevious(_ term: String, caseSensitive: Bool = false) -> Bool {
+    func searchNext(
+        _ term: String,
+        caseSensitive: Bool = false,
+        regex: Bool = false,
+        wholeWord: Bool = false
+    ) -> Bool {
         let trimmed = term
         guard !trimmed.isEmpty else {
             clearLogSearch()
             return false
         }
-        return findPrevious(trimmed, options: SearchOptions(caseSensitive: caseSensitive), scrollToResult: true)
+        return findNext(
+            trimmed,
+            options: SearchOptions(caseSensitive: caseSensitive, regex: regex, wholeWord: wholeWord),
+            scrollToResult: true
+        )
+    }
+
+    @discardableResult
+    func searchPrevious(
+        _ term: String,
+        caseSensitive: Bool = false,
+        regex: Bool = false,
+        wholeWord: Bool = false
+    ) -> Bool {
+        let trimmed = term
+        guard !trimmed.isEmpty else {
+            clearLogSearch()
+            return false
+        }
+        return findPrevious(
+            trimmed,
+            options: SearchOptions(caseSensitive: caseSensitive, regex: regex, wholeWord: wholeWord),
+            scrollToResult: true
+        )
     }
 
     func clearLogSearch() {
@@ -983,11 +1028,6 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
         }
         return ProjectRunPhysicalMemory.total(processIDs: processIDs)
     }
-    private static let preferredTerminalFont: NSFont? = {
-        let fontFamilies = NSFontManager.shared.availableFontFamilies
-            .filter { $0.hasSuffix("Nerd Font Mono") }.sorted() + ["MesloLGS NF"]
-        return fontFamilies.lazy.compactMap { NSFont(name: $0, size: NSFont.systemFontSize) }.first
-    }()
 
     private let processMonitorBox = ProjectRunDispatchSourceBox()
     private var ownershipSubscriptionID: UUID?
@@ -1001,9 +1041,7 @@ final class SwiftTermProjectRunEngine: NSObject, ProjectRunProcessEngine, @preco
 
     override init() {
         super.init()
-        if let font = Self.preferredTerminalFont {
-            terminal.font = font
-        }
+        terminal.applyTerminalFontSize(TerminalFontSettings.load(), force: true)
         terminal.applyTerminalTheme(preference: TerminalColorSchemePreference.load(), force: true)
         terminal.processDelegate = self
         terminal.onInput = { [weak self] data in
@@ -1375,6 +1413,7 @@ final class ProjectRunSession: ObservableObject, Identifiable {
     @Published fileprivate(set) var lastExitCode: Int32?
     @Published fileprivate(set) var hasTerminal = false
     @Published private(set) var isAutoScrollLocked = false
+    @Published fileprivate(set) var lastOutputAt: Date?
     fileprivate var onAutoScrollLockStateChange: (() -> Void)?
     fileprivate var shellID = UUID()
     fileprivate var activityID = UUID()
@@ -1408,6 +1447,9 @@ final class ProjectRunSession: ObservableObject, Identifiable {
                 self.isAutoScrollLocked = locked
                 self.onAutoScrollLockStateChange?()
             }
+            terminal.onOutputActivity = { [weak self] timestamp in
+                self?.lastOutputAt = timestamp
+            }
         }
     }
 
@@ -1418,6 +1460,10 @@ final class ProjectRunSession: ObservableObject, Identifiable {
             isAutoScrollLocked = locked
             onAutoScrollLockStateChange?()
         }
+    }
+
+    func scrollToBottomAndUnlock() {
+        setAutoScrollLocked(false)
     }
 }
 
@@ -1493,12 +1539,23 @@ struct ProjectRunBatchStartSummary {
     }
 }
 
+struct ProjectRunLaunchEvent: Equatable, Sendable {
+    let id: UUID
+    let configurationID: String
+
+    init(id: UUID = UUID(), configurationID: String) {
+        self.id = id
+        self.configurationID = configurationID
+    }
+}
+
 @MainActor
 final class ProjectRunCoordinator: ObservableObject {
     static let batchStartConfirmationThreshold = 5
     static let defaultBatchStartChunkSize = 4
 
     @Published private(set) var sessions: [String: ProjectRunSession] = [:]
+    @Published private(set) var lastLaunchedEvent: ProjectRunLaunchEvent?
     @Published private(set) var pendingDeletion: ProjectRunDeletionIntent?
     @Published private(set) var activeDeletion: ProjectRunDeletionIntent?
     @Published private(set) var canEscapeActiveDeletion = false
@@ -1528,6 +1585,7 @@ final class ProjectRunCoordinator: ObservableObject {
     private var portRefreshPending = false
     private var terminalColorSchemePreference = TerminalColorSchemePreference.load()
     private var activeAppAppearance: AppAppearance = AppAppearance.load()
+    private var terminalFontSize: Double = TerminalFontSettings.load()
 
     init(
         projectsModel: ProjectsViewModel,
@@ -2634,6 +2692,7 @@ final class ProjectRunCoordinator: ObservableObject {
             } else {
                 try startShell(session, workingDirectory: request.workingDirectory)
             }
+            lastLaunchedEvent = ProjectRunLaunchEvent(configurationID: request.configuration.id)
             return .started
         } catch {
             session.pendingLaunch = nil
@@ -2737,9 +2796,20 @@ final class ProjectRunCoordinator: ObservableObject {
         }
     }
 
+    func applyTerminalFontSize(_ size: Double) {
+        let clamped = TerminalFontSettings.clamped(size)
+        terminalFontSize = clamped
+        for session in sessions.values {
+            if let terminal = session.terminalView as? AdaptiveProjectRunTerminalView {
+                terminal.applyTerminalFontSize(clamped)
+            }
+        }
+    }
+
     private func makeSession(for configurationID: String) -> ProjectRunSession {
         let session = ProjectRunSession(configurationID: configurationID, engine: makeEngine())
         if let terminal = session.terminalView as? AdaptiveProjectRunTerminalView {
+            terminal.applyTerminalFontSize(terminalFontSize, force: true)
             terminal.applyTerminalTheme(
                 preference: terminalColorSchemePreference,
                 appearanceOverride: activeAppAppearance.nsAppearance,

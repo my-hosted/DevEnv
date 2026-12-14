@@ -82,6 +82,37 @@ extension ContentView {
                         .pickerStyle(.segmented)
                         .frame(width: 196)
                     }
+
+                    Divider().opacity(0.45).padding(.leading, 14)
+
+                    settingsFormRow(
+                        title: "终端字号",
+                        subtitle: "支持在终端界面按 ⌘+ / ⌘- / ⌘0 即时热缩放，对全部运行中终端立即生效"
+                    ) {
+                        HStack(spacing: 8) {
+                            if abs(terminalFontSize - TerminalFontSettings.defaultSize) > 0.01 {
+                                Button("重置") {
+                                    terminalFontSize = TerminalFontSettings.defaultSize
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            Stepper(
+                                value: Binding(
+                                    get: { Int(TerminalFontSettings.clamped(terminalFontSize)) },
+                                    set: { terminalFontSize = TerminalFontSettings.clamped(Double($0)) }
+                                ),
+                                in: Int(TerminalFontSettings.minSize) ... Int(TerminalFontSettings.maxSize)
+                            ) {
+                                Text("\(Int(TerminalFontSettings.clamped(terminalFontSize))) pt")
+                                    .font(.system(size: 12.5, design: .monospaced))
+                                    .frame(width: 44, alignment: .trailing)
+                            }
+                            .fixedSize()
+                            .accessibilityLabel("终端字号")
+                            .accessibilityValue("\(Int(TerminalFontSettings.clamped(terminalFontSize))) pt")
+                        }
+                    }
                 }
             }
 

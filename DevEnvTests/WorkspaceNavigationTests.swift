@@ -1011,4 +1011,243 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertTrue(TerminalInspectorPolicy.showsMoreMenu(for: .director))
         XCTAssertTrue(TerminalInspectorPolicy.showsMoreMenu(for: .grid))
     }
+
+    // MARK: - Task-GUITerminal-001：终端查看增强、三端聚焦契约与布局收口单测
+
+    @MainActor
+    func testTerminalFontSettingsClampZoomPersistAndHotApplyPreservingScrollLock() throws {
+        let suiteName = "TerminalFontSettingsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(TerminalFontSettings.load(from: defaults), TerminalFontSettings.defaultSize)
+        XCTAssertEqual(TerminalFontSettings.clamped(5), TerminalFontSettings.minSize)
+        XCTAssertEqual(TerminalFontSettings.clamped(48), TerminalFontSettings.maxSize)
+        XCTAssertEqual(TerminalFontSettings.clamped(.nan), TerminalFontSettings.defaultSize)
+        XCTAssertEqual(TerminalFontSettings.zoomedIn(from: 13), 14)
+        XCTAssertEqual(TerminalFontSettings.zoomedOut(from: 13), 12)
+        XCTAssertEqual(TerminalFontSettings.zoomedIn(from: TerminalFontSettings.maxSize), TerminalFontSettings.maxSize)
+        XCTAssertEqual(TerminalFontSettings.zoomedOut(from: TerminalFontSettings.minSize), TerminalFontSettings.minSize)
+
+        TerminalFontSettings.save(17, to: defaults)
+        XCTAssertEqual(TerminalFontSettings.load(from: defaults), 17)
+
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        terminal.feed(text: (1...60).map { "line-\($0)\r\n" }.joined())
+        terminal.setAutoScrollLocked(true, scrollToBottomIfUnlocked: false)
+        XCTAssertTrue(terminal.isAutoScrollLocked)
+
+        terminal.applyTerminalFontSize(16)
+        XCTAssertEqual(terminal.appliedFontSize, 16)
+        XCTAssertEqual(Double(terminal.font.pointSize), 16, accuracy: 0.01)
+        XCTAssertTrue(terminal.isAutoScrollLocked, "热缩放字号不得破坏已有自动滚动锁状态")
+
+        terminal.scrollToBottomAndUnlock()
+        XCTAssertFalse(terminal.isAutoScrollLocked)
+    }
+
+    @MainActor
+    func testTerminalBufferSearchSupportsRegexWholeWordInvalidRegexAndNewestFirstMatch() {
+        let log = """
+        [INFO] errorCode=200 ok
+        [ERROR] failed to connect port 5173
+        [WARN] error retry #1
+        [ERROR] failed to connect port 5174
+        """
+
+        // 1. 整词匹配排除 errorCode
+        let wholeWord = TerminalBufferSearchHelper.evaluateMatches(
+            in: log,
+            query: "error",
+            caseSensitive: false,
+            regex: false,
+            wholeWord: true
+        )
+        XCTAssertFalse(wholeWord.hasInvalidRegex)
+        XCTAssertEqual(wholeWord.count, 3)
+
+        // 2. 正则匹配端口 5173 / 5174
+        let regexMatch = TerminalBufferSearchHelper.evaluateMatches(
+            in: log,
+            query: "port\\s+517[34]",
+            caseSensitive: false,
+            regex: true,
+            wholeWord: false
+        )
+        XCTAssertFalse(regexMatch.hasInvalidRegex)
+        XCTAssertEqual(regexMatch.count, 2)
+
+        // 3. 非法正则安全降级不崩溃
+        let invalidRegex = TerminalBufferSearchHelper.evaluateMatches(
+            in: log,
+            query: "[unclosed(",
+            caseSensitive: false,
+            regex: true,
+            wholeWord: false
+        )
+        XCTAssertTrue(invalidRegex.hasInvalidRegex)
+        XCTAssertEqual(invalidRegex.count, 0)
+
+        // 4. 最新优先初始索引定位到末尾匹配 N/N
+        XCTAssertEqual(TerminalBufferSearchHelper.initialIndex(total: 0, newestFirst: true), 0)
+        XCTAssertEqual(TerminalBufferSearchHelper.initialIndex(total: 4, newestFirst: true), 4)
+        XCTAssertEqual(TerminalBufferSearchHelper.initialIndex(total: 4, newestFirst: false), 1)
+
+        // 5. SwiftTerm 原生正则/整词反向搜索命中最新日志行
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        terminal.feed(text: log.replacingOccurrences(of: "\n", with: "\r\n"))
+        XCTAssertTrue(terminal.searchPrevious("port\\s+517[34]", caseSensitive: false, regex: true, wholeWord: false))
+        XCTAssertTrue(terminal.searchNext("error", caseSensitive: false, regex: false, wholeWord: true))
+        terminal.clearLogSearch()
+    }
+
+    func testTerminalStageSlotsDirectorStackSlotAssignmentDeduplicatesAndSwapsAtomically() {
+        let initial = TerminalDirectorAssignment(masterID: "c1", stackIDs: ["c2", "c3", "c4"])
+
+        // 1. 副屏第 0 槽替换为外部配置 c5
+        let replaced = TerminalStageSlots.assignDirectorStackSlot(at: 0, configurationID: "c5", current: initial)
+        XCTAssertEqual(replaced, TerminalDirectorAssignment(masterID: "c1", stackIDs: ["c5", "c3", "c4"]))
+
+        // 2. 副屏第 0 槽选择另一副屏 c4 -> 原子互换，零重复
+        let swappedStack = TerminalStageSlots.assignDirectorStackSlot(at: 0, configurationID: "c4", current: initial)
+        XCTAssertEqual(swappedStack, TerminalDirectorAssignment(masterID: "c1", stackIDs: ["c4", "c3", "c2"]))
+
+        // 3. 副屏第 1 槽选择当前主屏 c1 -> 与主屏原子互换，原副屏 c3 升为主屏
+        let swappedWithMaster = TerminalStageSlots.assignDirectorStackSlot(at: 1, configurationID: "c1", current: initial)
+        XCTAssertEqual(swappedWithMaster, TerminalDirectorAssignment(masterID: "c3", stackIDs: ["c2", "c1", "c4"]))
+    }
+
+    func testTerminalSplitRatioGridScopeAndSidebarFilterPersistence() throws {
+        XCTAssertEqual(TerminalSplitRatio.clamped(0.1), TerminalSplitRatio.minRatio)
+        XCTAssertEqual(TerminalSplitRatio.clamped(0.9), TerminalSplitRatio.maxRatio)
+        XCTAssertEqual(TerminalSplitRatio.clamped(.nan), TerminalSplitRatio.defaultRatio)
+        XCTAssertEqual(TerminalSplitRatio.clamped(0.6), 0.6)
+
+        let suiteName = "GridScopeSidebarFilterTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 网格模式默认跨工作区活跃，并持久化切换偏好
+        XCTAssertEqual(TerminalGridScope.load(from: defaults), .crossWorkspaceActive)
+        TerminalGridScope.currentWorkspaceAll.save(to: defaults)
+        XCTAssertEqual(TerminalGridScope.load(from: defaults), .currentWorkspaceAll)
+
+        // 侧栏筛选持久化
+        XCTAssertEqual(SidebarTreeFilter.load(from: defaults), .all)
+        SidebarTreeFilter.active.save(to: defaults)
+        XCTAssertEqual(SidebarTreeFilter.load(from: defaults), .active)
+    }
+
+    func testSidebarKeyboardNavigatorStepsAndResolvesEnterTarget() {
+        let ids = ["c1", "c2", "c3"]
+        XCTAssertNil(SidebarKeyboardNavigator.stepSelection(currentID: nil, in: [], delta: 1))
+        XCTAssertEqual(SidebarKeyboardNavigator.stepSelection(currentID: nil, in: ids, delta: 1), "c1")
+        XCTAssertEqual(SidebarKeyboardNavigator.stepSelection(currentID: nil, in: ids, delta: -1), "c3")
+        XCTAssertEqual(SidebarKeyboardNavigator.stepSelection(currentID: "c1", in: ids, delta: 1), "c2")
+        XCTAssertEqual(SidebarKeyboardNavigator.stepSelection(currentID: "c3", in: ids, delta: 1), "c1")
+        XCTAssertEqual(SidebarKeyboardNavigator.stepSelection(currentID: "c1", in: ids, delta: -1), "c3")
+
+        XCTAssertEqual(SidebarKeyboardNavigator.resolvedEnterTarget(highlightedID: "c2", in: ids), "c2")
+        XCTAssertEqual(SidebarKeyboardNavigator.resolvedEnterTarget(highlightedID: "stale", in: ids), "c1")
+        XCTAssertEqual(SidebarKeyboardNavigator.resolvedEnterTarget(highlightedID: nil, in: ids), "c1")
+        XCTAssertNil(SidebarKeyboardNavigator.resolvedEnterTarget(highlightedID: nil, in: []))
+    }
+
+    func testTerminalAutoFocusOnLaunchPolicySilentlyFocusesOnlyOnIdleTerminalCanvas() {
+        // 1. 终端舞台空选中 -> 静默切入
+        XCTAssertTrue(
+            TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
+                selectedRoute: .terminalStage,
+                focusedConfigurationID: nil,
+                focusedSessionState: .inactive,
+                focusedHasFailure: false,
+                launchedConfigurationID: "cfg-new"
+            )
+        )
+        // 2. 终端舞台停在未启动/已停止非异常画布 -> 静默切入
+        XCTAssertTrue(
+            TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
+                selectedRoute: .terminalStage,
+                focusedConfigurationID: "cfg-idle",
+                focusedSessionState: .inactive,
+                focusedHasFailure: false,
+                launchedConfigurationID: "cfg-new"
+            )
+        )
+        // 3. 正在查看活跃终端 -> 绝不打断
+        XCTAssertFalse(
+            TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
+                selectedRoute: .terminalStage,
+                focusedConfigurationID: "cfg-live",
+                focusedSessionState: .running,
+                focusedHasFailure: false,
+                launchedConfigurationID: "cfg-new"
+            )
+        )
+        // 4. 正在排查异常终端 -> 绝不打断
+        XCTAssertFalse(
+            TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
+                selectedRoute: .terminalStage,
+                focusedConfigurationID: "cfg-failed",
+                focusedSessionState: .exited(1),
+                focusedHasFailure: true,
+                launchedConfigurationID: "cfg-new"
+            )
+        )
+        // 5. 停在管理页 -> 绝不打断
+        XCTAssertFalse(
+            TerminalAutoFocusOnLaunchPolicy.shouldSilentlyFocusLaunchedTerminal(
+                selectedRoute: .configurations,
+                focusedConfigurationID: nil,
+                focusedSessionState: .inactive,
+                focusedHasFailure: false,
+                launchedConfigurationID: "cfg-new"
+            )
+        )
+    }
+
+    @MainActor
+    func testFocusTerminalInMainWindowDeliversUnifiedActionWithoutImplicitShellLaunch() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevEnvFocusContract-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = ProjectRecordStore(fileURL: tempDir.appendingPathComponent("project-records.json"))
+        let projectsModel = ProjectsViewModel(store: store)
+        let runCoordinator = ProjectRunCoordinator(projectsModel: projectsModel)
+        let config = try XCTUnwrap(
+            runCoordinator.createRunConfiguration(
+                projectID: nil,
+                name: "API Server",
+                command: "echo hello",
+                workingDirectory: tempDir.path,
+                webURL: nil
+            )
+        )
+        let delegate = DevEnvAppDelegate(projectsModel: projectsModel, runCoordinator: runCoordinator)
+        let activationPolicy = NSApplication.shared.activationPolicy()
+        defer { NSApplication.shared.setActivationPolicy(activationPolicy) }
+
+        var received: [Notification] = []
+        let cancellable = NotificationCenter.default.publisher(for: .devEnvStatusBarAction)
+            .filter { $0.userInfo?["configurationID"] as? String == config.id }
+            .sink { received.append($0) }
+        defer { cancellable.cancel() }
+
+        delegate.connectMainWindow {}
+        delegate.focusTerminalInMainWindow(configurationID: config.id, openInspector: true)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        XCTAssertEqual(received.count, 1)
+        XCTAssertEqual(received.first?.userInfo?["action"] as? String, DevEnvStatusBarAction.focusTerminal.rawValue)
+        XCTAssertEqual(received.first?.userInfo?["configurationID"] as? String, config.id)
+        XCTAssertEqual(received.first?.userInfo?["openInspector"] as? Bool, true)
+        XCTAssertNil(
+            runCoordinator.session(for: config.id),
+            "DEC-001: 聚焦未启动配置到终端舞台不得隐式拉起空闲 Shell"
+        )
+    }
 }

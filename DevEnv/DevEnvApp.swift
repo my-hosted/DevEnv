@@ -4,9 +4,17 @@ import SwiftUI
 
 extension Notification.Name {
     static let devEnvStatusBarAction = Notification.Name("DevEnv.statusBarAction")
+    static let devEnvFocusTerminal = Notification.Name("DevEnv.focusTerminal")
     static let devEnvCheckForUpdates = Notification.Name("DevEnv.checkForUpdates")
     static let devEnvFocusSearch = Notification.Name("DevEnv.focusSearch")
     static let devEnvFocusSidebarSearch = Notification.Name("DevEnv.focusSidebarSearch")
+    static let devEnvSearchNext = Notification.Name("DevEnv.searchNext")
+    static let devEnvSearchPrevious = Notification.Name("DevEnv.searchPrevious")
+    static let devEnvTerminalFontZoomIn = Notification.Name("DevEnv.terminalFontZoomIn")
+    static let devEnvTerminalFontZoomOut = Notification.Name("DevEnv.terminalFontZoomOut")
+    static let devEnvTerminalFontZoomReset = Notification.Name("DevEnv.terminalFontZoomReset")
+    static let devEnvClearTerminal = Notification.Name("DevEnv.clearTerminal")
+    static let devEnvScrollTerminalToBottom = Notification.Name("DevEnv.scrollTerminalToBottom")
     static let devEnvRefresh = Notification.Name("DevEnv.refresh")
     static let devEnvToggleSidebar = Notification.Name("DevEnv.toggleSidebar")
     static let devEnvToggleInspector = Notification.Name("DevEnv.toggleInspector")
@@ -16,6 +24,7 @@ extension Notification.Name {
 enum DevEnvStatusBarAction: String {
     case open
     case showRuns
+    case focusTerminal
 }
 
 /// 透明几何标记视图：用于告诉 `WindowFillToggle` 当前区域属于 SwiftUI `.plain` 交互控件，
@@ -300,8 +309,10 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     private(set) var suppressedAutoUpdateOnLaunch = false
 
     private struct MainWindowRequest {
+        var action: DevEnvStatusBarAction = .open
         var configurationID: String?
         var detailTab: String?
+        var openInspector = false
     }
 
     override convenience init() {
@@ -477,8 +488,32 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openMainWindow(configurationID: String? = nil, detailTab: String? = nil) {
+        enqueueMainWindowRequest(
+            MainWindowRequest(
+                action: .open,
+                configurationID: configurationID,
+                detailTab: detailTab,
+                openInspector: false
+            )
+        )
+    }
+
+    /// 统一的主窗口终端聚焦入口（DEC-001: A），供状态栏与 CLI `devenv focus` 复用：
+    /// 唤起主窗口并将指定运行配置聚焦到终端舞台（尊重双屏/导播台布局，不对未启动配置隐式拉空 Shell）。
+    func focusTerminalInMainWindow(configurationID: String, openInspector: Bool = false) {
+        enqueueMainWindowRequest(
+            MainWindowRequest(
+                action: .focusTerminal,
+                configurationID: configurationID,
+                detailTab: nil,
+                openInspector: openInspector
+            )
+        )
+    }
+
+    private func enqueueMainWindowRequest(_ request: MainWindowRequest) {
         launchedInBackground = false
-        pendingMainWindowRequest = MainWindowRequest(configurationID: configurationID, detailTab: detailTab)
+        pendingMainWindowRequest = request
         NSApplication.shared.setActivationPolicy(.regular)
         // 正常情况下由 SwiftUI 单例 Window 场景创建并前置主窗口。
         // 但在「登录时重新打开窗口」等状态恢复 / 后台启动路径下，SwiftUI 不会自动创建 Window 场景窗口，
@@ -583,8 +618,9 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
         var userInfo: [AnyHashable: Any] = [:]
         if let configurationID = request.configurationID { userInfo["configurationID"] = configurationID }
         if let detailTab = request.detailTab { userInfo["detailTab"] = detailTab }
+        if request.openInspector { userInfo["openInspector"] = true }
         let notificationInfo = userInfo.isEmpty ? nil : userInfo
-        postStatusBarAction(.open, userInfo: notificationInfo)
+        postStatusBarAction(request.action, userInfo: notificationInfo)
     }
 
     func rebuildStatusMenu() {
@@ -818,8 +854,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSession(_ sender: NSMenuItem) {
         guard let configuration = menuConfiguration(sender) else { return }
-        openMainWindow(configurationID: configuration.id, detailTab: "终端")
-        runCoordinator.openTerminal(configuration)
+        focusTerminalInMainWindow(configurationID: configuration.id)
     }
 
     @objc private func showConfiguration(_ sender: NSMenuItem) {
@@ -947,10 +982,40 @@ struct DevEnvApp: App {
                     NotificationCenter.default.post(name: .devEnvFocusSearch, object: nil)
                 }
                 .keyboardShortcut("f", modifiers: .command)
+                Button("查找下一个") {
+                    NotificationCenter.default.post(name: .devEnvSearchNext, object: nil)
+                }
+                .keyboardShortcut("g", modifiers: .command)
+                Button("查找上一个") {
+                    NotificationCenter.default.post(name: .devEnvSearchPrevious, object: nil)
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
                 Button("快速定位终端…") {
                     NotificationCenter.default.post(name: .devEnvFocusSidebarSearch, object: nil)
                 }
                 .keyboardShortcut("p", modifiers: .command)
+                Divider()
+                Button("放大终端字体") {
+                    NotificationCenter.default.post(name: .devEnvTerminalFontZoomIn, object: nil)
+                }
+                .keyboardShortcut("+", modifiers: .command)
+                Button("缩小终端字体") {
+                    NotificationCenter.default.post(name: .devEnvTerminalFontZoomOut, object: nil)
+                }
+                .keyboardShortcut("-", modifiers: .command)
+                Button("重置终端字体") {
+                    NotificationCenter.default.post(name: .devEnvTerminalFontZoomReset, object: nil)
+                }
+                .keyboardShortcut("0", modifiers: .command)
+                Button("清空当前终端") {
+                    NotificationCenter.default.post(name: .devEnvClearTerminal, object: nil)
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                Button("滚至终端底部") {
+                    NotificationCenter.default.post(name: .devEnvScrollTerminalToBottom, object: nil)
+                }
+                .keyboardShortcut(.downArrow, modifiers: .command)
+                Divider()
                 Button("刷新") {
                     NotificationCenter.default.post(name: .devEnvRefresh, object: nil)
                 }

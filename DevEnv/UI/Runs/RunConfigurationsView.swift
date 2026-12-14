@@ -1000,128 +1000,98 @@ extension ContentView {
     func runConfigurationDetailCard(_ configuration: ProjectRunConfiguration) -> some View {
         let project = configuration.associatedProject(in: projectsModel.records)
         let session = runCoordinator.session(for: configuration.id)
-        let activeDetailTab = runDetailTab == "终端" ? "终端" : "详情"
         let hasLiveExecution = session?.currentExecution != nil
         let hasFailure = session?.failureMessage != nil
         return VStack(alignment: .leading, spacing: 0) {
             runInspectorHeader(configuration)
             Divider().opacity(0.6)
-            HStack(spacing: 0) {
-                ForEach(["终端", "详情"], id: \.self) { tab in
-                    Button { runDetailTab = tab } label: {
-                        Label(tab, systemImage: tab == "终端" ? "terminal" : "doc.text")
-                            .font(.system(size: 13, weight: activeDetailTab == tab ? .semibold : .regular))
-                            .foregroundStyle(activeDetailTab == tab ? AppTheme.accent : Color.secondary)
-                            .frame(height: 38)
-                            .overlay(alignment: .bottom) {
-                                if activeDetailTab == tab { Rectangle().fill(AppTheme.accent).frame(height: 2) }
-                            }
-                            .padding(.horizontal, 12)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(activeDetailTab == tab ? .isSelected : [])
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            Divider().opacity(0.6)
-            if activeDetailTab == "终端" {
-                runTerminalPanel(configuration)
-                    .padding(.horizontal, 14).padding(.top, 14)
-                if let failure = session?.failureMessage {
-                    Label(failure, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange)
-                        .lineLimit(3).textSelection(.enabled)
-                        .padding(.horizontal, 20).padding(.top, 12)
-                }
-                runSessionSummary(configuration)
-                    .padding(20)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        runDetailRow("关联项目") {
-                            if let project {
-                                Button {
-                                    openProject(project)
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "folder.fill")
-                                        Text(project.title).lineLimit(1)
-                                        Image(systemName: "arrow.up.right").font(.caption2)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(AppTheme.accent)
-                                .help("查看项目详情：\(project.path)")
-                            } else {
-                                HStack(spacing: 8) {
-                                    Text(configuration.projectID == nil ? "独立运行（未关联项目）" : configuration.missingProjectTitle)
-                                        .foregroundStyle(.secondary)
-                                    if configuration.projectID != nil {
-                                        Button("编辑关联") { beginEditingRunConfiguration(configuration) }
-                                            .buttonStyle(.bordered)
-                                            .controlSize(.mini)
-                                            .disabled(projectsModel.mutationsArePaused)
-                                    }
-                                }
-                            }
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    runDetailRow("关联项目") {
                         if let project {
-                            runDetailRow("项目路径") { runDetailField(project.path) }
-                        }
-                        runDetailRow("命令") { runDetailField(configuration.command) }
-                        runDetailRow("工作目录") {
-                            runDetailField(configuration.workingDirectory.isEmpty ? (project?.path ?? (configuration.projectID == nil ? "默认：当前用户目录" : "默认：关联项目目录（已失效）")) : configuration.workingDirectory)
-                        }
-                        runDetailRow("关联网页") {
-                            if let address = configuration.webURL, !address.isEmpty {
-                                Button {
-                                    _ = runCoordinator.openWebPage(for: configuration)
-                                } label: {
-                                    Label(address, systemImage: "safari")
-                                        .lineLimit(1)
+                            Button {
+                                openProject(project)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "folder.fill")
+                                    Text(project.title).lineLimit(1)
+                                    Image(systemName: "arrow.up.right").font(.caption2)
                                 }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(AppTheme.accent)
-                                .help("在默认浏览器打开")
-                                .disabled(!runCoordinator.canOpenWebPage(for: configuration))
-                            } else {
-                                Text("未配置").foregroundStyle(.secondary)
                             }
-                        }
-                        if configuration.autoOpenWeb, configuration.webURL?.isEmpty == false {
-                            runDetailRow("自动打开") {
-                                Text("运行 \(configuration.autoOpenWebDelaySeconds) 秒后打开")
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.accent)
+                            .help("查看项目详情：\(project.path)")
+                        } else {
+                            HStack(spacing: 8) {
+                                Text(configuration.projectID == nil ? "独立运行（未关联项目）" : configuration.missingProjectTitle)
                                     .foregroundStyle(.secondary)
+                                if configuration.projectID != nil {
+                                    Button("编辑关联") { beginEditingRunConfiguration(configuration) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .disabled(projectsModel.mutationsArePaused)
+                                }
                             }
-                        }
-                        runDetailRow("端口", showsDivider: hasLiveExecution || hasFailure) {
-                            Text(runPortsText(configuration)).foregroundStyle(.secondary)
-                        }
-                        if let execution = session?.currentExecution {
-                            runDetailRow("运行目录", showsDivider: hasFailure) {
-                                runDetailField(execution.workingDirectory ?? "尚未解析")
-                            }
-                        }
-                        if let failure = session?.failureMessage {
-                            runDetailRow("异常信息", showsDivider: false) {
-                                Text(failure)
-                                    .font(.caption)
-                                    .foregroundStyle(.orange)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        if runCoordinator.hasCommandDraft(configurationID: configuration.id) {
-                            Label("命令修改将在成功启动后保存", systemImage: "clock.arrow.circlepath")
-                                .font(.caption).foregroundStyle(.secondary).padding(.vertical, 10)
                         }
                     }
-                    .padding(.horizontal, 20).padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let project {
+                        runDetailRow("项目路径") { runDetailField(project.path) }
+                    }
+                    runDetailRow("命令") { runDetailField(configuration.command) }
+                    runDetailRow("工作目录") {
+                        runDetailField(configuration.workingDirectory.isEmpty ? (project?.path ?? (configuration.projectID == nil ? "默认：当前用户目录" : "默认：关联项目目录（已失效）")) : configuration.workingDirectory)
+                    }
+                    runDetailRow("关联网页") {
+                        if let address = configuration.webURL, !address.isEmpty {
+                            Button {
+                                _ = runCoordinator.openWebPage(for: configuration)
+                            } label: {
+                                Label(address, systemImage: "safari")
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.accent)
+                            .help("在默认浏览器打开")
+                            .disabled(!runCoordinator.canOpenWebPage(for: configuration))
+                        } else {
+                            Text("未配置").foregroundStyle(.secondary)
+                        }
+                    }
+                    if configuration.autoOpenWeb, configuration.webURL?.isEmpty == false {
+                        runDetailRow("自动打开") {
+                            Text("运行 \(configuration.autoOpenWebDelaySeconds) 秒后打开")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    runDetailRow("端口", showsDivider: hasLiveExecution || hasFailure) {
+                        Text(runPortsText(configuration)).foregroundStyle(.secondary)
+                    }
+                    if let execution = session?.currentExecution {
+                        runDetailRow("运行目录", showsDivider: hasFailure) {
+                            runDetailField(execution.workingDirectory ?? "尚未解析")
+                        }
+                    }
+                    if let failure = session?.failureMessage {
+                        runDetailRow("异常信息", showsDivider: false) {
+                            Text(failure)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    if runCoordinator.hasCommandDraft(configurationID: configuration.id) {
+                        Label("命令修改将在成功启动后保存", systemImage: "clock.arrow.circlepath")
+                            .font(.caption).foregroundStyle(.secondary).padding(.vertical, 10)
+                    }
                 }
-                .frame(maxHeight: .infinity)
+                .padding(.horizontal, 20).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxHeight: .infinity)
+
+            runSessionSummary(configuration)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
         }
         .background(AppTheme.cardSurface)
     }
@@ -1132,7 +1102,7 @@ extension ContentView {
         let state = session?.state ?? .inactive
         let projectUnavailable = (configuration.projectID != nil && project == nil) || project?.availability.isUnavailable == true
         let cannotEdit = projectsModel.mutationsArePaused || runCoordinator.activeDeletion?.configurationIDs.contains(configuration.id) == true
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 runConfigurationLogo(configuration, size: 46)
                 Text(configuration.name).font(.system(size: 18, weight: .bold))
@@ -1162,7 +1132,20 @@ extension ContentView {
                 .help("关闭详情面板（不会关闭终端）")
                 .accessibilityLabel("关闭运行配置详情面板")
             }
-            HStack(spacing: 10) {
+
+            // DEC-008: A — 确立终端舞台为唯一终端查看场，提供直达主按钮
+            Button {
+                focusTerminal(configuration: configuration, exitGridIfNeeded: true)
+            } label: {
+                Label("前往终端查看", systemImage: "terminal")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .help("在终端舞台中聚焦查看此运行配置")
+
+            HStack(spacing: 8) {
                 Button { run(configuration, project: project) } label: {
                     Label("启动", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
@@ -1271,86 +1254,6 @@ extension ContentView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             runConfigurationEditorPresentation = RunConfigurationEditorPresentation(configuration: nil)
         }
-    }
-
-    func terminalToolbarIcon(_ systemName: String) -> some View {
-        Image(systemName: systemName)
-            .frame(width: 26, height: 26)
-            .contentShape(Rectangle())
-    }
-
-    func runTerminalPanel(_ configuration: ProjectRunConfiguration) -> some View {
-        let session = runCoordinator.session(for: configuration.id)
-        let state = session?.state ?? .inactive
-        let terminal = session?.terminalView as? AdaptiveProjectRunTerminalView
-        let hasOutput = session?.hasTerminal == true
-        return VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                Text("\(configuration.name) · 终端").font(.callout).lineLimit(1)
-                Spacer(minLength: 0)
-                Button {
-                    guard let terminal else { return }
-                    if terminal.selectedRange().length > 0 {
-                        terminal.copy(terminal)
-                    } else {
-                        let text = terminal.copyableBufferText()
-                        guard !text.isEmpty else { return }
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(text, forType: .string)
-                    }
-                } label: { terminalToolbarIcon("doc.on.doc") }
-                .disabled(!hasOutput || terminal == nil)
-                .help("复制全部终端输出（有选中内容时复制选中）").accessibilityLabel("复制终端输出")
-                Button {
-                    focusTerminal(configuration: configuration, exitGridIfNeeded: true)
-                } label: {
-                    terminalToolbarIcon("arrow.up.left.and.arrow.down.right")
-                }
-                .help("在终端舞台中查看").accessibilityLabel("在终端舞台中查看 \(configuration.name)")
-                Button { runCoordinator.clearTerminal(configurationID: configuration.id) } label: {
-                    terminalToolbarIcon("trash")
-                }
-                .disabled(!hasOutput)
-                .help("清空终端输出").accessibilityLabel("清空终端输出")
-                if TerminalCloseButtonPolicy.showsStandaloneCloseButton(hasTerminal: hasOutput, state: state) {
-                    Button { runCoordinator.closeTerminal(configurationID: configuration.id) } label: { terminalToolbarIcon("xmark") }
-                        .help("关闭终端").accessibilityLabel("关闭终端")
-                }
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.primary.opacity(0.75))
-            .padding(.horizontal, 14).frame(height: 38)
-            .background(AppTheme.terminalHeader)
-            if let session, hasOutput {
-                ProjectTerminalView(terminalView: session.terminalView, autoFocus: !runSearchIsFocused && !sidebarSearchIsFocused)
-                    .id(configuration.id)
-                    .frame(minHeight: 180, maxHeight: .infinity)
-                    .accessibilityLabel("运行配置 \(configuration.name) 的终端")
-            } else {
-                VStack(spacing: 12) {
-                    Image(systemName: "terminal").font(.system(size: 30, weight: .light))
-                        .foregroundStyle(.secondary)
-                    Text("终端会话尚未启动")
-                        .font(.headline).foregroundStyle(.primary.opacity(0.9))
-                    Text("打开终端后可直接输入命令，或点击启动执行配置命令")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button("打开终端") {
-                        runSearchIsFocused = false
-                        sidebarSearchIsFocused = false
-                        runCoordinator.openTerminal(configuration)
-                    }
-                    .disabled(!configuration.isEnabled || (configuration.projectID != nil && configuration.associatedProject(in: projectsModel.records) == nil))
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
-                .background(AppTheme.terminalCanvas)
-            }
-        }
-        .background(AppTheme.terminalCanvas)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.terminalBorder))
-        .environment(\.colorScheme, resolvedTerminalColorScheme)
     }
 
     func runDetailRow<Content: View>(
