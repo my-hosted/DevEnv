@@ -69,6 +69,84 @@ extension ContentView {
 
                     Divider().opacity(0.45).padding(.leading, 14)
 
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("配色预设")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("5 套浅色与深色配套主题，切换后即时同步应用界面与全部运行中终端")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 124), spacing: 8)],
+                            spacing: 8
+                        ) {
+                            ForEach(AppThemePreset.allCases) { preset in
+                                let isSelected = appThemePreset == preset
+                                let swatches = preset.previewSwatches(for: appColorScheme)
+                                Button {
+                                    AppThemePreset.setCurrent(preset)
+                                    appThemePreset = preset
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 7) {
+                                        HStack(spacing: 4) {
+                                            Text(preset.title)
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 2)
+                                            if isSelected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(AppTheme.accent)
+                                            }
+                                        }
+
+                                        Text(preset.subtitle)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+
+                                        HStack(spacing: 5) {
+                                            ForEach(Array(swatches.enumerated()), id: \.offset) { _, color in
+                                                Circle()
+                                                    .fill(color)
+                                                    .frame(width: 12, height: 12)
+                                                    .overlay(
+                                                        Circle()
+                                                            .stroke(Color.primary.opacity(0.16), lineWidth: 0.75)
+                                                    )
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(
+                                        isSelected ? AppTheme.accent.opacity(0.10) : AppTheme.innerCard,
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .stroke(
+                                                isSelected ? AppTheme.accent : AppTheme.border,
+                                                lineWidth: isSelected ? 1.5 : 1
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(preset.title)（\(preset.subtitle)）")
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+
+                    Divider().opacity(0.45).padding(.leading, 14)
+
                     settingsFormRow(
                         title: "终端外观",
                         subtitle: "默认跟随应用浅/深色；开启「始终深色」可在浅色界面中保留深炭终端"

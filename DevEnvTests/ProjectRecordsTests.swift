@@ -1452,8 +1452,11 @@ final class ProjectRecordsTests: XCTestCase {
             ("ruby3.3 app.rb", "ruby", "RuntimeRubyLogo"),
             ("openresty -p . -c nginx.conf", "lua", "RuntimeLuaLogo"),
             ("lua5.4 worker.lua", "lua", "RuntimeLuaLogo"),
+            ("flutter run -d macos", "flutter", "RuntimeFlutterLogo"),
+            ("swift run DevEnvCLI", "swift", "RuntimeSwiftLogo"),
+            ("docker compose up", "docker", "RuntimeDockerLogo"),
+            ("NODE_OPTIONS=--use-system-ca \\\nbun run dev -- --port 3061", "node", "RuntimeNodeLogo"),
             // Non-runtime or argument-only mentions must safely fall back to nil.
-            ("docker compose up", nil, nil),
             ("redis-server --port 6379", nil, nil),
             ("echo node python cargo", nil, nil),
             ("   ", nil, nil),
@@ -1476,5 +1479,87 @@ final class ProjectRecordsTests: XCTestCase {
                 "独立运行配置「\(entry.command)」品牌资产不符合预期"
             )
         }
+    }
+
+    func testProjectProfileInspectsStacksTopologiesAndCommandSuggestions() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devenv-profile-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Node + Vite + Bun
+        let viteDir = root.appendingPathComponent("vite-bun", isDirectory: true)
+        try FileManager.default.createDirectory(at: viteDir, withIntermediateDirectories: true)
+        try Data(#"{"dependencies":{"vite":"^6.0.0","vue":"^3.5.0"},"scripts":{"dev":"vite","build":"vite build"}}"#.utf8)
+            .write(to: viteDir.appendingPathComponent("package.json"))
+        try Data().write(to: viteDir.appendingPathComponent("bun.lock"))
+        let viteProfile = ProjectProfile.inspect(projectRoot: viteDir.path)
+        XCTAssertEqual(viteProfile.primaryRuntimeID, "node")
+        XCTAssertEqual(viteProfile.packageManager, "Bun")
+        XCTAssertTrue(viteProfile.frameworks.contains("Vite"))
+        XCTAssertEqual(viteProfile.compactTags, ["Vite", "Vue"])
+        XCTAssertEqual(viteProfile.suggestedCommands.first?.command, "bun run dev")
+
+        // 2. Python + Flask + uv + ./scripts/dev_server.sh
+        let pyDir = root.appendingPathComponent("flask-uv", isDirectory: true)
+        let pyScripts = pyDir.appendingPathComponent("scripts", isDirectory: true)
+        try FileManager.default.createDirectory(at: pyScripts, withIntermediateDirectories: true)
+        try Data("[project]\ndependencies = [\"flask>=3.0\"]\n".utf8)
+            .write(to: pyDir.appendingPathComponent("pyproject.toml"))
+        try Data().write(to: pyDir.appendingPathComponent("uv.lock"))
+        try Data("#!/usr/bin/env bash\nuv run flask --app manage.py run\n".utf8)
+            .write(to: pyScripts.appendingPathComponent("dev_server.sh"))
+        try Data("from flask import Flask\n".utf8)
+            .write(to: pyDir.appendingPathComponent("manage.py"))
+        let pyProfile = ProjectProfile.inspect(projectRoot: pyDir.path)
+        XCTAssertEqual(pyProfile.primaryRuntimeID, "python")
+        XCTAssertEqual(pyProfile.packageManager, "uv")
+        XCTAssertEqual(pyProfile.frameworks, ["Flask"])
+        XCTAssertEqual(pyProfile.suggestedCommands.first?.command, "./scripts/dev_server.sh")
+
+        // 3. 运行配置三级兜底：./scripts/dev_server.sh 通过 L2 脚本轻读识别为 python
+        let scriptConfig = ProjectRunConfiguration(
+            name: "API",
+            command: "APP_PORT=3060 ./scripts/dev_server.sh",
+            workingDirectory: "."
+        )
+        XCTAssertEqual(
+            devEnvRuntimeBrandID(forConfiguration: scriptConfig, projectRoot: pyDir.path, projectProfile: nil),
+            "python"
+        )
+        // L3: 命令本身无法识别、脚本不存在时，回退关联项目主运行时
+        let unknownCmdConfig = ProjectRunConfiguration(
+            name: "Custom",
+            command: "custom-launcher --serve",
+            workingDirectory: "."
+        )
+        XCTAssertEqual(
+            devEnvRuntimeBrandID(forConfiguration: unknownCmdConfig, projectRoot: pyDir.path, projectProfile: pyProfile),
+            "python"
+        )
+
+        // 4. Flutter
+        let flutterDir = root.appendingPathComponent("flutter-app", isDirectory: true)
+        try FileManager.default.createDirectory(at: flutterDir, withIntermediateDirectories: true)
+        try Data("name: demo\ndependencies:\n  flutter:\n    sdk: flutter\n".utf8)
+            .write(to: flutterDir.appendingPathComponent("pubspec.yaml"))
+        let flutterProfile = ProjectProfile.inspect(projectRoot: flutterDir.path)
+        XCTAssertEqual(flutterProfile.primaryRuntimeID, "flutter")
+        XCTAssertEqual(flutterProfile.suggestedCommands.first?.command, "flutter run")
+
+        // 5. 复合项目（根目录仅 Dockerfile，子目录含 backend + frontend）
+        let multiDir = root.appendingPathComponent("personal-os", isDirectory: true)
+        let backendDir = multiDir.appendingPathComponent("backend", isDirectory: true)
+        let frontendDir = multiDir.appendingPathComponent("frontend", isDirectory: true)
+        try FileManager.default.createDirectory(at: backendDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: frontendDir, withIntermediateDirectories: true)
+        try Data("FROM alpine\n".utf8).write(to: multiDir.appendingPathComponent("Dockerfile"))
+        try Data("fastapi\n".utf8).write(to: backendDir.appendingPathComponent("requirements.txt"))
+        try Data(#"{"dependencies":{"next":"15.0.0"},"scripts":{"dev":"next dev"}}"#.utf8)
+            .write(to: frontendDir.appendingPathComponent("package.json"))
+        let multiProfile = ProjectProfile.inspect(projectRoot: multiDir.path)
+        XCTAssertEqual(multiProfile.topology, .multiDirectory)
+        XCTAssertEqual(multiProfile.subprojects.map(\.relativePath), ["backend", "frontend"])
+        XCTAssertTrue(multiProfile.searchableTokens.contains("python"))
+        XCTAssertTrue(multiProfile.searchableTokens.contains("node"))
     }
 }

@@ -175,11 +175,11 @@ extension ContentView {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
-            TextField("搜索项目名称、路径…", text: $projectSearchText)
+            TextField("搜索项目名称、路径、技术栈…", text: $projectSearchText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .focused($projectSearchIsFocused)
-                .accessibilityLabel("搜索项目标题或路径")
+                .accessibilityLabel("搜索项目标题、路径或技术栈")
             if !projectSearchText.isEmpty {
                 Button { projectSearchText = "" } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -215,6 +215,7 @@ extension ContentView {
         let configurations = runCoordinator.runConfigurations(projectID: project.id)
         let hasActiveSession = configurations.contains { runCoordinator.session(for: $0.id)?.state.isLive == true }
         let repository = projectsModel.repositoryState(for: project)
+        let profile = projectsModel.profile(for: project)
         return HStack(spacing: 10) {
             if isSelectingProjects {
                 Toggle("", isOn: projectSelectionBinding(project.id))
@@ -223,11 +224,28 @@ extension ContentView {
             }
             Button { selectedProjectID = project.id } label: {
                 HStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "folder.fill").font(.system(size: 22)).foregroundStyle(AppTheme.accent)
-                        Text(project.title).fontWeight(.medium).lineLimit(1)
-                        if case let .unavailable(reason) = project.availability {
-                            projectUnavailableBadge(reason: reason)
+                    HStack(spacing: 10) {
+                        projectBrandIcon(project, size: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(project.title).fontWeight(.medium).lineLimit(1)
+                                if case let .unavailable(reason) = project.availability {
+                                    projectUnavailableBadge(reason: reason)
+                                }
+                            }
+                            if !profile.compactTags.isEmpty {
+                                HStack(spacing: 4) {
+                                    ForEach(profile.compactTags, id: \.self) { tag in
+                                        Text(tag)
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 5.5)
+                                            .padding(.vertical, 1)
+                                            .background(AppTheme.innerCard, in: Capsule())
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
                         }
                     }
                     .frame(minWidth: detailColumnCount > 0 ? 148 : 0, maxWidth: .infinity, alignment: .leading)
@@ -488,6 +506,7 @@ extension ContentView {
             VStack(spacing: 0) {
                 VStack(spacing: 12) {
                     projectDetailHeader(project)
+                    projectProfileCard(project)
                     projectGitCard(project)
                     if case let .unavailable(reason) = project.availability {
                         Label("项目目录不可用：\(reason)", systemImage: "folder.badge.questionmark")
@@ -522,6 +541,68 @@ extension ContentView {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AppTheme.cardSurface)
+        }
+    }
+
+    @ViewBuilder
+    func projectProfileCard(_ project: ProjectRecord) -> some View {
+        let profile = projectsModel.profile(for: project)
+        if !profile.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    projectBrandIcon(project, size: 26)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("项目识别")
+                                .font(.subheadline.weight(.semibold))
+                            if let topologyBadge = profile.topology.badgeTitle {
+                                Text(topologyBadge)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(AppTheme.accent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(AppTheme.accent.opacity(0.12), in: Capsule())
+                            }
+                        }
+                        let summaryParts: [String] = {
+                            var parts: [String] = []
+                            if let runtime = profile.runtimeDisplayName { parts.append(runtime) }
+                            parts.append(contentsOf: profile.frameworks)
+                            if let pm = profile.packageManager { parts.append(pm) }
+                            return parts
+                        }()
+                        Text(summaryParts.isEmpty ? "已识别子目录技术栈" : summaryParts.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                if !profile.subprojects.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(profile.subprojects.prefix(4)) { sub in
+                            HStack(spacing: 4) {
+                                Text(sub.relativePath)
+                                    .font(.caption2.monospaced().weight(.medium))
+                                Text(sub.displayLabel)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(AppTheme.border)
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
         }
     }
 

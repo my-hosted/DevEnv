@@ -8,6 +8,7 @@ struct StatusBarPopoverView: View {
     static let panelWidth: CGFloat = 396
     static let listMaxHeight: CGFloat = 340
 
+    @AppStorage(AppThemePreset.storageKey) private var appThemePreset = AppThemePreset.load()
     @ObservedObject var panelModel: StatusBarPanelModel
     @ObservedObject var projectsModel: ProjectsViewModel
     @ObservedObject var runCoordinator: ProjectRunCoordinator
@@ -15,6 +16,7 @@ struct StatusBarPopoverView: View {
     @State private var hoveredEntryID: String?
 
     var body: some View {
+        let _ = AppThemePreset.setCurrent(appThemePreset)
         let snapshot = panelModel.snapshot()
 
         VStack(spacing: 0) {
@@ -429,8 +431,14 @@ struct StatusBarPopoverView: View {
     }
 
     private func serviceLogoWithBadge(_ entry: StatusBarServiceEntry) -> some View {
-        ZStack(alignment: .bottomTrailing) {
-            if let brand = devEnvRunConfigurationBrand(entry.configuration) {
+        let associatedProject = entry.configuration.associatedProject(in: projectsModel.records)
+        let brand = devEnvRunConfigurationBrand(
+            entry.configuration,
+            projectRoot: associatedProject?.path,
+            projectProfile: associatedProject.map { projectsModel.profile(for: $0) }
+        )
+        return ZStack(alignment: .bottomTrailing) {
+            if let brand {
                 devEnvRuntimeLogo(brand, size: 26, padding: 26 * 7 / 40, cornerRadius: 26 * 9 / 40)
             } else {
                 Image(systemName: "terminal")

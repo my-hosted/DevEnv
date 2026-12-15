@@ -50,6 +50,518 @@ enum ProjectRepositoryState: Equatable, Sendable {
     }
 }
 
+struct ProjectRunCommandSuggestion: Equatable, Hashable, Sendable, Identifiable {
+    let label: String
+    let command: String
+    let workingDirectory: String
+
+    var id: String { "\(workingDirectory)|\(command)" }
+}
+
+struct ProjectSubprojectSummary: Equatable, Hashable, Sendable, Identifiable {
+    let relativePath: String
+    let runtimeID: String?
+    let displayLabel: String
+
+    var id: String { relativePath }
+}
+
+enum ProjectTopology: String, Equatable, Sendable {
+    case single
+    case monorepo
+    case multiDirectory
+
+    var badgeTitle: String? {
+        switch self {
+        case .single: nil
+        case .monorepo: "Monorepo"
+        case .multiDirectory: "复合项目"
+        }
+    }
+}
+
+/// 轻量项目指纹（纯内存异步派生，零子进程、不写入持久化 schema）。
+struct ProjectProfile: Equatable, Sendable {
+    let primaryRuntimeID: String?
+    let runtimeDisplayName: String?
+    let secondaryRuntimeIDs: [String]
+    let packageManager: String?
+    let frameworks: [String]
+    let topology: ProjectTopology
+    let subprojects: [ProjectSubprojectSummary]
+    let suggestedCommands: [ProjectRunCommandSuggestion]
+
+    static let empty = ProjectProfile(
+        primaryRuntimeID: nil,
+        runtimeDisplayName: nil,
+        secondaryRuntimeIDs: [],
+        packageManager: nil,
+        frameworks: [],
+        topology: .single,
+        subprojects: [],
+        suggestedCommands: []
+    )
+
+    var isEmpty: Bool {
+        primaryRuntimeID == nil && frameworks.isEmpty && packageManager == nil && subprojects.isEmpty && topology == .single
+    }
+
+    /// 列表行展示用的 1~2 个精简技术栈标签（如 ["Vite", "Bun"]、["Flask", "uv"]、["Monorepo", "pnpm"]）。
+    var compactTags: [String] {
+        var tags: [String] = []
+        if let topologyBadge = topology.badgeTitle {
+            tags.append(topologyBadge)
+        }
+        for framework in frameworks where !tags.contains(framework) {
+            tags.append(framework)
+            if tags.count >= 2 { break }
+        }
+        if tags.count < 2, let packageManager, !tags.contains(packageManager) {
+            tags.append(packageManager)
+        }
+        if tags.isEmpty, let runtimeDisplayName {
+            tags.append(runtimeDisplayName)
+        }
+        return Array(tags.prefix(2))
+    }
+
+    /// 供项目列表搜索匹配的关键词集合。
+    var searchableTokens: [String] {
+        var tokens: [String] = []
+        if let primaryRuntimeID { tokens.append(primaryRuntimeID) }
+        if let runtimeDisplayName { tokens.append(runtimeDisplayName) }
+        tokens.append(contentsOf: secondaryRuntimeIDs)
+        if let packageManager { tokens.append(packageManager) }
+        tokens.append(contentsOf: frameworks)
+        if let badge = topology.badgeTitle { tokens.append(badge) }
+        for sub in subprojects {
+            tokens.append(sub.relativePath)
+            if let rid = sub.runtimeID { tokens.append(rid) }
+            tokens.append(sub.displayLabel)
+        }
+        return tokens
+    }
+
+    static func displayName(forRuntimeID id: String) -> String {
+        switch id {
+        case "node": "Node.js"
+        case "python": "Python"
+        case "go": "Go"
+        case "java": "Java"
+        case "rust": "Rust"
+        case "ruby": "Ruby"
+        case "lua": "Lua"
+        case "flutter": "Flutter"
+        case "swift": "Swift"
+        case "docker": "Docker"
+        default: id
+        }
+    }
+
+    static func inspect(projectRoot: String, fileManager: FileManager = .default) -> Self {
+        let rootURL = URL(fileURLWithPath: projectRoot, isDirectory: true).standardizedFileURL
+        guard let entries = try? fileManager.contentsOfDirectory(atPath: rootURL.path) else {
+            return .empty
+        }
+        let entrySet = Set(entries)
+        let rootDetection = detectSingleDirectory(at: rootURL, entrySet: entrySet, workingDirectory: ".", fileManager: fileManager)
+
+        var isMonorepo = entrySet.contains("pnpm-workspace.yaml")
+            || entrySet.contains("turbo.json")
+            || entrySet.contains("nx.json")
+            || entrySet.contains("lerna.json")
+            || rootDetection.hasWorkspacesField
+
+        let candidateSubdirs = [
+            "backend", "frontend", "server", "client", "web", "api", "admin", "app", "mobile", "service",
+            "python", "native",
+        ]
+        var detectedSubprojects: [ProjectSubprojectSummary] = []
+        var extraSuggestions: [ProjectRunCommandSuggestion] = []
+        var secondaryRuntimes: [String] = []
+
+        let shouldInspectSubdirs = isMonorepo || rootDetection.runtimeID == nil || rootDetection.runtimeID == "docker"
+        if shouldInspectSubdirs {
+            for subdir in candidateSubdirs where entrySet.contains(subdir) {
+                let subURL = rootURL.appendingPathComponent(subdir, isDirectory: true)
+                var isDir: ObjCBool = false
+                guard fileManager.fileExists(atPath: subURL.path, isDirectory: &isDir), isDir.boolValue,
+                      let subEntries = try? fileManager.contentsOfDirectory(atPath: subURL.path) else { continue }
+                let subDetection = detectSingleDirectory(
+                    at: subURL,
+                    entrySet: Set(subEntries),
+                    workingDirectory: subdir,
+                    fileManager: fileManager
+                )
+                guard let subRuntime = subDetection.runtimeID, subRuntime != "docker" else { continue }
+                var labelParts: [String] = [displayName(forRuntimeID: subRuntime)]
+                if let fw = subDetection.frameworks.first {
+                    labelParts.append(fw)
+                } else if let pm = subDetection.packageManager {
+                    labelParts.append(pm)
+                }
+                detectedSubprojects.append(ProjectSubprojectSummary(
+                    relativePath: subdir,
+                    runtimeID: subRuntime,
+                    displayLabel: labelParts.joined(separator: " · ")
+                ))
+                if subRuntime != rootDetection.runtimeID, !secondaryRuntimes.contains(subRuntime) {
+                    secondaryRuntimes.append(subRuntime)
+                }
+                extraSuggestions.append(contentsOf: subDetection.suggestions.prefix(1))
+            }
+        }
+
+        if !isMonorepo,
+           (entrySet.contains("apps") || entrySet.contains("packages")),
+           rootDetection.runtimeID == "node" {
+            isMonorepo = true
+        }
+
+        let topology: ProjectTopology
+        let primaryRuntimeID: String?
+        let packageManager: String?
+        let frameworks: [String]
+        var suggestions = rootDetection.suggestions
+
+        if isMonorepo {
+            topology = .monorepo
+            primaryRuntimeID = rootDetection.runtimeID ?? detectedSubprojects.first?.runtimeID
+            packageManager = rootDetection.packageManager
+            frameworks = rootDetection.frameworks
+        } else if (rootDetection.runtimeID == nil || rootDetection.runtimeID == "docker"), !detectedSubprojects.isEmpty {
+            topology = detectedSubprojects.count > 1 ? .multiDirectory : .single
+            primaryRuntimeID = detectedSubprojects.count == 1 ? detectedSubprojects[0].runtimeID : rootDetection.runtimeID
+            packageManager = nil
+            frameworks = []
+            suggestions.append(contentsOf: extraSuggestions)
+        } else {
+            topology = .single
+            primaryRuntimeID = rootDetection.runtimeID
+            packageManager = rootDetection.packageManager
+            frameworks = rootDetection.frameworks
+        }
+
+        // 通用本地开发脚本发现（如 ./scripts/dev_server.sh），置顶展示
+        let scriptCandidates = ["scripts/dev_server.sh", "scripts/dev.sh", "scripts/start.sh"]
+        var mergedSuggestions: [ProjectRunCommandSuggestion] = []
+        var seenIDs = Set<String>()
+        for scriptRel in scriptCandidates {
+            let scriptPath = rootURL.appendingPathComponent(scriptRel).path
+            var isDir: ObjCBool = false
+            if fileManager.fileExists(atPath: scriptPath, isDirectory: &isDir), !isDir.boolValue {
+                let suggestion = ProjectRunCommandSuggestion(
+                    label: URL(fileURLWithPath: scriptRel).lastPathComponent,
+                    command: "./\(scriptRel)",
+                    workingDirectory: "."
+                )
+                if seenIDs.insert(suggestion.id).inserted {
+                    mergedSuggestions.append(suggestion)
+                }
+            }
+        }
+        for suggestion in suggestions {
+            if seenIDs.insert(suggestion.id).inserted {
+                mergedSuggestions.append(suggestion)
+            }
+            if mergedSuggestions.count >= 4 { break }
+        }
+
+        return ProjectProfile(
+            primaryRuntimeID: primaryRuntimeID,
+            runtimeDisplayName: primaryRuntimeID.map(displayName(forRuntimeID:)),
+            secondaryRuntimeIDs: secondaryRuntimes,
+            packageManager: packageManager,
+            frameworks: Array(frameworks.prefix(3)),
+            topology: topology,
+            subprojects: detectedSubprojects,
+            suggestedCommands: Array(mergedSuggestions.prefix(4))
+        )
+    }
+
+    private struct SingleDirectoryDetection {
+        var runtimeID: String?
+        var packageManager: String?
+        var frameworks: [String] = []
+        var hasWorkspacesField = false
+        var suggestions: [ProjectRunCommandSuggestion] = []
+    }
+
+    private static func detectSingleDirectory(
+        at directoryURL: URL,
+        entrySet: Set<String>,
+        workingDirectory: String,
+        fileManager: FileManager
+    ) -> SingleDirectoryDetection {
+        var result = SingleDirectoryDetection()
+
+        // 1. Node.js / Bun / Deno
+        if entrySet.contains("package.json") || entrySet.contains("deno.json") || entrySet.contains("deno.jsonc") {
+            result.runtimeID = "node"
+            if entrySet.contains("bun.lock") || entrySet.contains("bun.lockb") {
+                result.packageManager = "Bun"
+            } else if entrySet.contains("pnpm-lock.yaml") || entrySet.contains("pnpm-workspace.yaml") {
+                result.packageManager = "pnpm"
+            } else if entrySet.contains("yarn.lock") {
+                result.packageManager = "yarn"
+            } else if entrySet.contains("deno.json") || entrySet.contains("deno.jsonc") {
+                result.packageManager = "Deno"
+            } else if entrySet.contains("package-lock.json") {
+                result.packageManager = "npm"
+            }
+
+            let pkgJSON = readPackageJSON(at: directoryURL.appendingPathComponent("package.json"))
+            result.hasWorkspacesField = pkgJSON.hasWorkspaces
+
+            let deps = pkgJSON.dependencyKeys
+            if hasPrefixEntry(entrySet, prefix: "next.config.") || deps.contains("next") {
+                result.frameworks.append("Next.js")
+            }
+            if hasPrefixEntry(entrySet, prefix: "nuxt.config.") || deps.contains("nuxt") {
+                result.frameworks.append("Nuxt")
+            }
+            if hasPrefixEntry(entrySet, prefix: "astro.config.") || deps.contains("astro") {
+                result.frameworks.append("Astro")
+            }
+            if deps.contains("@dcloudio/uni-app") || entrySet.contains("unpackage") {
+                result.frameworks.append("uni-app")
+            }
+            if hasPrefixEntry(entrySet, prefix: "vite.config.") || deps.contains("vite") {
+                result.frameworks.append("Vite")
+            }
+            if deps.contains("@vue/cli-service") || deps.contains("vue") {
+                if !result.frameworks.contains("Nuxt") && !result.frameworks.contains("uni-app") {
+                    result.frameworks.append("Vue")
+                }
+            }
+            if deps.contains("@nestjs/core") {
+                result.frameworks.append("NestJS")
+            }
+            if deps.contains("svelte") && !result.frameworks.contains("Vite") {
+                result.frameworks.append("Svelte")
+            }
+            if result.frameworks.isEmpty && deps.contains("react") {
+                result.frameworks.append("React")
+            }
+
+            let runnerPrefix: String = switch result.packageManager {
+            case "Bun": "bun run"
+            case "pnpm": "pnpm"
+            case "yarn": "yarn"
+            case "Deno": "deno task"
+            default: "npm run"
+            }
+            let preferredScripts = ["dev", "dev:local", "dev:h5", "start:dev", "start", "serve"]
+            for scriptName in preferredScripts where pkgJSON.scriptKeys.contains(scriptName) {
+                let cmd = runnerPrefix == "pnpm" || runnerPrefix == "yarn"
+                    ? "\(runnerPrefix) \(scriptName)"
+                    : "\(runnerPrefix) \(scriptName)"
+                result.suggestions.append(ProjectRunCommandSuggestion(
+                    label: workingDirectory == "." ? scriptName : "\(workingDirectory): \(scriptName)",
+                    command: cmd,
+                    workingDirectory: workingDirectory
+                ))
+                if result.suggestions.count >= 3 { break }
+            }
+            return result
+        }
+
+        // 2. Python
+        if entrySet.contains("pyproject.toml")
+            || entrySet.contains("requirements.txt")
+            || entrySet.contains("Pipfile")
+            || entrySet.contains("setup.py")
+            || entrySet.contains("manage.py") {
+            result.runtimeID = "python"
+            if entrySet.contains("uv.lock") {
+                result.packageManager = "uv"
+            } else if entrySet.contains("poetry.lock") {
+                result.packageManager = "Poetry"
+            } else if entrySet.contains("Pipfile") {
+                result.packageManager = "Pipenv"
+            } else if entrySet.contains("requirements.txt") {
+                result.packageManager = "pip"
+            }
+
+            let combinedText = [
+                readSmallText(at: directoryURL.appendingPathComponent("pyproject.toml"), maxBytes: 16_384),
+                readSmallText(at: directoryURL.appendingPathComponent("requirements.txt"), maxBytes: 8_192),
+                readSmallText(at: directoryURL.appendingPathComponent("manage.py"), maxBytes: 4_096),
+            ].compactMap { $0 }.joined(separator: "\n").lowercased()
+
+            if combinedText.contains("fastapi") {
+                result.frameworks.append("FastAPI")
+            }
+            if combinedText.contains("flask") {
+                result.frameworks.append("Flask")
+            }
+            if combinedText.contains("django") {
+                result.frameworks.append("Django")
+            }
+            if combinedText.contains("streamlit") {
+                result.frameworks.append("Streamlit")
+            }
+
+            let prefix = result.packageManager == "uv" ? "uv run " : (result.packageManager == "Poetry" ? "poetry run " : "")
+            if entrySet.contains("manage.py") {
+                if result.frameworks.contains("Flask") {
+                    result.suggestions.append(ProjectRunCommandSuggestion(
+                        label: workingDirectory == "." ? "flask run" : "\(workingDirectory): flask",
+                        command: "\(prefix)flask --app manage.py run",
+                        workingDirectory: workingDirectory
+                    ))
+                } else if result.frameworks.contains("Django") {
+                    let py = prefix.isEmpty ? "python3" : "\(prefix)python"
+                    result.suggestions.append(ProjectRunCommandSuggestion(
+                        label: workingDirectory == "." ? "runserver" : "\(workingDirectory): runserver",
+                        command: "\(py) manage.py runserver",
+                        workingDirectory: workingDirectory
+                    ))
+                }
+            } else if result.frameworks.contains("FastAPI") {
+                let mainPy = directoryURL.appendingPathComponent("app/main.py").path
+                if fileManager.fileExists(atPath: mainPy) {
+                    result.suggestions.append(ProjectRunCommandSuggestion(
+                        label: workingDirectory == "." ? "uvicorn" : "\(workingDirectory): uvicorn",
+                        command: "\(prefix)uvicorn app.main:app --reload",
+                        workingDirectory: workingDirectory
+                    ))
+                }
+            }
+            return result
+        }
+
+        // 3. Flutter / Dart
+        if entrySet.contains("pubspec.yaml") {
+            result.runtimeID = "flutter"
+            result.packageManager = "pub"
+            let pubspec = readSmallText(at: directoryURL.appendingPathComponent("pubspec.yaml"), maxBytes: 8_192)?.lowercased() ?? ""
+            if pubspec.contains("flutter:") {
+                result.frameworks.append("Dart")
+                result.suggestions.append(ProjectRunCommandSuggestion(
+                    label: "flutter run",
+                    command: "flutter run",
+                    workingDirectory: workingDirectory
+                ))
+            }
+            return result
+        }
+
+        // 4. Go
+        if entrySet.contains("go.mod") {
+            result.runtimeID = "go"
+            result.suggestions.append(ProjectRunCommandSuggestion(
+                label: entrySet.contains(".air.toml") ? "air" : "go run",
+                command: entrySet.contains(".air.toml") ? "air" : "go run .",
+                workingDirectory: workingDirectory
+            ))
+            return result
+        }
+
+        // 5. Rust
+        if entrySet.contains("Cargo.toml") {
+            result.runtimeID = "rust"
+            result.packageManager = "Cargo"
+            result.suggestions.append(ProjectRunCommandSuggestion(
+                label: "cargo run",
+                command: "cargo run",
+                workingDirectory: workingDirectory
+            ))
+            return result
+        }
+
+        // 6. Java
+        if entrySet.contains("pom.xml") || entrySet.contains("build.gradle") || entrySet.contains("build.gradle.kts") {
+            result.runtimeID = "java"
+            result.packageManager = entrySet.contains("pom.xml") ? "Maven" : "Gradle"
+            return result
+        }
+
+        // 7. Ruby
+        if entrySet.contains("Gemfile") {
+            result.runtimeID = "ruby"
+            result.packageManager = "Bundler"
+            let gemfile = readSmallText(at: directoryURL.appendingPathComponent("Gemfile"), maxBytes: 8_192)?.lowercased() ?? ""
+            if gemfile.contains("rails") {
+                result.frameworks.append("Rails")
+                result.suggestions.append(ProjectRunCommandSuggestion(
+                    label: "rails server",
+                    command: "bundle exec rails server",
+                    workingDirectory: workingDirectory
+                ))
+            }
+            return result
+        }
+
+        // 8. Swift / Xcode
+        if entrySet.contains("Package.swift") || entrySet.contains(where: { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }) {
+            result.runtimeID = "swift"
+            if entrySet.contains("Package.swift") {
+                result.packageManager = "SwiftPM"
+            }
+            return result
+        }
+
+        // 9. Lua
+        if entrySet.contains(where: { $0.hasSuffix(".rockspec") }) || entrySet.contains("init.lua") {
+            result.runtimeID = "lua"
+            return result
+        }
+
+        // 10. Docker fallback
+        if entrySet.contains("Dockerfile") || entrySet.contains("docker-compose.yml") || entrySet.contains("docker-compose.yaml") || entrySet.contains("compose.yml") {
+            result.runtimeID = "docker"
+            if entrySet.contains("docker-compose.yml") || entrySet.contains("docker-compose.yaml") || entrySet.contains("compose.yml") {
+                result.suggestions.append(ProjectRunCommandSuggestion(
+                    label: "compose up",
+                    command: "docker compose up",
+                    workingDirectory: workingDirectory
+                ))
+            }
+            return result
+        }
+
+        return result
+    }
+
+    private struct PackageJSONMetadata {
+        var dependencyKeys: Set<String> = []
+        var scriptKeys: Set<String> = []
+        var hasWorkspaces = false
+    }
+
+    private static func readPackageJSON(at url: URL) -> PackageJSONMetadata {
+        guard let text = readSmallText(at: url, maxBytes: 262_144),
+              let data = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return PackageJSONMetadata()
+        }
+        var meta = PackageJSONMetadata()
+        if let deps = object["dependencies"] as? [String: Any] {
+            meta.dependencyKeys.formUnion(deps.keys)
+        }
+        if let devDeps = object["devDependencies"] as? [String: Any] {
+            meta.dependencyKeys.formUnion(devDeps.keys)
+        }
+        if let scripts = object["scripts"] as? [String: Any] {
+            meta.scriptKeys.formUnion(scripts.keys)
+        }
+        meta.hasWorkspaces = object["workspaces"] != nil
+        return meta
+    }
+
+    private static func readSmallText(at url: URL, maxBytes: Int) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: maxBytes), !data.isEmpty else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func hasPrefixEntry(_ entries: Set<String>, prefix: String) -> Bool {
+        entries.contains { $0.hasPrefix(prefix) }
+    }
+}
+
 struct Workspace: Codable, Identifiable, Equatable, Sendable {
     static let defaultWorkspace = Workspace(id: "default", name: "默认工作区")
     let id: String
@@ -912,6 +1424,7 @@ final class ProjectsViewModel: ObservableObject {
     @Published private(set) var operationError: String?
     @Published private(set) var storageError: String?
     @Published private(set) var repositoryStates: [String: ProjectRepositoryState] = [:]
+    @Published private(set) var projectProfiles: [String: ProjectProfile] = [:]
     @Published private(set) var refreshingProjectIDs: Set<String> = []
 
     var records: [ProjectRecord] {
@@ -1059,15 +1572,21 @@ final class ProjectsViewModel: ObservableObject {
         let tokens = searchText.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !tokens.isEmpty else { return workspaceRecords }
         return workspaceRecords.filter { record in
-            tokens.allSatisfy { token in
+            let profileTokens = projectProfiles[record.id]?.searchableTokens ?? []
+            return tokens.allSatisfy { token in
                 record.title.localizedCaseInsensitiveContains(token)
                     || record.path.localizedCaseInsensitiveContains(token)
+                    || profileTokens.contains { $0.localizedCaseInsensitiveContains(token) }
             }
         }
     }
 
     func repositoryState(for project: ProjectRecord) -> ProjectRepositoryState {
         repositoryStates[project.id] ?? .unknown
+    }
+
+    func profile(for project: ProjectRecord) -> ProjectProfile {
+        projectProfiles[project.id] ?? .empty
     }
 
     func runConfigurations(projectID: String? = nil, workspaceID: String? = nil) -> [ProjectRunConfiguration] {
@@ -1368,10 +1887,14 @@ final class ProjectsViewModel: ObservableObject {
                 let repositoryState: ProjectRepositoryState = availability == .available
                     ? ProjectRepositoryState.read(projectRoot: path)
                     : .unknown
+                let profile: ProjectProfile = availability == .available
+                    ? ProjectProfile.inspect(projectRoot: path)
+                    : .empty
                 await model.applyProjectRefresh(
                     path: path,
                     availability: availability,
                     repositoryState: repositoryState,
+                    profile: profile,
                     generation: generation
                 )
             }
@@ -1397,6 +1920,7 @@ final class ProjectsViewModel: ObservableObject {
         }
         for projectID in projectIDs {
             repositoryStates.removeValue(forKey: projectID)
+            projectProfiles.removeValue(forKey: projectID)
             refreshingProjectIDs.remove(projectID)
         }
         return summary
@@ -1413,6 +1937,7 @@ final class ProjectsViewModel: ObservableObject {
             let backupURL = try store.recreatePreservingBackup()
             document = ProjectRecordDocument()
             repositoryStates = [:]
+            projectProfiles = [:]
             refreshingProjectIDs = []
             storageError = nil
             operationError = nil
@@ -1426,6 +1951,7 @@ final class ProjectsViewModel: ObservableObject {
         path: String,
         availability: ProjectAvailability,
         repositoryState: ProjectRepositoryState,
+        profile: ProjectProfile,
         generation: UUID
     ) {
         guard generation == refreshGeneration else { return }
@@ -1433,6 +1959,7 @@ final class ProjectsViewModel: ObservableObject {
             let projectID = document.records[index].id
             document.records[index].availability = availability
             repositoryStates[projectID] = repositoryState
+            projectProfiles[projectID] = profile
             refreshingProjectIDs.remove(projectID)
         }
     }
