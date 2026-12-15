@@ -118,27 +118,27 @@ DevEnv 采用清晰的三端分工——**`devenv` CLI + SKILL 面向 AI Agent �
   - **全部运行中**：跨工作区聚合活动会话与运行失败记录（与侧栏及菜单栏严格统一运行中 / 就绪 / 异常口径）；出现失败时顶部展示单行紧凑异常提示并支持一键跳转定位。
   - **端口占用**：通过轻量 `PortScanner` 实时展示本机 TCP 监听进程，基于进程树确定性归属区分「DevEnv 托管」与「外部进程」，支持筛选与多词搜索，按托管优先 + 最低端口升序排列，端口与 PID 统一采用无千分位纯数字展示；外部进程严格只读，绝不提供强杀入口。
 - **菜单栏 SwiftUI 一键操作面板与常驻保活**：切换工作区或关闭主窗口都不会结束运行中的服务；左键点击菜单栏图标呼出跨工作区一键操作 Popover（支持工作区胶囊筛选与多词搜索、单行一键启停/重启/开网页、确证监听端口直开/复制、`>5` 内联确认批量启动、工作区关联账号速查与一键跳转主窗口终端，收起面板时零后台渲染与零明文残留），右键点击呼出精简原生菜单；仅在完全退出 App 时结束 DevEnv 持有的全部会话。
-- **精简设置页**：集中管理外观（浅色 / 深色 / 跟随系统与终端外观/字号）、AI 技能与本地控制（含「允许 AI 读取工作区账号凭证」独立开关）、端口刷新设置（仅在存在活动会话或查看端口占用页时轮询，空闲零 `lsof`）与检查更新。
+- **精简设置页**：集中管理外观（浅色 / 深色 / 跟随系统、5 套配色预设与终端外观/字号）、AI 技能与本地控制（含「允许 AI 读取工作区账号凭证」独立开关）、端口刷新设置（仅在存在活动会话或查看端口占用页时轮询，空闲零 `lsof`）与检查更新。
 
 ## 下载与安装
 
-当前可下载的预览版本为 [`v0.7.0` Private Preview（Build 22）](https://github.com/my-hosted/DevEnv/releases/tag/v0.7.0)，面向受邀测试者，尚不属于稳定正式版。
+当前可下载的预览版本为 [`v0.8.0` Private Preview（Build 23）](https://github.com/my-hosted/DevEnv/releases/tag/v0.8.0)，面向受邀测试者，尚不属于稳定正式版。
 
 发布版要求 **macOS 15.0 及以上、Apple Silicon（arm64）**，不包含 Intel 构建。
 
-1. 从 [v0.7.0 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.7.0) 下载 `DevEnv-0.7.0-arm64.dmg` 和 `DevEnv-0.7.0-arm64.dmg.sha256`。
+1. 从 [v0.8.0 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.8.0) 下载 `DevEnv-0.8.0-arm64.dmg` 和 `DevEnv-0.8.0-arm64.dmg.sha256`。
 2. 将两个文件放在同一目录，在该目录打开终端并执行：
 
    ```bash
-   shasum -a 256 -c DevEnv-0.7.0-arm64.dmg.sha256
+   shasum -a 256 -c DevEnv-0.8.0-arm64.dmg.sha256
    ```
 
-   确认输出 `DevEnv-0.7.0-arm64.dmg: OK` 后再安装。
+   确认输出 `DevEnv-0.8.0-arm64.dmg: OK` 后再安装。
 3. 完全退出旧版 DevEnv，打开 DMG，将 `DevEnv.app` 拖入 `Applications`，然后启动。
 
 发布版使用 ad-hoc 签名，未使用 Developer ID 签名，也未经 Apple 公证。首次打开若被 Gatekeeper 阻止，请先尝试打开，再到“系统设置 → 隐私与安全性”确认打开；不要全局关闭 Gatekeeper 或递归移除隔离属性。
 
-DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可在菜单栏、应用菜单或设置页中点击「检查更新…」。发现新的预览版后，可在应用内直接下载 DMG 并校验 SHA-256，再打开安装包手动完成更新；DevEnv 不会自动替换已安装的 App。升级前建议备份 App 数据，并结束需要保留的工作后完全退出旧版；运行会话和终端输出不会跨 App 进程恢复。版本变更与已知限制见 [v0.7.0 Release Notes](docs/releases/v0.7.0.md)。
+DevEnv 支持在应用内**检查更新**：启动时自动检查一次，也可在菜单栏、应用菜单或设置页中点击「检查更新…」。发现新的预览版后，可在应用内直接下载 DMG 并校验 SHA-256，再打开安装包手动完成更新；DevEnv 不会自动替换已安装的 App。升级前建议备份 App 数据，并结束需要保留的工作后完全退出旧版；运行会话和终端输出不会跨 App 进程恢复。版本变更与已知限制见 [v0.8.0 Release Notes](docs/releases/v0.8.0.md)。
 
 ## 安全与使用边界
 
