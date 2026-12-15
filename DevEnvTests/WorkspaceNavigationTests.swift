@@ -600,10 +600,26 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertTrue(TerminalColorSchemePreference.alwaysDark.resolvesToDark(appearance: darkAqua))
     }
 
-    func testTerminalPalettesProvide16AnsiColorsAndHighContrastOnLightCanvas() throws {
-        XCTAssertEqual(TerminalPalette.light.ansiRGB.count, 16)
-        XCTAssertEqual(TerminalPalette.dark.ansiRGB.count, 16)
+    func testAppThemePresetDefaultsToGraphiteStudioAndPersists() throws {
+        let suiteName = "AppThemePresetTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
+        XCTAssertEqual(AppThemePreset.allCases.count, 5)
+        XCTAssertEqual(AppThemePreset.load(from: defaults), .graphiteStudio)
+
+        defaults.set("unknown-preset", forKey: AppThemePreset.storageKey)
+        XCTAssertEqual(AppThemePreset.load(from: defaults), .graphiteStudio)
+
+        for preset in AppThemePreset.allCases {
+            defaults.set(preset.rawValue, forKey: AppThemePreset.storageKey)
+            XCTAssertEqual(AppThemePreset.load(from: defaults), preset)
+            XCTAssertEqual(preset.previewSwatches(for: .light).count, 4)
+            XCTAssertEqual(preset.previewSwatches(for: .dark).count, 4)
+        }
+    }
+
+    func testTerminalPalettesProvide16AnsiColorsAndHighContrastOnLightCanvas() throws {
         func relativeLuminance(r: Double, g: Double, b: Double) -> Double {
             func linearize(_ c: Double) -> Double {
                 c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
@@ -622,34 +638,58 @@ final class WorkspaceNavigationTests: XCTestCase {
             return (Double(converted.redComponent), Double(converted.greenComponent), Double(converted.blueComponent))
         }
 
-        // 1. 浅色画布本身高亮柔和、前景与全部 16 色 ANSI 在浅底均满足 WCAG AA (>= 4.5:1)
-        let lightBgRGB = try srgbComponents(TerminalPalette.light.background)
-        let lightFgRGB = try srgbComponents(TerminalPalette.light.foreground)
-        let lightBgL = relativeLuminance(r: lightBgRGB.0, g: lightBgRGB.1, b: lightBgRGB.2)
-        let lightFgL = relativeLuminance(r: lightFgRGB.0, g: lightFgRGB.1, b: lightFgRGB.2)
-        XCTAssertGreaterThan(lightBgL, 0.90)
-        XCTAssertGreaterThanOrEqual(contrastRatio(lightBgL, lightFgL), 10.0)
+        for preset in AppThemePreset.allCases {
+            let lightPalette = TerminalPalette.palette(preset: preset, style: .light)
+            let darkPalette = TerminalPalette.palette(preset: preset, style: .dark)
+            XCTAssertEqual(lightPalette.ansiRGB.count, 16)
+            XCTAssertEqual(darkPalette.ansiRGB.count, 16)
 
-        for (index, ansi) in TerminalPalette.light.ansiRGB.enumerated() {
-            let ansiL = relativeLuminance(
-                r: Double(ansi.red) / 255.0,
-                g: Double(ansi.green) / 255.0,
-                b: Double(ansi.blue) / 255.0
+            // 1. 浅色画布本身高亮柔和、前景与全部 16 色 ANSI 在浅底均满足 WCAG AA (>= 4.5:1)
+            let lightBgRGB = try srgbComponents(lightPalette.background)
+            let lightFgRGB = try srgbComponents(lightPalette.foreground)
+            let lightBgL = relativeLuminance(r: lightBgRGB.0, g: lightBgRGB.1, b: lightBgRGB.2)
+            let lightFgL = relativeLuminance(r: lightFgRGB.0, g: lightFgRGB.1, b: lightFgRGB.2)
+            XCTAssertGreaterThan(lightBgL, 0.90, "[\(preset)] Light background too dark")
+            XCTAssertGreaterThanOrEqual(contrastRatio(lightBgL, lightFgL), 10.0, "[\(preset)] Light foreground contrast too low")
+
+            for (index, ansi) in lightPalette.ansiRGB.enumerated() {
+                let ansiL = relativeLuminance(
+                    r: Double(ansi.red) / 255.0,
+                    g: Double(ansi.green) / 255.0,
+                    b: Double(ansi.blue) / 255.0
+                )
+                XCTAssertGreaterThanOrEqual(
+                    contrastRatio(lightBgL, ansiL),
+                    4.5,
+                    "[\(preset)] Light ANSI[\(index)] contrast too low on light canvas"
+                )
+            }
+
+            // 2. 深色画布非纯黑 #000000，前景对比度 >= 10:1
+            let darkBgRGB = try srgbComponents(darkPalette.background)
+            let darkFgRGB = try srgbComponents(darkPalette.foreground)
+            XCTAssertGreaterThan(
+                max(darkBgRGB.0, darkBgRGB.1, darkBgRGB.2),
+                0.05,
+                "[\(preset)] Dark terminal background should not be pitch black"
             )
-            XCTAssertGreaterThanOrEqual(
-                contrastRatio(lightBgL, ansiL),
-                4.5,
-                "Light ANSI[\(index)] contrast too low on light canvas"
-            )
+            let darkBgL = relativeLuminance(r: darkBgRGB.0, g: darkBgRGB.1, b: darkBgRGB.2)
+            let darkFgL = relativeLuminance(r: darkFgRGB.0, g: darkFgRGB.1, b: darkFgRGB.2)
+            XCTAssertGreaterThanOrEqual(contrastRatio(darkBgL, darkFgL), 10.0, "[\(preset)] Dark foreground contrast too low")
         }
+    }
 
-        // 2. 深色画布对齐 #0A0F17（非纯黑 #000000），前景对比度 >= 10:1
-        let darkBgRGB = try srgbComponents(TerminalPalette.dark.background)
-        let darkFgRGB = try srgbComponents(TerminalPalette.dark.foreground)
-        XCTAssertGreaterThan(darkBgRGB.2, 0.05, "Dark terminal background should match mineral slate #0A0F17 rather than pitch black")
-        let darkBgL = relativeLuminance(r: darkBgRGB.0, g: darkBgRGB.1, b: darkBgRGB.2)
-        let darkFgL = relativeLuminance(r: darkFgRGB.0, g: darkFgRGB.1, b: darkFgRGB.2)
-        XCTAssertGreaterThanOrEqual(contrastRatio(darkBgL, darkFgL), 10.0)
+    @MainActor
+    func testAdaptiveTerminalHotSwitchesThemePresetsWithoutRestart() {
+        let terminal = AdaptiveProjectRunTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        let aqua = NSAppearance(named: .aqua)
+
+        terminal.applyTerminalTheme(preference: .followApp, themePreset: .graphiteStudio, appearanceOverride: aqua, force: true)
+        XCTAssertEqual(terminal.appliedTerminalPalette, TerminalPalette.palette(preset: .graphiteStudio, style: .light))
+
+        terminal.applyTerminalTheme(preference: .followApp, themePreset: .warmPaper, appearanceOverride: aqua)
+        XCTAssertEqual(terminal.appliedTerminalPalette, TerminalPalette.palette(preset: .warmPaper, style: .light))
+        XCTAssertEqual(terminal.nativeBackgroundColor, TerminalPalette.palette(preset: .warmPaper, style: .light).background)
     }
 
     @MainActor

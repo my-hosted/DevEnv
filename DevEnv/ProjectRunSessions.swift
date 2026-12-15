@@ -674,6 +674,7 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
 
     func applyTerminalTheme(
         preference: TerminalColorSchemePreference? = nil,
+        themePreset: AppThemePreset? = nil,
         appearanceOverride: NSAppearance? = nil,
         force: Bool = false
     ) {
@@ -694,7 +695,8 @@ final class AdaptiveProjectRunTerminalView: LocalProcessTerminalView {
         let resolvedAppearance = appearanceOverride
             ?? (window != nil ? effectiveAppearance : NSApplication.shared.effectiveAppearance)
         let isDark = terminalColorSchemePreference.resolvesToDark(appearance: resolvedAppearance)
-        let palette: TerminalPalette = isDark ? .dark : .light
+        let resolvedPreset = themePreset ?? AppThemePreset.current
+        let palette = TerminalPalette.palette(preset: resolvedPreset, style: isDark ? .dark : .light)
 
         guard force || appliedTerminalPalette != palette else { return }
         appliedTerminalPalette = palette

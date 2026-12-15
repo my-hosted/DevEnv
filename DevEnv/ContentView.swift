@@ -40,6 +40,7 @@ struct ContentView: View {
     @Environment(\.colorScheme) var appColorScheme
     @Environment(\.scenePhase) var scenePhase
     @AppStorage(AppAppearance.storageKey) var appAppearance = AppAppearance.load()
+    @AppStorage(AppThemePreset.storageKey) var appThemePreset = AppThemePreset.load()
     @AppStorage(TerminalColorSchemePreference.storageKey) var terminalColorSchemePreference = TerminalColorSchemePreference.load()
     @AppStorage(TerminalFontSettings.storageKey) var terminalFontSize = TerminalFontSettings.load()
     @ObservedObject var projectsModel: ProjectsViewModel
@@ -181,7 +182,8 @@ struct ContentView: View {
     }
 
     var body: some View {
-        mainContent
+        let _ = AppThemePreset.setCurrent(appThemePreset)
+        return mainContent
             .onChange(of: projectsModel.document.runConfigurations.map(\.id)) { _, ids in
                 let idSet = Set(ids)
                 if let ownerID = terminalSearchOwnerConfigurationID, !idSet.contains(ownerID) {
@@ -267,6 +269,13 @@ struct ContentView: View {
                 runCoordinator.applyTerminalColorSchemePreference(
                     terminalColorSchemePreference,
                     appAppearance: appearance
+                )
+            }
+            .onChange(of: appThemePreset, initial: true) { _, preset in
+                AppThemePreset.setCurrent(preset)
+                runCoordinator.applyTerminalColorSchemePreference(
+                    terminalColorSchemePreference,
+                    appAppearance: appAppearance
                 )
             }
             .onChange(of: terminalColorSchemePreference, initial: true) { _, preference in

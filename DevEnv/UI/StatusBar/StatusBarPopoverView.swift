@@ -8,6 +8,7 @@ struct StatusBarPopoverView: View {
     static let panelWidth: CGFloat = 396
     static let listMaxHeight: CGFloat = 340
 
+    @AppStorage(AppThemePreset.storageKey) private var appThemePreset = AppThemePreset.load()
     @ObservedObject var panelModel: StatusBarPanelModel
     @ObservedObject var projectsModel: ProjectsViewModel
     @ObservedObject var runCoordinator: ProjectRunCoordinator
@@ -15,6 +16,7 @@ struct StatusBarPopoverView: View {
     @State private var hoveredEntryID: String?
 
     var body: some View {
+        let _ = AppThemePreset.setCurrent(appThemePreset)
         let snapshot = panelModel.snapshot()
 
         VStack(spacing: 0) {
