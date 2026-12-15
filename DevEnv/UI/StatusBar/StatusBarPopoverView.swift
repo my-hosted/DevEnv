@@ -431,8 +431,14 @@ struct StatusBarPopoverView: View {
     }
 
     private func serviceLogoWithBadge(_ entry: StatusBarServiceEntry) -> some View {
-        ZStack(alignment: .bottomTrailing) {
-            if let brand = devEnvRunConfigurationBrand(entry.configuration) {
+        let associatedProject = entry.configuration.associatedProject(in: projectsModel.records)
+        let brand = devEnvRunConfigurationBrand(
+            entry.configuration,
+            projectRoot: associatedProject?.path,
+            projectProfile: associatedProject.map { projectsModel.profile(for: $0) }
+        )
+        return ZStack(alignment: .bottomTrailing) {
+            if let brand {
                 devEnvRuntimeLogo(brand, size: 26, padding: 26 * 7 / 40, cornerRadius: 26 * 9 / 40)
             } else {
                 Image(systemName: "terminal")

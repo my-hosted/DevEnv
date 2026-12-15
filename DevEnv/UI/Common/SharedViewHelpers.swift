@@ -19,7 +19,38 @@ extension ContentView {
     }
 
     func runConfigurationBrand(_ configuration: ProjectRunConfiguration) -> (assetName: String, color: Color)? {
-        devEnvRunConfigurationBrand(configuration)
+        let project = configuration.associatedProject(in: projectsModel.records)
+        return devEnvRunConfigurationBrand(
+            configuration,
+            projectRoot: project?.path,
+            projectProfile: project.map { projectsModel.profile(for: $0) }
+        )
+    }
+
+    @ViewBuilder
+    func projectBrandIcon(_ project: ProjectRecord, size: CGFloat = 28) -> some View {
+        let profile = projectsModel.profile(for: project)
+        if let runtimeID = profile.primaryRuntimeID,
+           let brand = devEnvRuntimeBrand(runtimeID) {
+            devEnvRuntimeLogo(
+                brand,
+                size: size,
+                padding: size * 7 / 40,
+                cornerRadius: size * 9 / 40
+            )
+        } else {
+            let symbol = profile.topology == .multiDirectory ? "square.stack.3d.up" : "folder.fill"
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.48, weight: .medium))
+                .foregroundStyle(AppTheme.accent)
+                .frame(width: size, height: size)
+                .background(AppTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: size * 9 / 40, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: size * 9 / 40, style: .continuous)
+                        .stroke(AppTheme.accent.opacity(0.14))
+                }
+                .accessibilityHidden(true)
+        }
     }
 
     func overviewRunColor(_ state: ProjectRunSessionState) -> Color {

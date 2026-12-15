@@ -900,8 +900,90 @@ func devEnvRuntimeBrandForProcessName(_ processName: String) -> (assetName: Stri
     return devEnvRuntimeBrandID(forExecutable: executable).flatMap(devEnvRuntimeBrand)
 }
 
-func devEnvRunConfigurationBrand(_ configuration: ProjectRunConfiguration) -> (assetName: String, color: Color)? {
-    devEnvRuntimeBrandID(forCommand: configuration.command).flatMap(devEnvRuntimeBrand)
+func devEnvRunConfigurationBrand(
+    _ configuration: ProjectRunConfiguration,
+    projectRoot: String? = nil,
+    projectProfile: ProjectProfile? = nil
+) -> (assetName: String, color: Color)? {
+    devEnvRuntimeBrandID(
+        forConfiguration: configuration,
+        projectRoot: projectRoot,
+        projectProfile: projectProfile
+    ).flatMap(devEnvRuntimeBrand)
+}
+
+func devEnvRuntimeBrandID(
+    forConfiguration configuration: ProjectRunConfiguration,
+    projectRoot: String? = nil,
+    projectProfile: ProjectProfile? = nil
+) -> String? {
+    // L1: 命令可执行文件直接识别
+    if let direct = devEnvRuntimeBrandID(forCommand: configuration.command) {
+        return direct
+    }
+    // L2: 项目内相对路径脚本（如 ./scripts/dev_server.sh）轻读前 4KB 推断
+    if let projectRoot,
+       let scriptBrand = devEnvRuntimeBrandIDFromLocalScript(
+           command: configuration.command,
+           projectRoot: projectRoot,
+           workingDirectory: configuration.workingDirectory
+       ) {
+        return scriptBrand
+    }
+    // L3: 关联项目主运行时兜底
+    if let primary = projectProfile?.primaryRuntimeID {
+        return primary
+    }
+    return nil
+}
+
+private func devEnvRuntimeBrandIDFromLocalScript(
+    command: String,
+    projectRoot: String,
+    workingDirectory: String?
+) -> String? {
+    let segments = devEnvCommandSegments(command)
+    let rootURL = URL(fileURLWithPath: projectRoot, isDirectory: true).standardizedFileURL
+    let baseURL: URL = {
+        let trimmed = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty || trimmed == "." { return rootURL }
+        return URL(fileURLWithPath: trimmed, relativeTo: rootURL).standardizedFileURL
+    }()
+
+    let shellRunners: Set<String> = ["sh", "bash", "zsh"]
+    for tokens in segments {
+        guard let rawExecutable = devEnvSegmentRawExecutable(tokens) else { continue }
+        var scriptCandidate: String?
+        let baseName = URL(fileURLWithPath: rawExecutable).lastPathComponent.lowercased()
+        if shellRunners.contains(baseName) {
+            if let execIdx = tokens.firstIndex(of: rawExecutable) {
+                for next in tokens.dropFirst(execIdx + 1) {
+                    if next.hasPrefix("-") { continue }
+                    scriptCandidate = next
+                    break
+                }
+            }
+        } else if rawExecutable.contains("/") || rawExecutable.hasSuffix(".sh") {
+            scriptCandidate = rawExecutable
+        }
+        guard let candidate = scriptCandidate, !candidate.isEmpty else { continue }
+        let scriptURL = URL(fileURLWithPath: candidate, relativeTo: baseURL).standardizedFileURL
+        guard scriptURL.path.hasPrefix(rootURL.path + "/") || scriptURL.path == rootURL.path else { continue }
+        guard let handle = try? FileHandle(forReadingFrom: scriptURL) else { continue }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 4_096),
+              let content = String(data: data, encoding: .utf8) else { continue }
+
+        let strippedLines = content
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+            .joined(separator: "\n")
+        if let brandID = devEnvRuntimeBrandID(forCommand: strippedLines) {
+            return brandID
+        }
+    }
+    return nil
 }
 
 func devEnvRuntimeBrandID(forCommand command: String) -> String? {
@@ -940,7 +1022,17 @@ private func devEnvCommandSegments(_ command: String) -> [[String]] {
     while index < chars.count {
         let ch = chars[index]
         if escaping {
-            currentToken.append(ch)
+            if ch == "\n" {
+                // 反斜杠续行符 `\\\n` 视为普通空白分隔，不粘连前后 token
+                flushToken()
+            } else if ch == "\r" {
+                flushToken()
+                if index + 1 < chars.count, chars[index + 1] == "\n" {
+                    index += 1
+                }
+            } else {
+                currentToken.append(ch)
+            }
             escaping = false
             index += 1
             continue
@@ -993,6 +1085,10 @@ private func devEnvCommandSegments(_ command: String) -> [[String]] {
 }
 
 private func devEnvSegmentExecutable(_ tokens: [String]) -> String? {
+    devEnvSegmentRawExecutable(tokens).map { URL(fileURLWithPath: $0).lastPathComponent.lowercased() }
+}
+
+private func devEnvSegmentRawExecutable(_ tokens: [String]) -> String? {
     let wrappers: Set<String> = [
         "env", "nohup", "exec", "time", "command", "caffeinate", "sudo", "arch",
     ]
@@ -1064,7 +1160,7 @@ private func devEnvSegmentExecutable(_ tokens: [String]) -> String? {
         if setupBuiltins.contains(base) {
             return nil
         }
-        return base
+        return token
     }
     return nil
 }
@@ -1132,6 +1228,27 @@ private func devEnvRuntimeBrandID(forExecutable executable: String) -> String? {
         return "lua"
     }
 
+    let flutterExecutables: Set<String> = [
+        "flutter", "dart", "fvm", "melos",
+    ]
+    if flutterExecutables.contains(executable) {
+        return "flutter"
+    }
+
+    let swiftExecutables: Set<String> = [
+        "swift", "xcodebuild", "vapor",
+    ]
+    if swiftExecutables.contains(executable) {
+        return "swift"
+    }
+
+    let dockerExecutables: Set<String> = [
+        "docker", "docker-compose", "podman", "colima",
+    ]
+    if dockerExecutables.contains(executable) {
+        return "docker"
+    }
+
     return nil
 }
 
@@ -1151,6 +1268,9 @@ func devEnvRuntimeBrand(_ id: String) -> (assetName: String, color: Color)? {
     case "rust": ("RuntimeRustLogo", .primary)
     case "ruby": ("RuntimeRubyLogo", Color(red: 0.80, green: 0.20, blue: 0.18))
     case "lua": ("RuntimeLuaLogo", Color(red: 0.17, green: 0.18, blue: 0.45))
+    case "flutter": ("RuntimeFlutterLogo", Color(red: 0.01, green: 0.49, blue: 0.99))
+    case "swift": ("RuntimeSwiftLogo", Color(red: 0.94, green: 0.32, blue: 0.22))
+    case "docker": ("RuntimeDockerLogo", Color(red: 0.14, green: 0.59, blue: 0.93))
     default: nil
     }
 }

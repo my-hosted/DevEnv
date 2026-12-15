@@ -1415,6 +1415,40 @@ extension ContentView {
                                     }
                                 }
                             }
+
+                        if let projectID = runConfigurationProjectID,
+                           let selectedProject = projectsModel.records.first(where: { $0.id == projectID }) {
+                            let suggestions = projectsModel.profile(for: selectedProject).suggestedCommands
+                            if !suggestions.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        Text("快捷填入")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                        ForEach(suggestions) { suggestion in
+                                            Button {
+                                                runConfigurationCommandNeedsInitialValue = false
+                                                runConfigurationCommand = suggestion.command
+                                                if suggestion.workingDirectory != "." {
+                                                    runConfigurationWorkingDirectory = suggestion.workingDirectory
+                                                }
+                                            } label: {
+                                                Text(suggestion.command)
+                                                    .font(.caption.monospaced())
+                                                    .lineLimit(1)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 3.5)
+                                                    .background(AppTheme.accent.opacity(0.10), in: Capsule())
+                                                    .overlay(Capsule().stroke(AppTheme.accent.opacity(0.22)))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help("填入命令：\(suggestion.command)（目录：\(suggestion.workingDirectory)）")
+                                        }
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                            }
+                        }
                     }
 
                     runConfigurationEditorField("工作目录", systemImage: "location") {
