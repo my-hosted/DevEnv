@@ -39,6 +39,21 @@ struct StatusBarClickActionPolicy: Equatable, Sendable {
         return .openPopover
     }
 
+    /// 仅对 AppKit 支持 `eventNumber` 的鼠标点击事件安全读取事件号，
+    /// 避免对 `keyDown` / `appKitDefined` / `scrollWheel` 等非鼠标事件调用 `-[NSEvent eventNumber]`
+    /// 触发 `NSInternalInconsistencyException`。
+    static func mouseEventNumber(from event: NSEvent?) -> Int? {
+        guard let event else { return nil }
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp,
+             .rightMouseDown, .rightMouseUp,
+             .otherMouseDown, .otherMouseUp:
+            return event.eventNumber
+        default:
+            return nil
+        }
+    }
+
     /// 展开 Popover 时是否激活应用（REV-002）：
     /// 仅在无可见主窗口（状态栏常驻 `.accessory` 态）时激活应用以赋予面板完整键盘焦点；
     /// 若主窗口已打开但被其他应用遮挡，绝不调用 `activate` 避免把主窗口强拉到前景。

@@ -604,6 +604,193 @@ final class StatusBarTests: XCTestCase {
         XCTAssertEqual(delegate.statusMenuRebuildCount, 1)
     }
 
+    @MainActor
+    func testMouseEventNumberSafelyHandlesMouseClickAndNonMouseEvents() throws {
+        XCTAssertNil(StatusBarClickActionPolicy.mouseEventNumber(from: nil))
+
+        let mouseClickTypes: [NSEvent.EventType] = [
+            .leftMouseDown,
+            .leftMouseUp,
+            .rightMouseDown,
+            .rightMouseUp,
+            .otherMouseDown,
+            .otherMouseUp,
+        ]
+        for (offset, type) in mouseClickTypes.enumerated() {
+            let expectedNumber = 100 + offset
+            let event = try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    eventNumber: expectedNumber,
+                    clickCount: 1,
+                    pressure: 1
+                )
+            )
+            XCTAssertEqual(
+                StatusBarClickActionPolicy.mouseEventNumber(from: event),
+                expectedNumber,
+                "合法鼠标点击事件 \(type.rawValue) 应返回原始 eventNumber"
+            )
+        }
+
+        var nonClickEvents: [NSEvent] = []
+        for type in [NSEvent.EventType.keyDown, .keyUp, .flagsChanged] {
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: type,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: "\u{1b}",
+                    charactersIgnoringModifiers: "\u{1b}",
+                    isARepeat: false,
+                    keyCode: 53
+                )
+            )
+            nonClickEvents.append(event)
+        }
+        for type in [NSEvent.EventType.appKitDefined, .systemDefined, .applicationDefined, .periodic] {
+            let event = try XCTUnwrap(
+                NSEvent.otherEvent(
+                    with: type,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    subtype: 0,
+                    data1: 0,
+                    data2: 0
+                )
+            )
+            nonClickEvents.append(event)
+        }
+        for type in [NSEvent.EventType.mouseEntered, .mouseExited, .cursorUpdate] {
+            let event = try XCTUnwrap(
+                NSEvent.enterExitEvent(
+                    with: type,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    eventNumber: 42,
+                    trackingNumber: 1,
+                    userData: nil
+                )
+            )
+            nonClickEvents.append(event)
+        }
+        for type in [NSEvent.EventType.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged] {
+            let event = try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    eventNumber: 42,
+                    clickCount: 0,
+                    pressure: 0
+                )
+            )
+            nonClickEvents.append(event)
+        }
+        if let cgScroll = CGEvent(
+            scrollWheelEvent2Source: nil,
+            units: .line,
+            wheelCount: 1,
+            wheel1: 1,
+            wheel2: 0,
+            wheel3: 0
+        ), let scrollEvent = NSEvent(cgEvent: cgScroll) {
+            nonClickEvents.append(scrollEvent)
+        } else {
+            XCTFail("应能构造真实 scrollWheel NSEvent")
+        }
+
+        for event in nonClickEvents {
+            XCTAssertNil(
+                StatusBarClickActionPolicy.mouseEventNumber(from: event),
+                "非鼠标点击事件 \(event.type.rawValue) 必须安全返回 nil，不得触发 -[NSEvent eventNumber] 异常"
+            )
+        }
+    }
+
+    @MainActor
+    func testPopoverDidCloseCompletesTeardownWhenCurrentEventIsNonMouseEvent() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (model, coordinator, _, _, delegate) = try makeFixture(in: directory)
+
+        let app = NSApplication.shared
+        let nonMouseEvents: [NSEvent] = [
+            try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: "\u{1b}",
+                    charactersIgnoringModifiers: "\u{1b}",
+                    isARepeat: false,
+                    keyCode: 53
+                )
+            ),
+            try XCTUnwrap(
+                NSEvent.otherEvent(
+                    with: .appKitDefined,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    subtype: 0,
+                    data1: 0,
+                    data2: 0
+                )
+            ),
+        ]
+
+        // 分别验证 .transient 自动关闭与显式 closeStatusPopover 后触发 popoverDidClose 在非鼠标 currentEvent 下均安全卸载
+        for (index, event) in nonMouseEvents.enumerated() {
+            let hostingController = NSHostingController(
+                rootView: StatusBarPopoverView(
+                    panelModel: delegate.statusBarPanelModel,
+                    projectsModel: model,
+                    runCoordinator: coordinator
+                )
+            )
+            delegate.statusPopover.contentViewController = hostingController
+            delegate.installPopoverMonitorsForMountedPopover()
+            XCTAssertTrue(delegate.isPopoverContentMounted)
+
+            app.postEvent(event, atStart: true)
+            _ = app.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true)
+            XCTAssertEqual(app.currentEvent?.type, event.type)
+
+            if index == 1 {
+                delegate.closeStatusPopover()
+            }
+            delegate.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: delegate.statusPopover))
+
+            XCTAssertFalse(delegate.isPopoverContentMounted)
+            XCTAssertNil(delegate.statusPopover.contentViewController)
+            XCTAssertFalse(delegate.hasActivePopoverMonitors)
+            XCTAssertEqual(delegate.popoverCloseTeardownCount, index + 1)
+        }
+    }
+
     // MARK: - REV-002 & REV-005: 外部点击/Esc 监听成对安装移除、无主窗误拉起与单次卸载
 
     @MainActor

@@ -298,8 +298,10 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         static let live = PopoverEventMonitorFactory(
             addGlobalMouseDown: { handler in
                 NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
-                    Task { @MainActor in
-                        handler()
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            handler()
+                        }
                     }
                 }
             },
@@ -789,7 +791,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
             || (event?.modifierFlags.contains(.control) == true)
         _ = handleStatusItemAction(
             isSecondaryClick: isSecondaryClick,
-            eventNumber: event?.eventNumber,
+            eventNumber: StatusBarClickActionPolicy.mouseEventNumber(from: event),
             now: Date(),
             relativeTo: sender
         )
@@ -878,8 +880,11 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 
     func popoverDidClose(_ notification: Notification) {
+        let eventNumber = popoverCloseInitiatedExplicitly
+            ? nil
+            : StatusBarClickActionPolicy.mouseEventNumber(from: NSApp?.currentEvent)
         recordPopoverAutoDismissIfNeeded(
-            eventNumber: NSApp?.currentEvent?.eventNumber,
+            eventNumber: eventNumber,
             now: Date()
         )
         tearDownStatusPopoverContent()

@@ -1179,7 +1179,7 @@ final class StatusBarScopeScrollInteractionController {
                             timestamp: event.timestamp,
                             windowNumber: windowNumber,
                             context: nil,
-                            eventNumber: event.eventNumber,
+                            eventNumber: StatusBarClickActionPolicy.mouseEventNumber(from: event) ?? 0,
                             clickCount: 1,
                             pressure: 0
                         )
