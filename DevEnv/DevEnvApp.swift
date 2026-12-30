@@ -370,6 +370,11 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private var popoverGlobalClickMonitor: Any?
     private var popoverLocalKeyMonitor: Any?
     private var popoverActiveSpaceObserver: NSObjectProtocol?
+    private(set) var statusContextMenuHostPanel: NSPanel?
+    private weak var adoptedStatusContextMenuWindow: NSWindow?
+    private var statusContextMenuKnownWindowIDs: Set<ObjectIdentifier> = []
+    private var statusContextMenuAnchorWindow: NSWindow?
+    private var statusContextMenuActiveSpaceObserver: NSObjectProtocol?
     private var popoverCloseInitiatedExplicitly = false
     private var isClosingStatusPopover = false
     private var autoDismissRecordedForCurrentClose = false
@@ -390,6 +395,14 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         popoverGlobalClickMonitor != nil
             || popoverLocalKeyMonitor != nil
             || popoverActiveSpaceObserver != nil
+    }
+
+    var hasActiveStatusContextMenuResources: Bool {
+        statusContextMenuHostPanel != nil
+            || adoptedStatusContextMenuWindow != nil
+            || statusContextMenuActiveSpaceObserver != nil
+            || !statusContextMenuKnownWindowIDs.isEmpty
+            || statusContextMenuAnchorWindow != nil
     }
 
     var isStatusPopoverPresented: Bool {
@@ -476,6 +489,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         statusBarPanelModel.cancelInlineBatchStart()
         closeStatusPopover(forceImmediateTeardown: true)
+        statusMenu.cancelTrackingWithoutAnimation()
+        tearDownStatusContextMenuPresentation()
         let shouldTerminate = runCoordinator.terminateAllForApplicationExit()
         if shouldTerminate {
             localControlController.stop()
@@ -1106,14 +1121,128 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private func presentStatusContextMenu(from button: NSStatusBarButton) {
         closeStatusPopover(forceImmediateTeardown: true)
         rebuildStatusMenu()
-        statusItem?.menu = statusMenu
-        button.performClick(nil)
+        guard StatusBarClickActionPolicy.canPresentContextMenu(anchorWindowFrame: button.window?.frame) else {
+            statusItem?.menu = nil
+            tearDownStatusContextMenuPresentation()
+            return
+        }
+        prepareStatusContextMenuHost(for: button)
+        button.highlight(true)
+        defer {
+            button.highlight(false)
+            statusItem?.menu = nil
+            tearDownStatusContextMenuPresentation()
+        }
+        let origin = StatusBarClickActionPolicy.contextMenuPopUpOrigin(
+            buttonBounds: button.bounds,
+            isFlipped: button.isFlipped
+        )
+        _ = statusMenu.popUp(positioning: nil, at: origin, in: button)
+    }
+
+    /// 在目标屏幕建立 `1×1` 透明无阴影的非激活宿主 `NSPanel`，配合 `menuWillOpen` 纳管原生菜单窗
+    /// 进入外部原生全屏 Space，并注册临时 Space 切换监听以便切换时收起（Task-BarRightClick-006）。
+    func prepareStatusContextMenuHost(for button: NSStatusBarButton) {
+        tearDownStatusContextMenuPresentation()
+        statusContextMenuAnchorWindow = button.window
+        let mouseLocation = NSEvent.mouseLocation
+        let targetScreen = button.window?.screen
+            ?? NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) })
+            ?? NSScreen.main
+        if let screen = targetScreen {
+            let panelFrame = StatusBarClickActionPolicy.contextMenuHostPanelFrame(
+                anchorWindowFrame: button.window?.frame ?? .zero,
+                screenFrame: screen.frame,
+                mouseLocation: mouseLocation
+            )
+            let panel = NSPanel(
+                contentRect: panelFrame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.ignoresMouseEvents = true
+            panel.isReleasedWhenClosed = false
+            panel.level = .popUpMenu
+            panel.collectionBehavior = StatusBarClickActionPolicy.normalizedContextMenuHostPanelCollectionBehavior(
+                panel.collectionBehavior
+            )
+            panel.orderFrontRegardless()
+            statusContextMenuHostPanel = panel
+        }
+        statusContextMenuKnownWindowIDs = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        statusContextMenuActiveSpaceObserver = popoverMonitorFactory.addActiveSpaceDidChange { [weak self] in
+            guard let self else { return }
+            self.statusMenu.cancelTrackingWithoutAnimation()
+            self.tearDownStatusContextMenuPresentation()
+        }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        guard menu === statusMenu else { return }
+        adoptStatusContextMenuWindowIfNeeded(in: NSApplication.shared.windows)
+    }
+
+    @discardableResult
+    func adoptStatusContextMenuWindowIfNeeded(in windows: [NSWindow]) -> NSWindow? {
+        guard let panel = statusContextMenuHostPanel else { return nil }
+        if let existingChild = adoptedStatusContextMenuWindow {
+            panel.removeChildWindow(existingChild)
+            adoptedStatusContextMenuWindow = nil
+        }
+        let descriptors = windows.map { window in
+            StatusBarMenuWindowDescriptor(
+                isNewlyCreated: !statusContextMenuKnownWindowIDs.contains(ObjectIdentifier(window)),
+                isHostPanel: window === panel,
+                isAnchorButtonWindow: window === statusContextMenuAnchorWindow,
+                hasParent: window.parent != nil,
+                isPanel: window is NSPanel,
+                isTitled: window.styleMask.contains(.titled),
+                collectionBehavior: window.collectionBehavior
+            )
+        }
+        guard let selectedIndex = StatusBarClickActionPolicy.selectTopLevelContextMenuWindowIndex(from: descriptors) else {
+            return nil
+        }
+        let menuWindow = windows[selectedIndex]
+        let normalized = StatusBarClickActionPolicy.normalizedContextMenuWindowCollectionBehavior(
+            menuWindow.collectionBehavior
+        )
+        if menuWindow.collectionBehavior != normalized {
+            menuWindow.collectionBehavior = normalized
+        }
+        panel.addChildWindow(menuWindow, ordered: .above)
+        adoptedStatusContextMenuWindow = menuWindow
+        return menuWindow
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        if menu === statusMenu {
-            statusItem?.menu = nil
+        guard menu === statusMenu else { return }
+        statusItem?.menu = nil
+        tearDownStatusContextMenuPresentation()
+    }
+
+    func tearDownStatusContextMenuPresentation() {
+        if let observer = statusContextMenuActiveSpaceObserver {
+            popoverMonitorFactory.removeWorkspaceObserver(observer)
+            statusContextMenuActiveSpaceObserver = nil
         }
+        if let panel = statusContextMenuHostPanel {
+            if let child = adoptedStatusContextMenuWindow {
+                panel.removeChildWindow(child)
+                adoptedStatusContextMenuWindow = nil
+            }
+            panel.orderOut(nil)
+            panel.close()
+            statusContextMenuHostPanel = nil
+        } else {
+            adoptedStatusContextMenuWindow = nil
+        }
+        statusContextMenuKnownWindowIDs.removeAll()
+        statusContextMenuAnchorWindow = nil
     }
 
     /// 懒构建右键精简原生菜单（DEC-002）：仅在右键展开或测试显式调用时构建，绝不在后台空闲态重绘。

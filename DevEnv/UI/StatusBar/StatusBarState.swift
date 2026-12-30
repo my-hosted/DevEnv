@@ -79,6 +79,103 @@ struct StatusBarClickActionPolicy: Equatable, Sendable {
     ) -> Bool {
         !hasVisibleMainWindow && !hasMiniaturizedMainWindow
     }
+
+    /// 右键菜单临时宿主 `NSPanel` 必须具备的全屏 Space 集合行为（Task-BarRightClick-006）：
+    /// macOS 27 下 `.regular` 策略进程的原生 `NSMenu`（普通 `NSWindow` + `_NSGlassEffectWindow`）
+    /// 会被 WindowServer 路由到桌面 Space；挂载到带 `.nonactivatingPanel` 与此集合行为的透明 `NSPanel` 后，
+    /// WindowServer 会将菜单窗口链一同拉入当前外部全屏 Space，且严禁 `.moveToActiveSpace`。
+    static let contextMenuHostPanelCollectionBehavior: NSWindow.CollectionBehavior = [
+        .fullScreenAuxiliary,
+        .transient,
+        .ignoresCycle,
+    ]
+
+    static func normalizedContextMenuHostPanelCollectionBehavior(
+        _ existing: NSWindow.CollectionBehavior
+    ) -> NSWindow.CollectionBehavior {
+        existing.union(contextMenuHostPanelCollectionBehavior).subtracting(.moveToActiveSpace)
+    }
+
+    /// 为被宿主 `NSPanel` 纳管的原生顶层菜单窗口补齐 `.fullScreenAuxiliary` 并剔除 `.moveToActiveSpace`，
+    /// 同时保留其原有 `.canJoinAllSpaces` / `.stationary` / `.ignoresCycle` 位，避免打断菜单 tracking。
+    static func normalizedContextMenuWindowCollectionBehavior(
+        _ existing: NSWindow.CollectionBehavior
+    ) -> NSWindow.CollectionBehavior {
+        existing.union(.fullScreenAuxiliary).subtracting(.moveToActiveSpace)
+    }
+
+    /// 菜单栏折叠态（anchorWindow 高度 <= 0）拦截保护，避免 `NSMenu.popUp` 偏置到屏幕左下角。
+    static func canPresentContextMenu(anchorWindowFrame: NSRect?) -> Bool {
+        guard let anchorWindowFrame else { return false }
+        return anchorWindowFrame.height > 0
+    }
+
+    /// 在目标屏幕内定位 `1×1` 透明宿主面板，使其落在被点击菜单栏按钮所属屏幕的当前活跃 Space。
+    static func contextMenuHostPanelFrame(
+        anchorWindowFrame: NSRect,
+        screenFrame: NSRect,
+        mouseLocation: NSPoint
+    ) -> NSRect {
+        let minX = screenFrame.minX + 1
+        let maxX = max(minX, screenFrame.maxX - 2)
+        let minY = screenFrame.minY + 1
+        let maxY = max(minY, screenFrame.maxY - 2)
+
+        let rawX: CGFloat
+        let rawY: CGFloat
+        if anchorWindowFrame.height > 0, screenFrame.intersects(anchorWindowFrame) {
+            rawX = anchorWindowFrame.midX
+            rawY = anchorWindowFrame.minY - 2
+        } else {
+            rawX = mouseLocation.x
+            rawY = screenFrame.maxY - 36
+        }
+
+        return NSRect(
+            x: min(max(rawX, minX), maxX),
+            y: min(max(rawY, minY), maxY),
+            width: 1,
+            height: 1
+        )
+    }
+
+    static func contextMenuPopUpOrigin(buttonBounds: NSRect, isFlipped: Bool) -> NSPoint {
+        NSPoint(x: 0, y: isFlipped ? buttonBounds.maxY + 4 : -4)
+    }
+
+    /// 纯公开 AppKit 特征筛选原生顶层菜单窗口索引（零私有 API / 零私有类名硬编码）：
+    /// 优先选中本次弹出新出现的顶层无标题非面板窗口；若系统复用了缓存窗口，回退匹配
+    /// 同时具备 `.canJoinAllSpaces` 与 `.ignoresCycle` 的顶层无标题非面板窗口。
+    static func selectTopLevelContextMenuWindowIndex(
+        from descriptors: [StatusBarMenuWindowDescriptor]
+    ) -> Int? {
+        let eligibleIndices = descriptors.indices.filter { index in
+            let item = descriptors[index]
+            return !item.isHostPanel
+                && !item.isAnchorButtonWindow
+                && !item.hasParent
+                && !item.isPanel
+                && !item.isTitled
+        }
+        if let newlyCreated = eligibleIndices.first(where: { descriptors[$0].isNewlyCreated }) {
+            return newlyCreated
+        }
+        return eligibleIndices.first { index in
+            let cb = descriptors[index].collectionBehavior
+            return cb.contains(.canJoinAllSpaces) && cb.contains(.ignoresCycle)
+        }
+    }
+}
+
+/// 用于筛选原生右键菜单顶层窗口的公开 AppKit 窗口特征快照。
+struct StatusBarMenuWindowDescriptor: Equatable, Sendable {
+    let isNewlyCreated: Bool
+    let isHostPanel: Bool
+    let isAnchorButtonWindow: Bool
+    let hasParent: Bool
+    let isPanel: Bool
+    let isTitled: Bool
+    let collectionBehavior: NSWindow.CollectionBehavior
 }
 
 /// 顶部 macOS 菜单条图标（`NSStatusBarButton`）的轻量状态投影（DEC-006: A）。

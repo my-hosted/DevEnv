@@ -2009,4 +2009,292 @@ final class StatusBarTests: XCTestCase {
         XCTAssertTrue(activeWorkspaceTokens.isEmpty)
         XCTAssertEqual(delegate.popoverCloseTeardownCount, 1)
     }
+
+    // MARK: - Task-BarRightClick-006: 外部全屏 Space 下右键菜单宿主面板纳管与成对清理
+
+    func testStatusContextMenuPolicyCollectionBehaviorFrameOriginAndWindowSelection() {
+        // 1. 宿主面板集合行为：补齐 .fullScreenAuxiliary / .transient / .ignoresCycle 且强剔 .moveToActiveSpace
+        let hostBehavior = StatusBarClickActionPolicy.normalizedContextMenuHostPanelCollectionBehavior([
+            .moveToActiveSpace,
+        ])
+        XCTAssertTrue(hostBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertTrue(hostBehavior.contains(.transient))
+        XCTAssertTrue(hostBehavior.contains(.ignoresCycle))
+        XCTAssertFalse(hostBehavior.contains(.moveToActiveSpace))
+
+        // 2. 顶层菜单窗口集合行为：保留 .canJoinAllSpaces/.stationary/.ignoresCycle、补 .fullScreenAuxiliary、剔 .moveToActiveSpace
+        let menuBehavior = StatusBarClickActionPolicy.normalizedContextMenuWindowCollectionBehavior([
+            .canJoinAllSpaces,
+            .stationary,
+            .ignoresCycle,
+            .moveToActiveSpace,
+        ])
+        XCTAssertTrue(menuBehavior.contains(.canJoinAllSpaces))
+        XCTAssertTrue(menuBehavior.contains(.stationary))
+        XCTAssertTrue(menuBehavior.contains(.ignoresCycle))
+        XCTAssertTrue(menuBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertFalse(menuBehavior.contains(.moveToActiveSpace))
+
+        // 3. 折叠态拦截与弹出锚点偏移
+        XCTAssertFalse(StatusBarClickActionPolicy.canPresentContextMenu(anchorWindowFrame: nil))
+        XCTAssertFalse(StatusBarClickActionPolicy.canPresentContextMenu(anchorWindowFrame: NSRect(x: 0, y: 0, width: 40, height: 0)))
+        XCTAssertTrue(StatusBarClickActionPolicy.canPresentContextMenu(anchorWindowFrame: NSRect(x: 2400, y: 1050, width: 40, height: 30)))
+
+        XCTAssertEqual(
+            StatusBarClickActionPolicy.contextMenuPopUpOrigin(buttonBounds: NSRect(x: 0, y: 0, width: 32, height: 22), isFlipped: true),
+            NSPoint(x: 0, y: 26)
+        )
+        XCTAssertEqual(
+            StatusBarClickActionPolicy.contextMenuPopUpOrigin(buttonBounds: NSRect(x: 0, y: 0, width: 32, height: 22), isFlipped: false),
+            NSPoint(x: 0, y: -4)
+        )
+
+        // 4. 宿主面板坐标落在目标屏幕内（支持副屏 X 偏移与无交集兜底）
+        let secondaryScreen = NSRect(x: 1512, y: 0, width: 1920, height: 1080)
+        let intersected = StatusBarClickActionPolicy.contextMenuHostPanelFrame(
+            anchorWindowFrame: NSRect(x: 2500, y: 1050, width: 48, height: 30),
+            screenFrame: secondaryScreen,
+            mouseLocation: NSPoint(x: 2520, y: 1065)
+        )
+        XCTAssertEqual(intersected, NSRect(x: 2524, y: 1048, width: 1, height: 1))
+
+        let fallback = StatusBarClickActionPolicy.contextMenuHostPanelFrame(
+            anchorWindowFrame: NSRect(x: 0, y: -33, width: 48, height: 33),
+            screenFrame: secondaryScreen,
+            mouseLocation: NSPoint(x: 2600, y: 1060)
+        )
+        XCTAssertEqual(fallback, NSRect(x: 2600, y: 1044, width: 1, height: 1))
+
+        // 5. 纯公开特征筛选顶层菜单窗口：优先新建顶层无标题非面板窗，忽略宿主/按钮/主窗/NSPanel/子窗口与残留旧窗
+        let descriptors: [StatusBarMenuWindowDescriptor] = [
+            // 0: 宿主面板
+            StatusBarMenuWindowDescriptor(isNewlyCreated: false, isHostPanel: true, isAnchorButtonWindow: false, hasParent: false, isPanel: true, isTitled: false, collectionBehavior: [.fullScreenAuxiliary, .transient, .ignoresCycle]),
+            // 1: 状态栏按钮窗
+            StatusBarMenuWindowDescriptor(isNewlyCreated: false, isHostPanel: false, isAnchorButtonWindow: true, hasParent: false, isPanel: false, isTitled: false, collectionBehavior: [.fullScreenAuxiliary]),
+            // 2: 主窗
+            StatusBarMenuWindowDescriptor(isNewlyCreated: false, isHostPanel: false, isAnchorButtonWindow: false, hasParent: false, isPanel: false, isTitled: true, collectionBehavior: []),
+            // 3: 上一轮未释放的旧顶层菜单窗
+            StatusBarMenuWindowDescriptor(isNewlyCreated: false, isHostPanel: false, isAnchorButtonWindow: false, hasParent: false, isPanel: false, isTitled: false, collectionBehavior: [.canJoinAllSpaces, .stationary, .ignoresCycle]),
+            // 4: 新创建的子窗口（如 _NSGlassEffectWindow，hasParent = true）
+            StatusBarMenuWindowDescriptor(isNewlyCreated: true, isHostPanel: false, isAnchorButtonWindow: false, hasParent: true, isPanel: false, isTitled: false, collectionBehavior: [.ignoresCycle]),
+            // 5: 新创建的顶层原生菜单窗（命中目标）
+            StatusBarMenuWindowDescriptor(isNewlyCreated: true, isHostPanel: false, isAnchorButtonWindow: false, hasParent: false, isPanel: false, isTitled: false, collectionBehavior: [.canJoinAllSpaces, .stationary, .ignoresCycle]),
+        ]
+        XCTAssertEqual(StatusBarClickActionPolicy.selectTopLevelContextMenuWindowIndex(from: descriptors), 5)
+
+        // 6. 若系统复用了缓存顶层菜单窗（无 isNewlyCreated），回退匹配 canJoinAllSpaces + ignoresCycle 顶层无标题非面板窗
+        let reusedDescriptors = Array(descriptors.prefix(4))
+        XCTAssertEqual(StatusBarClickActionPolicy.selectTopLevelContextMenuWindowIndex(from: reusedDescriptors), 3)
+    }
+
+    @MainActor
+    func testContextMenuCollapsedAnchorSkipsPresentationWithoutLeakingHostPanelOrHighlight() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+        let factory = StubEngineFactory()
+        let scheduler = StubScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: StubShellProvider(),
+            scheduler: scheduler
+        )
+
+        var activeWorkspaceTokens: [ObjectIdentifier] = []
+        let monitorFactory = DevEnvAppDelegate.PopoverEventMonitorFactory(
+            addGlobalMouseDown: { _ in 1 },
+            addLocalEscapeKeyDown: { _ in 2 },
+            removeMonitor: { _ in },
+            addActiveSpaceDidChange: { _ in
+                let token = NSObject()
+                activeWorkspaceTokens.append(ObjectIdentifier(token))
+                return token
+            },
+            removeWorkspaceObserver: { observer in
+                activeWorkspaceTokens.removeAll { $0 == ObjectIdentifier(observer) }
+            }
+        )
+        let delegate = DevEnvAppDelegate(
+            projectsModel: model,
+            runCoordinator: coordinator,
+            popoverMonitorFactory: monitorFactory
+        )
+
+        // 先挂载 Popover，验证折叠态右键会同步卸载 Popover、重建菜单但拦截弹出且零资源泄漏
+        delegate.statusPopover.contentViewController = NSViewController()
+        delegate.installPopoverMonitorsForMountedPopover()
+        XCTAssertTrue(delegate.isStatusPopoverPresented)
+
+        _ = NSApplication.shared
+        let collapsedWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 32, height: 0),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        collapsedWindow.isReleasedWhenClosed = false
+        let collapsedButton = NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: 32, height: 22))
+        collapsedWindow.contentView?.addSubview(collapsedButton)
+        defer { collapsedWindow.close() }
+
+        let decision = delegate.handleStatusItemAction(
+            isSecondaryClick: true,
+            eventNumber: 610,
+            now: Date(),
+            relativeTo: collapsedButton
+        )
+        XCTAssertEqual(decision, .showContextMenu)
+        XCTAssertFalse(delegate.isStatusPopoverPresented)
+        XCTAssertNil(delegate.statusPopover.contentViewController)
+        XCTAssertEqual(delegate.statusMenuRebuildCount, 1)
+        XCTAssertNil(delegate.statusContextMenuHostPanel)
+        XCTAssertFalse(delegate.hasActiveStatusContextMenuResources)
+        XCTAssertTrue(activeWorkspaceTokens.isEmpty)
+        XCTAssertNil(delegate.statusItem?.menu)
+    }
+
+    @MainActor
+    func testContextMenuHostPanelAdoptsTopLevelWindowAndTearsDownCleanlyOnCloseAndSpaceChange() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+        let factory = StubEngineFactory()
+        let scheduler = StubScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: StubShellProvider(),
+            scheduler: scheduler
+        )
+
+        var activeWorkspaceTokens: [ObjectIdentifier] = []
+        var capturedSpaceHandlers: [@MainActor () -> Void] = []
+        let monitorFactory = DevEnvAppDelegate.PopoverEventMonitorFactory(
+            addGlobalMouseDown: { _ in 1 },
+            addLocalEscapeKeyDown: { _ in 2 },
+            removeMonitor: { _ in },
+            addActiveSpaceDidChange: { handler in
+                let token = NSObject()
+                activeWorkspaceTokens.append(ObjectIdentifier(token))
+                capturedSpaceHandlers.append(handler)
+                return token
+            },
+            removeWorkspaceObserver: { observer in
+                activeWorkspaceTokens.removeAll { $0 == ObjectIdentifier(observer) }
+            }
+        )
+        let delegate = DevEnvAppDelegate(
+            projectsModel: model,
+            runCoordinator: coordinator,
+            popoverMonitorFactory: monitorFactory
+        )
+
+        _ = NSApplication.shared
+        let anchorWindow = NSWindow(
+            contentRect: NSRect(x: 240, y: 420, width: 80, height: 30),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        anchorWindow.isReleasedWhenClosed = false
+        let anchorButton = NSStatusBarButton(frame: NSRect(x: 10, y: 4, width: 32, height: 22))
+        anchorWindow.contentView?.addSubview(anchorButton)
+        anchorWindow.orderFront(nil)
+
+        let fakeMainWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 300, height: 200),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        fakeMainWindow.isReleasedWhenClosed = false
+
+        let simulatedTopMenuWindow = NSWindow(
+            contentRect: NSRect(x: 240, y: 300, width: 228, height: 120),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        simulatedTopMenuWindow.isReleasedWhenClosed = false
+        simulatedTopMenuWindow.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+
+        let simulatedGlassChildWindow = NSWindow(
+            contentRect: NSRect(x: 200, y: 260, width: 308, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        simulatedGlassChildWindow.isReleasedWhenClosed = false
+        simulatedGlassChildWindow.collectionBehavior = [.ignoresCycle]
+        simulatedTopMenuWindow.addChildWindow(simulatedGlassChildWindow, ordered: .below)
+
+        defer {
+            delegate.closeStatusPopover(forceImmediateTeardown: true)
+            delegate.tearDownStatusContextMenuPresentation()
+            simulatedTopMenuWindow.removeChildWindow(simulatedGlassChildWindow)
+            simulatedGlassChildWindow.close()
+            simulatedTopMenuWindow.close()
+            fakeMainWindow.close()
+            anchorWindow.close()
+        }
+
+        // 1. 准备宿主面板：必须为透明非激活 NSPanel + [.fullScreenAuxiliary, .transient, .ignoresCycle]（禁 .moveToActiveSpace）
+        delegate.prepareStatusContextMenuHost(for: anchorButton)
+        let hostPanel = try XCTUnwrap(delegate.statusContextMenuHostPanel)
+        XCTAssertTrue(hostPanel.styleMask.contains(.borderless))
+        XCTAssertTrue(hostPanel.styleMask.contains(.nonactivatingPanel))
+        XCTAssertEqual(hostPanel.level, .popUpMenu)
+        XCTAssertTrue(hostPanel.ignoresMouseEvents)
+        XCTAssertFalse(hostPanel.isOpaque)
+        XCTAssertFalse(hostPanel.hasShadow)
+        XCTAssertTrue(hostPanel.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertTrue(hostPanel.collectionBehavior.contains(.transient))
+        XCTAssertTrue(hostPanel.collectionBehavior.contains(.ignoresCycle))
+        XCTAssertFalse(hostPanel.collectionBehavior.contains(.moveToActiveSpace))
+        XCTAssertEqual(activeWorkspaceTokens.count, 1)
+
+        // 2. 模拟 menuWillOpen 纳管：传入主窗、按钮窗、宿主面板、子 Glass 窗与顶层菜单窗，必须精准纳管顶层菜单窗
+        let adopted = delegate.adoptStatusContextMenuWindowIfNeeded(
+            in: [fakeMainWindow, anchorWindow, hostPanel, simulatedGlassChildWindow, simulatedTopMenuWindow]
+        )
+        XCTAssertTrue(adopted === simulatedTopMenuWindow)
+        XCTAssertTrue(simulatedTopMenuWindow.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertTrue(simulatedTopMenuWindow.collectionBehavior.contains(.canJoinAllSpaces))
+        XCTAssertFalse(simulatedTopMenuWindow.collectionBehavior.contains(.moveToActiveSpace))
+        XCTAssertTrue(hostPanel.childWindows?.contains(where: { $0 === simulatedTopMenuWindow }) == true)
+
+        // 3. menuDidClose 成对解绑 childWindow、释放宿主面板、移除 Space 监听并保持 statusItem.menu == nil
+        delegate.menuDidClose(delegate.statusMenu)
+        XCTAssertFalse(hostPanel.childWindows?.contains(where: { $0 === simulatedTopMenuWindow }) == true)
+        XCTAssertNil(delegate.statusContextMenuHostPanel)
+        XCTAssertFalse(delegate.hasActiveStatusContextMenuResources)
+        XCTAssertTrue(activeWorkspaceTokens.isEmpty)
+        XCTAssertNil(delegate.statusItem?.menu)
+
+        // 4. 菜单打开期间发生 Space 切换：必须立即清理宿主面板与 Space 监听
+        delegate.prepareStatusContextMenuHost(for: anchorButton)
+        XCTAssertNotNil(delegate.statusContextMenuHostPanel)
+        XCTAssertEqual(activeWorkspaceTokens.count, 1)
+        let spaceHandler = try XCTUnwrap(capturedSpaceHandlers.last)
+        spaceHandler()
+        XCTAssertNil(delegate.statusContextMenuHostPanel)
+        XCTAssertFalse(delegate.hasActiveStatusContextMenuResources)
+        XCTAssertTrue(activeWorkspaceTokens.isEmpty)
+
+        // 5. 菜单收起后立刻左键点击：必须立即正常展开 Popover
+        let reopenDecision = delegate.handleStatusItemAction(
+            isSecondaryClick: false,
+            eventNumber: 620,
+            now: Date(),
+            relativeTo: anchorButton
+        )
+        XCTAssertEqual(reopenDecision, .openPopover)
+        XCTAssertTrue(delegate.statusPopover.isShown)
+        XCTAssertTrue(delegate.isStatusPopoverPresented)
+    }
 }
