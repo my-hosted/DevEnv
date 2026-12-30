@@ -1729,4 +1729,284 @@ final class StatusBarTests: XCTestCase {
         XCTAssertTrue(delegate.statusPopover.isShown)
         XCTAssertTrue(delegate.isStatusPopoverPresented)
     }
+
+    // MARK: - Task-BarFullScreen-004: 外部全屏 Space 弹出、Space 切换收起、最小化不误激活与未弹出回滚
+
+    @MainActor
+    func testPopoverWillShowAppliesFullScreenAuxiliaryAndTransientWithoutMoveToActiveSpace() throws {
+        // 1. 纯策略：补齐 .fullScreenAuxiliary 与 .transient、保留既有位、强制剔除 .moveToActiveSpace
+        let normalized = StatusBarClickActionPolicy.normalizedPopoverWindowCollectionBehavior([
+            .ignoresCycle,
+            .moveToActiveSpace,
+        ])
+        XCTAssertTrue(normalized.contains(.fullScreenAuxiliary))
+        XCTAssertTrue(normalized.contains(.transient))
+        XCTAssertTrue(normalized.contains(.ignoresCycle))
+        XCTAssertFalse(normalized.contains(.moveToActiveSpace))
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (_, _, _, _, delegate) = try makeFixture(in: directory)
+
+        // 2. 直接触发 popoverWillShow：应规范化挂载窗口的 collectionBehavior
+        let probeWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        probeWindow.isReleasedWhenClosed = false
+        probeWindow.collectionBehavior = [.ignoresCycle, .moveToActiveSpace]
+        let probeVC = NSViewController()
+        let probeView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 120))
+        probeVC.view = probeView
+        probeWindow.contentView?.addSubview(probeView)
+        delegate.statusPopover.contentViewController = probeVC
+        delegate.popoverWillShow(Notification(name: NSPopover.willShowNotification, object: delegate.statusPopover))
+        XCTAssertTrue(probeWindow.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertTrue(probeWindow.collectionBehavior.contains(.transient))
+        XCTAssertTrue(probeWindow.collectionBehavior.contains(.ignoresCycle))
+        XCTAssertFalse(probeWindow.collectionBehavior.contains(.moveToActiveSpace))
+        delegate.statusPopover.contentViewController = nil
+        probeWindow.close()
+
+        // 3. 真实 NSPopover 弹出：实际 _NSPopoverWindow 必须带 .fullScreenAuxiliary + .transient 且绝不含 .moveToActiveSpace
+        _ = NSApplication.shared
+        let anchorWindow = NSWindow(
+            contentRect: NSRect(x: 240, y: 420, width: 80, height: 40),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        anchorWindow.isReleasedWhenClosed = false
+        let anchorButton = NSStatusBarButton(frame: NSRect(x: 10, y: 10, width: 30, height: 22))
+        anchorWindow.contentView?.addSubview(anchorButton)
+        anchorWindow.orderFront(nil)
+        defer {
+            delegate.closeStatusPopover(forceImmediateTeardown: true)
+            anchorWindow.close()
+        }
+
+        delegate.openStatusPopover(relativeTo: anchorButton)
+        XCTAssertTrue(delegate.statusPopover.isShown)
+        let popoverWindow = try XCTUnwrap(delegate.statusPopover.contentViewController?.view.window)
+        XCTAssertTrue(
+            popoverWindow.collectionBehavior.contains(.fullScreenAuxiliary),
+            "Task-BarFullScreen-004: _NSPopoverWindow 必须包含 .fullScreenAuxiliary 以在外部原生全屏 Space 上可见"
+        )
+        XCTAssertTrue(
+            popoverWindow.collectionBehavior.contains(.transient),
+            "Task-BarFullScreen-004: _NSPopoverWindow 应包含 .transient"
+        )
+        XCTAssertFalse(
+            popoverWindow.collectionBehavior.contains(.moveToActiveSpace),
+            "Task-BarFullScreen-004: 严禁加入 .moveToActiveSpace，避免 macOS 26/27 下 _NSPopoverWindow 不可见"
+        )
+    }
+
+    @MainActor
+    func testActiveSpaceDidChangeObserverIsPairedAndClosesMountedPopoverWithSensitiveCleanup() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+        let account = try XCTUnwrap(model.upsertWorkspaceAccount(
+            WorkspaceAccount(label: "管理员", username: "admin", password: "secret", isDefault: true),
+            in: Workspace.defaultWorkspace.id
+        ))
+        let factory = StubEngineFactory()
+        let scheduler = StubScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: StubShellProvider(),
+            scheduler: scheduler
+        )
+
+        var nextMonitorToken = 0
+        var activeMonitorTokens: Set<Int> = []
+        var activeWorkspaceTokens: [ObjectIdentifier] = []
+        var capturedSpaceHandlers: [@MainActor () -> Void] = []
+
+        let monitorFactory = DevEnvAppDelegate.PopoverEventMonitorFactory(
+            addGlobalMouseDown: { _ in
+                nextMonitorToken += 1
+                activeMonitorTokens.insert(nextMonitorToken)
+                return nextMonitorToken
+            },
+            addLocalEscapeKeyDown: { _ in
+                nextMonitorToken += 1
+                activeMonitorTokens.insert(nextMonitorToken)
+                return nextMonitorToken
+            },
+            removeMonitor: { token in
+                if let id = token as? Int {
+                    activeMonitorTokens.remove(id)
+                }
+            },
+            addActiveSpaceDidChange: { handler in
+                let token = NSObject()
+                activeWorkspaceTokens.append(ObjectIdentifier(token))
+                capturedSpaceHandlers.append(handler)
+                return token
+            },
+            removeWorkspaceObserver: { observer in
+                activeWorkspaceTokens.removeAll { $0 == ObjectIdentifier(observer) }
+            }
+        )
+
+        let delegate = DevEnvAppDelegate(
+            projectsModel: model,
+            runCoordinator: coordinator,
+            popoverMonitorFactory: monitorFactory
+        )
+
+        // 会话 1 挂载并安装监听（含 activeSpaceDidChange）
+        delegate.statusPopover.contentViewController = NSViewController()
+        delegate.installPopoverMonitorsForMountedPopover()
+        let session1SpaceHandler = try XCTUnwrap(capturedSpaceHandlers.last)
+        XCTAssertTrue(delegate.hasActivePopoverMonitors)
+        XCTAssertEqual(activeMonitorTokens.count, 2)
+        XCTAssertEqual(activeWorkspaceTokens.count, 1)
+
+        // 关闭会话 1 后立刻重新挂载会话 2 并展开明文密码
+        delegate.closeStatusPopover()
+        XCTAssertFalse(delegate.hasActivePopoverMonitors)
+        XCTAssertTrue(activeMonitorTokens.isEmpty)
+        XCTAssertTrue(activeWorkspaceTokens.isEmpty)
+
+        delegate.statusPopover.contentViewController = NSViewController()
+        delegate.installPopoverMonitorsForMountedPopover()
+        let session2SpaceHandler = try XCTUnwrap(capturedSpaceHandlers.last)
+        delegate.statusBarPanelModel.toggleAccountsView()
+        delegate.statusBarPanelModel.toggleRevealAccountPassword(account.id)
+        XCTAssertTrue(delegate.isStatusPopoverPresented)
+        XCTAssertEqual(activeMonitorTokens.count, 2)
+        XCTAssertEqual(activeWorkspaceTokens.count, 1)
+        XCTAssertFalse(delegate.statusBarPanelModel.revealedAccountIDs.isEmpty)
+
+        // 会话 1 的旧 Space 切换回调不得误关会话 2（代次隔离）
+        session1SpaceHandler()
+        XCTAssertTrue(delegate.isStatusPopoverPresented)
+        XCTAssertEqual(activeWorkspaceTokens.count, 1)
+        XCTAssertFalse(delegate.statusBarPanelModel.revealedAccountIDs.isEmpty)
+
+        // 会话 2 收到 activeSpaceDidChangeNotification：必须立刻关闭卸载、清理所有监听并清空敏感明文态
+        session2SpaceHandler()
+        XCTAssertFalse(delegate.isStatusPopoverPresented)
+        XCTAssertFalse(delegate.isPopoverContentMounted)
+        XCTAssertNil(delegate.statusPopover.contentViewController)
+        XCTAssertFalse(delegate.hasActivePopoverMonitors)
+        XCTAssertTrue(activeMonitorTokens.isEmpty)
+        XCTAssertTrue(activeWorkspaceTokens.isEmpty)
+        XCTAssertFalse(delegate.statusBarPanelModel.isShowingAccounts)
+        XCTAssertTrue(delegate.statusBarPanelModel.revealedAccountIDs.isEmpty)
+        XCTAssertEqual(delegate.popoverCloseTeardownCount, 2)
+    }
+
+    func testShouldActivateApplicationForPopoverSkipsActivationForVisibleOrMiniaturizedMainWindow() {
+        XCTAssertTrue(
+            StatusBarClickActionPolicy.shouldActivateApplicationForPopover(
+                hasVisibleMainWindow: false,
+                hasMiniaturizedMainWindow: false
+            ),
+            "无可见且无最小化主窗（.accessory 常驻态）时应激活应用赋予键盘焦点"
+        )
+        XCTAssertFalse(
+            StatusBarClickActionPolicy.shouldActivateApplicationForPopover(
+                hasVisibleMainWindow: true,
+                hasMiniaturizedMainWindow: false
+            ),
+            "主窗可见时不得激活应用"
+        )
+        XCTAssertFalse(
+            StatusBarClickActionPolicy.shouldActivateApplicationForPopover(
+                hasVisibleMainWindow: false,
+                hasMiniaturizedMainWindow: true
+            ),
+            "主窗最小化时仍处于 .regular 策略，不得激活应用以免全屏 Space 异常切换"
+        )
+        XCTAssertFalse(
+            StatusBarClickActionPolicy.shouldActivateApplicationForPopover(
+                hasVisibleMainWindow: true,
+                hasMiniaturizedMainWindow: true
+            )
+        )
+    }
+
+    @MainActor
+    func testOpenStatusPopoverRollsBackContentAndMonitorsWhenPopoverFailsToShow() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+        let factory = StubEngineFactory()
+        let scheduler = StubScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: StubShellProvider(),
+            scheduler: scheduler
+        )
+
+        var nextMonitorToken = 0
+        var activeMonitorTokens: Set<Int> = []
+        var activeWorkspaceTokens: [ObjectIdentifier] = []
+
+        let monitorFactory = DevEnvAppDelegate.PopoverEventMonitorFactory(
+            addGlobalMouseDown: { _ in
+                nextMonitorToken += 1
+                activeMonitorTokens.insert(nextMonitorToken)
+                return nextMonitorToken
+            },
+            addLocalEscapeKeyDown: { _ in
+                nextMonitorToken += 1
+                activeMonitorTokens.insert(nextMonitorToken)
+                return nextMonitorToken
+            },
+            removeMonitor: { token in
+                if let id = token as? Int {
+                    activeMonitorTokens.remove(id)
+                }
+            },
+            addActiveSpaceDidChange: { _ in
+                let token = NSObject()
+                activeWorkspaceTokens.append(ObjectIdentifier(token))
+                return token
+            },
+            removeWorkspaceObserver: { observer in
+                activeWorkspaceTokens.removeAll { $0 == ObjectIdentifier(observer) }
+            }
+        )
+        let delegate = DevEnvAppDelegate(
+            projectsModel: model,
+            runCoordinator: coordinator,
+            popoverMonitorFactory: monitorFactory
+        )
+
+        // 模拟全屏菜单栏折叠态（anchorWindow 高度为 0），NSPopover.show 静默未弹出时必须立即回滚卸载
+        _ = NSApplication.shared
+        let collapsedWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 32, height: 0),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        collapsedWindow.isReleasedWhenClosed = false
+        let collapsedButton = NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: 32, height: 22))
+        collapsedWindow.contentView?.addSubview(collapsedButton)
+        defer { collapsedWindow.close() }
+
+        delegate.openStatusPopover(relativeTo: collapsedButton)
+        XCTAssertFalse(delegate.statusPopover.isShown)
+        XCTAssertFalse(delegate.isStatusPopoverPresented)
+        XCTAssertFalse(delegate.isPopoverContentMounted)
+        XCTAssertNil(delegate.statusPopover.contentViewController)
+        XCTAssertFalse(delegate.hasActivePopoverMonitors)
+        XCTAssertTrue(activeMonitorTokens.isEmpty)
+        XCTAssertTrue(activeWorkspaceTokens.isEmpty)
+        XCTAssertEqual(delegate.popoverCloseTeardownCount, 1)
+    }
 }

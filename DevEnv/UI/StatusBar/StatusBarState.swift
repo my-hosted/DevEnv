@@ -54,11 +54,30 @@ struct StatusBarClickActionPolicy: Equatable, Sendable {
         }
     }
 
-    /// 展开 Popover 时是否激活应用（REV-002）：
-    /// 仅在无可见主窗口（状态栏常驻 `.accessory` 态）时激活应用以赋予面板完整键盘焦点；
-    /// 若主窗口已打开但被其他应用遮挡，绝不调用 `activate` 避免把主窗口强拉到前景。
-    static func shouldActivateApplicationForPopover(hasVisibleMainWindow: Bool) -> Bool {
-        !hasVisibleMainWindow
+    /// 状态栏 Popover 窗口必须具备的全屏 Space 展示集合行为（Task-BarFullScreen-004）：
+    /// - `.fullScreenAuxiliary` 允许 `.regular` 激活策略下的 `_NSPopoverWindow` 呈现在其他应用的原生全屏 Space 上；
+    /// - `.transient` 令浮窗在 Mission Control 中隐藏、不作为常规受管窗口参与排布；
+    /// - 严禁加入 `.moveToActiveSpace`（macOS 26/27 实测会导致 `_NSPopoverWindow` 直接不可见）。
+    static let requiredPopoverWindowCollectionBehavior: NSWindow.CollectionBehavior = [
+        .fullScreenAuxiliary,
+        .transient,
+    ]
+
+    static func normalizedPopoverWindowCollectionBehavior(
+        _ existing: NSWindow.CollectionBehavior
+    ) -> NSWindow.CollectionBehavior {
+        existing.union(requiredPopoverWindowCollectionBehavior).subtracting(.moveToActiveSpace)
+    }
+
+    /// 展开 Popover 时是否激活应用（REV-002 / Task-BarFullScreen-004）：
+    /// 仅在无可见且无最小化主窗口（状态栏常驻 `.accessory` 态）时激活应用以赋予面板完整键盘焦点；
+    /// 若主窗口已打开或已最小化（应用处于 `.regular` 策略），绝不调用 `activate`，
+    /// 避免把主窗口强拉到前景或在其他应用原生全屏 Space 下触发系统切回桌面。
+    static func shouldActivateApplicationForPopover(
+        hasVisibleMainWindow: Bool,
+        hasMiniaturizedMainWindow: Bool = false
+    ) -> Bool {
+        !hasVisibleMainWindow && !hasMiniaturizedMainWindow
     }
 }
 

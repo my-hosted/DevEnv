@@ -294,6 +294,38 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         var addGlobalMouseDown: (@escaping @MainActor (Int?) -> Void) -> Any?
         var addLocalEscapeKeyDown: (@escaping @MainActor () -> Bool) -> Any?
         var removeMonitor: (Any) -> Void
+        var addActiveSpaceDidChange: @MainActor (@escaping @MainActor () -> Void) -> NSObjectProtocol
+        var removeWorkspaceObserver: @MainActor (NSObjectProtocol) -> Void
+
+        init(
+            addGlobalMouseDown: @escaping (@escaping @MainActor (Int?) -> Void) -> Any?,
+            addLocalEscapeKeyDown: @escaping (@escaping @MainActor () -> Bool) -> Any?,
+            removeMonitor: @escaping (Any) -> Void,
+            addActiveSpaceDidChange: @escaping @MainActor (@escaping @MainActor () -> Void) -> NSObjectProtocol = PopoverEventMonitorFactory.liveAddActiveSpaceDidChange,
+            removeWorkspaceObserver: @escaping @MainActor (NSObjectProtocol) -> Void = PopoverEventMonitorFactory.liveRemoveWorkspaceObserver
+        ) {
+            self.addGlobalMouseDown = addGlobalMouseDown
+            self.addLocalEscapeKeyDown = addLocalEscapeKeyDown
+            self.removeMonitor = removeMonitor
+            self.addActiveSpaceDidChange = addActiveSpaceDidChange
+            self.removeWorkspaceObserver = removeWorkspaceObserver
+        }
+
+        private static func liveAddActiveSpaceDidChange(_ handler: @escaping @MainActor () -> Void) -> NSObjectProtocol {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    handler()
+                }
+            }
+        }
+
+        private static func liveRemoveWorkspaceObserver(_ observer: NSObjectProtocol) {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
 
         static let live = PopoverEventMonitorFactory(
             addGlobalMouseDown: { handler in
@@ -337,6 +369,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private var popoverMonitorFactory: PopoverEventMonitorFactory
     private var popoverGlobalClickMonitor: Any?
     private var popoverLocalKeyMonitor: Any?
+    private var popoverActiveSpaceObserver: NSObjectProtocol?
     private var popoverCloseInitiatedExplicitly = false
     private var isClosingStatusPopover = false
     private var autoDismissRecordedForCurrentClose = false
@@ -354,7 +387,9 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private(set) var suppressedAutoUpdateOnLaunch = false
 
     var hasActivePopoverMonitors: Bool {
-        popoverGlobalClickMonitor != nil || popoverLocalKeyMonitor != nil
+        popoverGlobalClickMonitor != nil
+            || popoverLocalKeyMonitor != nil
+            || popoverActiveSpaceObserver != nil
     }
 
     var isStatusPopoverPresented: Bool {
@@ -848,7 +883,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 
     func openStatusPopover(relativeTo button: NSStatusBarButton? = nil) {
-        guard let anchor = button ?? statusItem?.button else { return }
+        guard let anchor = button ?? statusItem?.button, anchor.window != nil else { return }
         if statusPopover.isShown {
             popoverCloseInitiatedExplicitly = true
             statusPopover.close()
@@ -870,13 +905,38 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         installPopoverMonitors()
         statusBarPanelModel.handlePopoverDidOpen()
         statusPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
-        let hasVisibleMainWindow = NSApplication.shared.windows.contains { window in
-            window.styleMask.contains(.titled) && !(window is NSPanel) && window.isVisible
+        guard statusPopover.isShown else {
+            tearDownStatusPopoverContent()
+            return
         }
-        if StatusBarClickActionPolicy.shouldActivateApplicationForPopover(hasVisibleMainWindow: hasVisibleMainWindow) {
+        configurePopoverWindowForFullScreenSpaces(statusPopover)
+        let mainWindows = NSApplication.shared.windows.filter { window in
+            window.styleMask.contains(.titled) && !(window is NSPanel)
+        }
+        let hasVisibleMainWindow = mainWindows.contains(where: \.isVisible)
+        let hasMiniaturizedMainWindow = mainWindows.contains(where: \.isMiniaturized)
+        if StatusBarClickActionPolicy.shouldActivateApplicationForPopover(
+            hasVisibleMainWindow: hasVisibleMainWindow,
+            hasMiniaturizedMainWindow: hasMiniaturizedMainWindow
+        ) {
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
         statusPopover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
+    }
+
+    func popoverWillShow(_ notification: Notification) {
+        guard (notification.object as? NSPopover) == nil || (notification.object as? NSPopover) === statusPopover else {
+            return
+        }
+        configurePopoverWindowForFullScreenSpaces(statusPopover)
+    }
+
+    private func configurePopoverWindowForFullScreenSpaces(_ popover: NSPopover) {
+        guard let window = popover.contentViewController?.view.window else { return }
+        let normalized = StatusBarClickActionPolicy.normalizedPopoverWindowCollectionBehavior(window.collectionBehavior)
+        if window.collectionBehavior != normalized {
+            window.collectionBehavior = normalized
+        }
     }
 
     func closeStatusPopover(forceImmediateTeardown: Bool = false) {
@@ -1008,6 +1068,12 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
             self.closeStatusPopover()
             return true
         }
+        popoverActiveSpaceObserver = popoverMonitorFactory.addActiveSpaceDidChange { [weak self] in
+            guard let self,
+                  self.popoverPresentationID == capturedPresentationID,
+                  self.isStatusPopoverPresented else { return }
+            self.closeStatusPopover()
+        }
     }
 
     private func removePopoverMonitors() {
@@ -1018,6 +1084,10 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         if let monitor = popoverLocalKeyMonitor {
             popoverMonitorFactory.removeMonitor(monitor)
             popoverLocalKeyMonitor = nil
+        }
+        if let observer = popoverActiveSpaceObserver {
+            popoverMonitorFactory.removeWorkspaceObserver(observer)
+            popoverActiveSpaceObserver = nil
         }
     }
 
