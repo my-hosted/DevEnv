@@ -14,6 +14,7 @@ struct StatusBarPopoverView: View {
     @ObservedObject var runCoordinator: ProjectRunCoordinator
 
     @State private var hoveredEntryID: String?
+    @State private var scopeScrollMetrics = StatusBarScopeScrollMetrics()
 
     var body: some View {
         let _ = AppThemePreset.setCurrent(appThemePreset)
@@ -177,34 +178,90 @@ struct StatusBarPopoverView: View {
     // MARK: - 跨工作区 / 单工作区筛选胶囊
 
     private func scopeStrip(snapshot: StatusBarSnapshot) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                scopeCapsuleButton(
-                    title: "全部活跃",
-                    count: snapshot.totalActiveOrFailedCount > 0 ? snapshot.totalActiveOrFailedCount : nil,
-                    hasFailure: snapshot.summary.exceptional > 0,
-                    hasRunning: snapshot.summary.running > 0,
-                    isSelected: snapshot.effectiveScope == .allActive
-                ) {
-                    panelModel.selectScope(.allActive)
-                }
-
-                ForEach(snapshot.workspaces) { workspace in
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
                     scopeCapsuleButton(
-                        title: workspace.name,
-                        count: workspace.runningCount > 0 ? workspace.runningCount : nil,
-                        hasFailure: workspace.failedCount > 0,
-                        hasRunning: workspace.runningCount > 0,
-                        isSelected: snapshot.effectiveScope == .workspace(workspace.id)
+                        title: "全部活跃",
+                        count: snapshot.totalActiveOrFailedCount > 0 ? snapshot.totalActiveOrFailedCount : nil,
+                        hasFailure: snapshot.summary.exceptional > 0,
+                        hasRunning: snapshot.summary.running > 0,
+                        isSelected: snapshot.effectiveScope == .allActive
                     ) {
-                        panelModel.selectScope(.workspace(workspace.id))
+                        panelModel.selectScope(.allActive)
+                    }
+                    .id(StatusBarScopeFilter.allActive)
+
+                    ForEach(snapshot.workspaces) { workspace in
+                        scopeCapsuleButton(
+                            title: workspace.name,
+                            count: workspace.runningCount > 0 ? workspace.runningCount : nil,
+                            hasFailure: workspace.failedCount > 0,
+                            hasRunning: workspace.runningCount > 0,
+                            isSelected: snapshot.effectiveScope == .workspace(workspace.id)
+                        ) {
+                            panelModel.selectScope(.workspace(workspace.id))
+                        }
+                        .id(StatusBarScopeFilter.workspace(workspace.id))
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    StatusBarHorizontalScrollBridge()
+                        .allowsHitTesting(false)
+                )
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .onScrollGeometryChange(for: StatusBarScopeScrollMetrics.self) { geometry in
+                StatusBarScopeScrollMetrics(
+                    offsetX: geometry.contentOffset.x + geometry.contentInsets.leading,
+                    contentWidth: geometry.contentSize.width,
+                    containerWidth: geometry.containerSize.width
+                )
+            } action: { _, newMetrics in
+                scopeScrollMetrics = newMetrics
+            }
+            .mask {
+                scopeStripEdgeFadeMask
+            }
+            .onAppear {
+                let initialScope = snapshot.effectiveScope
+                guard initialScope != .allActive else { return }
+                // 重开 Popover 时可能尚未完成首次内容宽度测量，补一次主队列异步定位确保右侧已选胶囊滚入视野。
+                proxy.scrollTo(initialScope, anchor: .center)
+                DispatchQueue.main.async {
+                    proxy.scrollTo(initialScope, anchor: .center)
+                }
+            }
+            .onChange(of: snapshot.effectiveScope) { _, newScope in
+                withAnimation(.easeOut(duration: 0.18)) {
+                    proxy.scrollTo(newScope, anchor: .center)
+                }
+            }
         }
         .background(AppTheme.sidebar.opacity(0.55))
+    }
+
+    private var scopeStripEdgeFadeMask: some View {
+        HStack(spacing: 0) {
+            if scopeScrollMetrics.canScrollLeading {
+                LinearGradient(
+                    colors: [.clear, .black],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 24)
+            }
+            Rectangle().fill(.black)
+            if scopeScrollMetrics.canScrollTrailing {
+                LinearGradient(
+                    colors: [.black, .clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 24)
+            }
+        }
     }
 
     private func scopeCapsuleButton(
@@ -1080,5 +1137,289 @@ struct StatusBarPopoverView: View {
             parts.append(failure)
         }
         return parts.joined(separator: " · ") + "（点击聚焦终端）"
+    }
+}
+
+// MARK: - 顶部筛选胶囊栏横向拖拽平移与滚轮桥接
+
+/// 严格绑定到顶部筛选胶囊栏 `NSScrollView` 生命周期的局部事件控制器：
+/// - 在胶囊栏区域内按住左键左右拖动可流畅平移，超出 4pt 阈值后松手安全取消按钮点击防误触；
+/// - 胶囊栏内纯垂直鼠标滚轮自动映射为横向滚动，触控板原生双指横滑（`deltaX != 0`）直通放行；
+/// - 随 Popover 关闭态卸载（`viewWillMove(toWindow: nil)` / `dismantleNSView`）成对移除监听，零残留。
+@MainActor
+final class StatusBarScopeScrollInteractionController {
+    enum EventOutcome: Equatable, Sendable {
+        case passThrough
+        case consume
+        case cancelLeftMouseUp(windowNumber: Int)
+    }
+
+    @MainActor
+    struct MonitorFactory {
+        var addLocalMonitor: (NSEvent.EventTypeMask, @escaping @MainActor (NSEvent) -> EventOutcome) -> Any?
+        var removeMonitor: (Any) -> Void
+
+        static let live = MonitorFactory(
+            addLocalMonitor: { mask, handler in
+                NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+                    nonisolated(unsafe) let unsafeEvent = event
+                    let outcome = MainActor.assumeIsolated {
+                        handler(unsafeEvent)
+                    }
+                    switch outcome {
+                    case .passThrough:
+                        return event
+                    case .consume:
+                        return nil
+                    case let .cancelLeftMouseUp(windowNumber):
+                        return NSEvent.mouseEvent(
+                            with: .leftMouseUp,
+                            location: NSPoint(x: -10_000, y: -10_000),
+                            modifierFlags: event.modifierFlags,
+                            timestamp: event.timestamp,
+                            windowNumber: windowNumber,
+                            context: nil,
+                            eventNumber: event.eventNumber,
+                            clickCount: 1,
+                            pressure: 0
+                        )
+                    }
+                }
+            },
+            removeMonitor: { monitor in
+                NSEvent.removeMonitor(monitor)
+            }
+        )
+    }
+
+    static let monitoredEvents: NSEvent.EventTypeMask = [
+        .leftMouseDown,
+        .leftMouseDragged,
+        .leftMouseUp,
+        .scrollWheel,
+    ]
+
+    private let monitorFactory: MonitorFactory
+    private let setDraggingCursor: (Bool) -> Void
+    private var eventMonitor: Any?
+    private var dragState = StatusBarScopeDragPanState()
+    private weak var hostView: NSView?
+    private weak var explicitScrollView: NSScrollView?
+
+    var hasActiveMonitor: Bool {
+        eventMonitor != nil
+    }
+
+    init(
+        monitorFactory: MonitorFactory = .live,
+        setDraggingCursor: @escaping (Bool) -> Void = { isDragging in
+            if isDragging {
+                NSCursor.closedHand.set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        }
+    ) {
+        self.monitorFactory = monitorFactory
+        self.setDraggingCursor = setDraggingCursor
+    }
+
+    func attach(to view: NSView, scrollView: NSScrollView? = nil) {
+        detach()
+        hostView = view
+        explicitScrollView = scrollView
+        eventMonitor = monitorFactory.addLocalMonitor(Self.monitoredEvents) { [weak self] event in
+            self?.handleEvent(event) ?? .passThrough
+        }
+    }
+
+    func detach() {
+        let wasDragging = dragState.isDragging
+        dragState.reset()
+        if wasDragging {
+            setDraggingCursor(false)
+        }
+        if let monitor = eventMonitor {
+            monitorFactory.removeMonitor(monitor)
+            eventMonitor = nil
+        }
+        hostView = nil
+        explicitScrollView = nil
+    }
+
+    func handleEvent(_ event: NSEvent) -> EventOutcome {
+        guard let scrollView = resolvedScrollView(),
+              let targetWindow = scrollView.window,
+              event.window === targetWindow else {
+            if event.type == .leftMouseUp, dragState.isTracking {
+                let wasDragging = dragState.isDragging
+                dragState.reset()
+                if wasDragging { setDraggingCursor(false) }
+            }
+            return .passThrough
+        }
+
+        let maxOffsetX = max(
+            (scrollView.documentView?.frame.width ?? 0) - scrollView.contentView.bounds.width,
+            0
+        )
+
+        switch event.type {
+        case .leftMouseDown:
+            let point = scrollView.convert(event.locationInWindow, from: nil)
+            if scrollView.bounds.contains(point) {
+                dragState.beginTracking(
+                    pointerX: event.locationInWindow.x,
+                    currentOriginX: scrollView.contentView.bounds.origin.x,
+                    maxOffsetX: maxOffsetX
+                )
+            } else {
+                dragState.reset()
+            }
+            return .passThrough
+
+        case .leftMouseDragged:
+            let wasDragging = dragState.isDragging
+            switch dragState.handleDrag(pointerX: event.locationInWindow.x, maxOffsetX: maxOffsetX) {
+            case .passThrough:
+                return .passThrough
+            case let .pan(targetOriginX):
+                if !wasDragging {
+                    setDraggingCursor(true)
+                }
+                scrollHorizontally(scrollView, to: targetOriginX)
+                return .consume
+            case .cancelButtonClick:
+                return .passThrough
+            }
+
+        case .leftMouseUp:
+            let wasDragging = dragState.isDragging
+            switch dragState.endTracking() {
+            case .passThrough:
+                return .passThrough
+            case .pan:
+                return .passThrough
+            case .cancelButtonClick:
+                if wasDragging {
+                    setDraggingCursor(false)
+                }
+                return .cancelLeftMouseUp(windowNumber: targetWindow.windowNumber)
+            }
+
+        case .scrollWheel:
+            return handleScrollWheel(
+                at: event.locationInWindow,
+                scrollingDeltaX: event.scrollingDeltaX,
+                scrollingDeltaY: event.scrollingDeltaY,
+                hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas
+            ) ? .consume : .passThrough
+
+        default:
+            return .passThrough
+        }
+    }
+
+    @discardableResult
+    func handleScrollWheel(
+        at locationInWindow: NSPoint,
+        scrollingDeltaX: CGFloat,
+        scrollingDeltaY: CGFloat,
+        hasPreciseScrollingDeltas: Bool
+    ) -> Bool {
+        guard let scrollView = resolvedScrollView() else { return false }
+        let point = scrollView.convert(locationInWindow, from: nil)
+        guard scrollView.bounds.contains(point) else { return false }
+        let maxOffsetX = max(
+            (scrollView.documentView?.frame.width ?? 0) - scrollView.contentView.bounds.width,
+            0
+        )
+        guard let deltaOriginX = StatusBarScopeWheelScrollPolicy.horizontalOriginDelta(
+            scrollingDeltaX: scrollingDeltaX,
+            scrollingDeltaY: scrollingDeltaY,
+            hasPreciseScrollingDeltas: hasPreciseScrollingDeltas,
+            maxOffsetX: maxOffsetX
+        ) else {
+            return false
+        }
+        let currentOriginX = scrollView.contentView.bounds.origin.x
+        let targetOriginX = min(max(currentOriginX + deltaOriginX, 0), maxOffsetX)
+        scrollHorizontally(scrollView, to: targetOriginX)
+        return true
+    }
+
+    private func resolvedScrollView() -> NSScrollView? {
+        if let explicitScrollView {
+            return explicitScrollView
+        }
+        return hostView?.enclosingScrollView
+    }
+
+    private func scrollHorizontally(_ scrollView: NSScrollView, to originX: CGFloat) {
+        let currentOrigin = scrollView.contentView.bounds.origin
+        scrollView.contentView.scroll(to: NSPoint(x: originX, y: currentOrigin.y))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+}
+
+struct StatusBarHorizontalScrollBridge: NSViewRepresentable {
+    final class BridgeNSView: NSView {
+        var onAttach: ((NSView) -> Void)?
+        var onDetach: (() -> Void)?
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                onDetach?()
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                onAttach?(self)
+            } else {
+                onDetach?()
+            }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+    }
+
+    func makeCoordinator() -> StatusBarScopeScrollInteractionController {
+        StatusBarScopeScrollInteractionController()
+    }
+
+    func makeNSView(context: Context) -> BridgeNSView {
+        let view = BridgeNSView(frame: .zero)
+        let coordinator = context.coordinator
+        view.onAttach = { hostView in
+            coordinator.attach(to: hostView)
+        }
+        view.onDetach = {
+            coordinator.detach()
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: BridgeNSView, context: Context) {
+        let coordinator = context.coordinator
+        nsView.onAttach = { hostView in
+            coordinator.attach(to: hostView)
+        }
+        nsView.onDetach = {
+            coordinator.detach()
+        }
+        if nsView.window != nil && !coordinator.hasActiveMonitor {
+            coordinator.attach(to: nsView)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: BridgeNSView, coordinator: StatusBarScopeScrollInteractionController) {
+        nsView.onAttach = nil
+        nsView.onDetach = nil
+        coordinator.detach()
     }
 }

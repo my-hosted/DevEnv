@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
 import XCTest
 @testable import DevEnv
 
@@ -805,5 +806,354 @@ final class StatusBarTests: XCTestCase {
 
         panel.searchText = "工作区B nonexistent"
         XCTAssertTrue(panel.snapshot().entries.isEmpty)
+    }
+
+    // MARK: - Task-BarScroll-001: 顶部筛选胶囊栏溢出判定、左键拖动平移、滚轮横滚与监听成对释放
+
+    func testScopeScrollMetricsDetectsOverflowAndEdgeFadeBoundaries() {
+        // 未溢出：左右均不显示渐隐
+        let fits = StatusBarScopeScrollMetrics(offsetX: 0, contentWidth: 360, containerWidth: 396)
+        XCTAssertFalse(fits.isScrollable)
+        XCTAssertFalse(fits.canScrollLeading)
+        XCTAssertFalse(fits.canScrollTrailing)
+        XCTAssertEqual(fits.clampedOffsetX(50), 0)
+
+        // 溢出且位于最左侧：仅右侧显示渐隐
+        let atStart = StatusBarScopeScrollMetrics(offsetX: 0, contentWidth: 720, containerWidth: 396)
+        XCTAssertTrue(atStart.isScrollable)
+        XCTAssertFalse(atStart.canScrollLeading)
+        XCTAssertTrue(atStart.canScrollTrailing)
+        XCTAssertEqual(atStart.maxOffsetX, 324)
+
+        // 位于中间：左右两侧均显示渐隐
+        let inMiddle = StatusBarScopeScrollMetrics(offsetX: 120, contentWidth: 720, containerWidth: 396)
+        XCTAssertTrue(inMiddle.canScrollLeading)
+        XCTAssertTrue(inMiddle.canScrollTrailing)
+
+        // 抵达最右侧（允许 1pt 浮点容差）：仅左侧显示渐隐
+        let atEnd = StatusBarScopeScrollMetrics(offsetX: 323.5, contentWidth: 720, containerWidth: 396)
+        XCTAssertTrue(atEnd.canScrollLeading)
+        XCTAssertFalse(atEnd.canScrollTrailing)
+        XCTAssertEqual(atEnd.clampedOffsetX(999), 324)
+        XCTAssertEqual(atEnd.clampedOffsetX(-20), 0)
+    }
+
+    func testScopeWheelScrollPolicyMapsVerticalWheelAndPassesThroughTrackpadHorizontal() {
+        // 未溢出时不拦截
+        XCTAssertNil(
+            StatusBarScopeWheelScrollPolicy.horizontalOriginDelta(
+                scrollingDeltaX: 0,
+                scrollingDeltaY: -3,
+                hasPreciseScrollingDeltas: false,
+                maxOffsetX: 0
+            )
+        )
+
+        // 普通鼠标向下滚轮（deltaY < 0）应向右滚动内容（origin.x 增加）
+        XCTAssertEqual(
+            StatusBarScopeWheelScrollPolicy.horizontalOriginDelta(
+                scrollingDeltaX: 0,
+                scrollingDeltaY: -3,
+                hasPreciseScrollingDeltas: false,
+                maxOffsetX: 200
+            ),
+            36
+        )
+
+        // 普通鼠标向上滚轮（deltaY > 0）应向左滚动内容（origin.x 减少）
+        XCTAssertEqual(
+            StatusBarScopeWheelScrollPolicy.horizontalOriginDelta(
+                scrollingDeltaX: 0,
+                scrollingDeltaY: 2,
+                hasPreciseScrollingDeltas: false,
+                maxOffsetX: 200
+            ),
+            -24
+        )
+
+        // 平滑鼠标纯垂直滚轮（hasPrecise = true, deltaX == 0）按点值直接映射
+        XCTAssertEqual(
+            StatusBarScopeWheelScrollPolicy.horizontalOriginDelta(
+                scrollingDeltaX: 0,
+                scrollingDeltaY: -18,
+                hasPreciseScrollingDeltas: true,
+                maxOffsetX: 200
+            ),
+            18
+        )
+
+        // 触控板双指横滑 / 横向滚轮（deltaX != 0）返回 nil，交由原生 NSScrollView 直通
+        XCTAssertNil(
+            StatusBarScopeWheelScrollPolicy.horizontalOriginDelta(
+                scrollingDeltaX: -12,
+                scrollingDeltaY: -4,
+                hasPreciseScrollingDeltas: true,
+                maxOffsetX: 200
+            )
+        )
+    }
+
+    func testScopeDragPanStateRespectsThresholdClampsAndCancelsButtonClickAfterDrag() {
+        var state = StatusBarScopeDragPanState()
+
+        // 未溢出时不进入追踪，保持点击透传
+        state.beginTracking(pointerX: 100, currentOriginX: 0, maxOffsetX: 0)
+        XCTAssertFalse(state.isTracking)
+        XCTAssertEqual(state.handleDrag(pointerX: 60, maxOffsetX: 0), .passThrough)
+        XCTAssertEqual(state.endTracking(), .passThrough)
+
+        // 轻微抖动（< 4pt）视为普通点击，不触发拖动也不取消点击
+        state.beginTracking(pointerX: 100, currentOriginX: 20, maxOffsetX: 300)
+        XCTAssertTrue(state.isTracking)
+        XCTAssertEqual(state.handleDrag(pointerX: 97, maxOffsetX: 300), .passThrough)
+        XCTAssertFalse(state.isDragging)
+        XCTAssertEqual(state.endTracking(), .passThrough)
+        XCTAssertFalse(state.isTracking)
+
+        // 超过阈值后进入平移，拖出边界正确 clamp，即使拖回起点松手也必须取消按钮点击防误触
+        state.beginTracking(pointerX: 100, currentOriginX: 50, maxOffsetX: 300)
+        XCTAssertEqual(state.handleDrag(pointerX: 60, maxOffsetX: 300), .pan(targetOriginX: 90))
+        XCTAssertTrue(state.isDragging)
+        XCTAssertEqual(state.handleDrag(pointerX: -500, maxOffsetX: 300), .pan(targetOriginX: 300))
+        XCTAssertEqual(state.handleDrag(pointerX: 500, maxOffsetX: 300), .pan(targetOriginX: 0))
+        // 拖回原按压位置松手仍须返回 .cancelButtonClick
+        XCTAssertEqual(state.handleDrag(pointerX: 100, maxOffsetX: 300), .pan(targetOriginX: 50))
+        XCTAssertEqual(state.endTracking(), .cancelButtonClick)
+        XCTAssertFalse(state.isTracking)
+        XCTAssertFalse(state.isDragging)
+    }
+
+    @MainActor
+    func testScopeScrollInteractionControllerDragsWheelsAndPairsMonitorsCleanly() throws {
+        var nextToken = 0
+        var activeTokens: Set<Int> = []
+        var cursorStates: [Bool] = []
+
+        let factory = StatusBarScopeScrollInteractionController.MonitorFactory(
+            addLocalMonitor: { _, _ in
+                nextToken += 1
+                activeTokens.insert(nextToken)
+                return nextToken
+            },
+            removeMonitor: { token in
+                if let id = token as? Int {
+                    activeTokens.remove(id)
+                }
+            }
+        )
+        let controller = StatusBarScopeScrollInteractionController(
+            monitorFactory: factory,
+            setDraggingCursor: { cursorStates.append($0) }
+        )
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 396, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 120, width: 396, height: 40))
+        scrollView.hasHorizontalScroller = false
+        scrollView.hasVerticalScroller = false
+        let documentView = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 40))
+        scrollView.documentView = documentView
+        window.contentView?.addSubview(scrollView)
+
+        XCTAssertFalse(controller.hasActiveMonitor)
+        controller.attach(to: documentView, scrollView: scrollView)
+        XCTAssertTrue(controller.hasActiveMonitor)
+        XCTAssertEqual(activeTokens.count, 1)
+
+        // 重复 attach 必须先卸载旧监听，避免泄漏
+        controller.attach(to: documentView, scrollView: scrollView)
+        XCTAssertEqual(activeTokens.count, 1)
+
+        func makeMouseEvent(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type,
+                    location: NSPoint(x: x, y: y),
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: type == .leftMouseUp ? 0 : 1
+                )
+            )
+        }
+
+        // 1. 胶囊栏内轻点（位移 < 4pt）：透传给按钮，不改变滚动偏移
+        let clickDown = try makeMouseEvent(.leftMouseDown, x: 100, y: 140)
+        let clickUp = try makeMouseEvent(.leftMouseUp, x: 101, y: 140)
+        XCTAssertEqual(controller.handleEvent(clickDown), .passThrough)
+        XCTAssertEqual(controller.handleEvent(clickUp), .passThrough)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.x, 0)
+        XCTAssertTrue(cursorStates.isEmpty)
+
+        // 2. 胶囊栏内按住左键向左拖动 60pt，再松手：滚动至 60pt、消费拖动事件、松手取消按钮点击防误触
+        let dragDown = try makeMouseEvent(.leftMouseDown, x: 180, y: 140)
+        let dragMove = try makeMouseEvent(.leftMouseDragged, x: 120, y: 140)
+        let dragUp = try makeMouseEvent(.leftMouseUp, x: 120, y: 140)
+        XCTAssertEqual(controller.handleEvent(dragDown), .passThrough)
+        XCTAssertEqual(controller.handleEvent(dragMove), .consume)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.x, 60)
+        XCTAssertEqual(cursorStates, [true])
+        XCTAssertEqual(controller.handleEvent(dragUp), .cancelLeftMouseUp(windowNumber: window.windowNumber))
+        XCTAssertEqual(cursorStates, [true, false])
+
+        // 3. 胶囊栏外（下方服务列表区 y=40）拖动：完全透传不影响胶囊栏
+        let outsideDown = try makeMouseEvent(.leftMouseDown, x: 180, y: 40)
+        let outsideDrag = try makeMouseEvent(.leftMouseDragged, x: 100, y: 40)
+        XCTAssertEqual(controller.handleEvent(outsideDown), .passThrough)
+        XCTAssertEqual(controller.handleEvent(outsideDrag), .passThrough)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.x, 60)
+
+        // 4. 胶囊栏内纯垂直鼠标滚轮映射为横滚；栏外滚轮放行；带水平位移的触控板事件放行
+        XCTAssertTrue(
+            controller.handleScrollWheel(
+                at: NSPoint(x: 150, y: 140),
+                scrollingDeltaX: 0,
+                scrollingDeltaY: -3,
+                hasPreciseScrollingDeltas: false
+            )
+        )
+        XCTAssertEqual(scrollView.contentView.bounds.origin.x, 96)
+
+        XCTAssertFalse(
+            controller.handleScrollWheel(
+                at: NSPoint(x: 150, y: 40),
+                scrollingDeltaX: 0,
+                scrollingDeltaY: -3,
+                hasPreciseScrollingDeltas: false
+            )
+        )
+        XCTAssertEqual(scrollView.contentView.bounds.origin.x, 96)
+
+        XCTAssertFalse(
+            controller.handleScrollWheel(
+                at: NSPoint(x: 150, y: 140),
+                scrollingDeltaX: -20,
+                scrollingDeltaY: 0,
+                hasPreciseScrollingDeltas: true
+            )
+        )
+        XCTAssertEqual(scrollView.contentView.bounds.origin.x, 96)
+
+        // 5. 拖动中途卸载（如 Popover 关闭）：必须成对移除监听并恢复光标
+        let midDragDown = try makeMouseEvent(.leftMouseDown, x: 200, y: 140)
+        let midDragMove = try makeMouseEvent(.leftMouseDragged, x: 170, y: 140)
+        XCTAssertEqual(controller.handleEvent(midDragDown), .passThrough)
+        XCTAssertEqual(controller.handleEvent(midDragMove), .consume)
+        XCTAssertEqual(cursorStates.last, true)
+
+        controller.detach()
+        XCTAssertFalse(controller.hasActiveMonitor)
+        XCTAssertTrue(activeTokens.isEmpty, "关闭或卸载后不得残留本地事件监听")
+        XCTAssertEqual(cursorStates.last, false, "拖动中途卸载必须恢复光标")
+    }
+
+    @MainActor
+    func testMountedStatusBarPopoverMountsHorizontalBridgeWithoutHorizontalScroller() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (model, coordinator, _, _, delegate) = try makeFixture(in: directory)
+        var lastWorkspace: Workspace?
+        for index in 1 ... 9 {
+            lastWorkspace = try XCTUnwrap(model.createWorkspace(name: "工作区\(index)"))
+        }
+        let targetWorkspace = try XCTUnwrap(lastWorkspace)
+
+        _ = NSApplication.shared
+        let rootView = StatusBarPopoverView(
+            panelModel: delegate.statusBarPanelModel,
+            projectsModel: model,
+            runCoordinator: coordinator
+        )
+        let hostingController = NSHostingController(rootView: rootView)
+        let anchorWindow = NSWindow(
+            contentRect: NSRect(x: 200, y: 400, width: 80, height: 40),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        anchorWindow.isReleasedWhenClosed = false
+        let anchorView = NSView(frame: NSRect(x: 10, y: 10, width: 30, height: 22))
+        anchorWindow.contentView?.addSubview(anchorView)
+        anchorWindow.orderFront(nil)
+        defer { anchorWindow.close() }
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = false
+        popover.contentViewController = hostingController
+        popover.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .minY)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+
+        func findBridgeView(in view: NSView) -> StatusBarHorizontalScrollBridge.BridgeNSView? {
+            if let bridge = view as? StatusBarHorizontalScrollBridge.BridgeNSView {
+                return bridge
+            }
+            for subview in view.subviews {
+                if let match = findBridgeView(in: subview) {
+                    return match
+                }
+            }
+            return nil
+        }
+
+        let bridgeView = try XCTUnwrap(
+            findBridgeView(in: hostingController.view),
+            "StatusBarPopoverView 顶部胶囊栏必须挂载 StatusBarHorizontalScrollBridge"
+        )
+        let scrollView = try XCTUnwrap(
+            bridgeView.enclosingScrollView,
+            "横向滚动桥接视图必须位于胶囊栏 NSScrollView 内以便 O(1) 精准绑定"
+        )
+        XCTAssertFalse(scrollView.hasHorizontalScroller, "DEC-001: 顶部胶囊栏不得显示原生水平滚动条")
+        XCTAssertGreaterThan(
+            scrollView.documentView?.frame.width ?? 0,
+            scrollView.contentView.bounds.width,
+            "多工作区场景下文档宽度应超出 396pt 可视宽度"
+        )
+
+        // 切换到最右侧工作区：自动滚入视野（DEC-003）
+        delegate.statusBarPanelModel.selectScope(.workspace(targetWorkspace.id))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertGreaterThan(
+            scrollView.contentView.bounds.origin.x,
+            0,
+            "切换至右侧工作区胶囊时应自动向右滚入视野"
+        )
+
+        popover.close()
+        popover.contentViewController = nil
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertNil(bridgeView.window, "Popover 关闭卸载后桥接视图必须脱离窗口并清理监听")
+
+        // 重新打开 Popover：保留右侧选中工作区时也应自动滚入视野（DEC-003）
+        let reopenedHost = NSHostingController(
+            rootView: StatusBarPopoverView(
+                panelModel: delegate.statusBarPanelModel,
+                projectsModel: model,
+                runCoordinator: coordinator
+            )
+        )
+        popover.contentViewController = reopenedHost
+        popover.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .minY)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let reopenedBridge = try XCTUnwrap(findBridgeView(in: reopenedHost.view))
+        let reopenedScrollView = try XCTUnwrap(reopenedBridge.enclosingScrollView)
+        XCTAssertGreaterThan(
+            reopenedScrollView.contentView.bounds.origin.x,
+            0,
+            "重开 Popover 时若已选右侧工作区，应自动滚入视野"
+        )
+        popover.close()
+        popover.contentViewController = nil
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertNil(reopenedBridge.window)
     }
 }
