@@ -814,7 +814,7 @@ final class StatusBarTests: XCTestCase {
 
         var nextToken = 0
         var activeTokens: Set<Int> = []
-        var capturedGlobalHandler: (@MainActor () -> Void)?
+        var capturedGlobalHandler: (@MainActor (Int?) -> Void)?
         let monitorFactory = DevEnvAppDelegate.PopoverEventMonitorFactory(
             addGlobalMouseDown: { handler in
                 nextToken += 1
@@ -850,7 +850,7 @@ final class StatusBarTests: XCTestCase {
         XCTAssertEqual(activeTokens.count, 2)
 
         // 模拟点击外部应用触发全局 monitor → 自动关闭并移除所有 monitor，且仅执行单次卸载
-        capturedGlobalHandler?()
+        capturedGlobalHandler?(nil)
         XCTAssertFalse(delegate.hasActivePopoverMonitors)
         XCTAssertTrue(activeTokens.isEmpty, "关闭 Popover 后不得残留任何外部事件监听")
         XCTAssertNil(delegate.statusPopover.contentViewController)
@@ -1342,5 +1342,391 @@ final class StatusBarTests: XCTestCase {
         popover.contentViewController = nil
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         XCTAssertNil(reopenedBridge.window)
+    }
+
+    // MARK: - Task-BarClick-003: 消除 533ms 隐形关闭死区、延迟防重入偏移与异步监听代次竞态
+
+    @MainActor
+    func testRealPopoverRapidToggleCyclesRespondSynchronouslyWithoutDeadZone() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+        let factory = StubEngineFactory()
+        let scheduler = StubScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: StubShellProvider(),
+            scheduler: scheduler
+        )
+
+        var nextToken = 0
+        var activeTokens: Set<Int> = []
+        let monitorFactory = DevEnvAppDelegate.PopoverEventMonitorFactory(
+            addGlobalMouseDown: { _ in
+                nextToken += 1
+                activeTokens.insert(nextToken)
+                return nextToken
+            },
+            addLocalEscapeKeyDown: { _ in
+                nextToken += 1
+                activeTokens.insert(nextToken)
+                return nextToken
+            },
+            removeMonitor: { token in
+                if let id = token as? Int {
+                    activeTokens.remove(id)
+                }
+            }
+        )
+        let delegate = DevEnvAppDelegate(
+            projectsModel: model,
+            runCoordinator: coordinator,
+            popoverMonitorFactory: monitorFactory
+        )
+
+        XCTAssertEqual(delegate.statusPopover.behavior, .transient)
+        XCTAssertFalse(
+            delegate.statusPopover.animates,
+            "Task-BarClick-003: 必须禁用 Popover 淡出动画，避免 macOS 26/27 下 ~533ms 隐形 isShown==true 死区"
+        )
+
+        _ = NSApplication.shared
+        let anchorWindow = NSWindow(
+            contentRect: NSRect(x: 240, y: 420, width: 80, height: 40),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        anchorWindow.isReleasedWhenClosed = false
+        let anchorButton = NSStatusBarButton(frame: NSRect(x: 10, y: 10, width: 30, height: 22))
+        anchorWindow.contentView?.addSubview(anchorButton)
+        anchorWindow.orderFront(nil)
+        defer {
+            delegate.closeStatusPopover(forceImmediateTeardown: true)
+            anchorWindow.close()
+        }
+
+        // 连续开 → 关 → 开循环，分别模拟 50ms / 150ms / 300ms 快速重开，均必须同步切换且 0 漏击
+        let reopenIntervals: [TimeInterval] = [0.05, 0.15, 0.30]
+        var eventNumber = 100
+        var clock = Date()
+        for (cycleIndex, interval) in reopenIntervals.enumerated() {
+            eventNumber += 1
+            let openDecision = delegate.handleStatusItemAction(
+                isSecondaryClick: false,
+                eventNumber: eventNumber,
+                now: clock,
+                relativeTo: anchorButton
+            )
+            XCTAssertEqual(openDecision, .openPopover, "第 \(cycleIndex + 1) 轮打开应立即响应")
+            XCTAssertTrue(delegate.statusPopover.isShown)
+            XCTAssertTrue(delegate.isStatusPopoverPresented)
+            XCTAssertTrue(delegate.isPopoverContentMounted)
+            XCTAssertNotNil(delegate.statusPopover.contentViewController)
+            XCTAssertEqual(activeTokens.count, 2)
+
+            clock = clock.addingTimeInterval(0.05)
+            eventNumber += 1
+            let closeDecision = delegate.handleStatusItemAction(
+                isSecondaryClick: false,
+                eventNumber: eventNumber,
+                now: clock,
+                relativeTo: anchorButton
+            )
+            XCTAssertEqual(closeDecision, .closePopover, "第 \(cycleIndex + 1) 轮关闭应立即响应")
+            XCTAssertFalse(delegate.statusPopover.isShown, "关闭后 isShown 必须同步立即变为 false，不得滞留 533ms")
+            XCTAssertFalse(delegate.isStatusPopoverPresented)
+            XCTAssertFalse(delegate.isPopoverContentMounted)
+            XCTAssertNil(delegate.statusPopover.contentViewController)
+            XCTAssertTrue(activeTokens.isEmpty)
+            XCTAssertEqual(delegate.popoverCloseTeardownCount, cycleIndex + 1)
+
+            // 等待真实间隔并推进逻辑时钟，验证下一轮立刻重开
+            RunLoop.main.run(until: Date().addingTimeInterval(min(interval, 0.06)))
+            clock = clock.addingTimeInterval(interval)
+        }
+    }
+
+    @MainActor
+    func testPopoverWillCloseAnchorsAutoDismissTimestampSoDelayedDidCloseDoesNotExtendDeadZone() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (model, _, _, _, delegate) = try makeFixture(in: directory)
+        let acc = try XCTUnwrap(model.upsertWorkspaceAccount(
+            WorkspaceAccount(label: "管理员", username: "admin", password: "secret", isDefault: true),
+            in: Workspace.defaultWorkspace.id
+        ))
+
+        delegate.statusPopover.contentViewController = NSViewController()
+        delegate.installPopoverMonitorsForMountedPopover()
+        delegate.statusBarPanelModel.toggleAccountsView()
+        delegate.statusBarPanelModel.toggleRevealAccountPassword(acc.id)
+        XCTAssertTrue(delegate.isStatusPopoverPresented)
+        XCTAssertTrue(delegate.hasActivePopoverMonitors)
+        XCTAssertFalse(delegate.statusBarPanelModel.revealedAccountIDs.isEmpty)
+
+        // 1. t0 时刻 .transient 自动关闭触发 popoverWillClose：逻辑展示态、监听与明文密码必须立刻清理
+        let t0 = Date()
+        delegate.popoverWillClose(Notification(name: NSPopover.willCloseNotification, object: delegate.statusPopover))
+        XCTAssertFalse(delegate.isStatusPopoverPresented)
+        XCTAssertFalse(delegate.hasActivePopoverMonitors)
+        XCTAssertTrue(delegate.statusBarPanelModel.revealedAccountIDs.isEmpty)
+
+        // 2. 模拟 200ms 后才到达的延迟 popoverDidClose（复现 15:39:45.904 场景）
+        RunLoop.main.run(until: Date().addingTimeInterval(0.20))
+        delegate.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: delegate.statusPopover))
+        XCTAssertFalse(delegate.isPopoverContentMounted)
+        XCTAssertNil(delegate.statusPopover.contentViewController)
+        XCTAssertEqual(delegate.popoverCloseTeardownCount, 1)
+
+        // 3. 在 popoverDidClose 后仅 40ms（距 popoverWillClose 已 240ms >= 150ms）点击状态栏图标：
+        //    popoverDidClose 不得后移 lastPopoverAutoDismissTime，本次点击必须直接打开而非被 .ignoreReentry 吞掉
+        let decision = delegate.handleStatusItemAction(
+            isSecondaryClick: false,
+            eventNumber: 501,
+            now: t0.addingTimeInterval(0.24),
+            relativeTo: nil
+        )
+        XCTAssertEqual(decision, .openPopover)
+    }
+
+    @MainActor
+    func testStaleGlobalMouseDownCallbackFromPreviousPresentationCannotCloseReopenedPopover() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+        let factory = StubEngineFactory()
+        let scheduler = StubScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: StubShellProvider(),
+            scheduler: scheduler
+        )
+
+        var nextToken = 0
+        var activeTokens: Set<Int> = []
+        var capturedHandlers: [@MainActor (Int?) -> Void] = []
+        let monitorFactory = DevEnvAppDelegate.PopoverEventMonitorFactory(
+            addGlobalMouseDown: { handler in
+                nextToken += 1
+                activeTokens.insert(nextToken)
+                capturedHandlers.append(handler)
+                return nextToken
+            },
+            addLocalEscapeKeyDown: { _ in
+                nextToken += 1
+                activeTokens.insert(nextToken)
+                return nextToken
+            },
+            removeMonitor: { token in
+                if let id = token as? Int {
+                    activeTokens.remove(id)
+                }
+            }
+        )
+        let delegate = DevEnvAppDelegate(
+            projectsModel: model,
+            runCoordinator: coordinator,
+            popoverMonitorFactory: monitorFactory
+        )
+
+        // 会话 1 打开并注册全局监听
+        delegate.statusPopover.contentViewController = NSViewController()
+        delegate.installPopoverMonitorsForMountedPopover()
+        let session1Handler = try XCTUnwrap(capturedHandlers.last)
+        XCTAssertTrue(delegate.isStatusPopoverPresented)
+
+        // 会话 1 关闭后立即开启会话 2
+        delegate.closeStatusPopover()
+        XCTAssertFalse(delegate.isStatusPopoverPresented)
+        XCTAssertEqual(delegate.popoverCloseTeardownCount, 1)
+
+        delegate.statusPopover.contentViewController = NSViewController()
+        delegate.installPopoverMonitorsForMountedPopover()
+        let session2Handler = try XCTUnwrap(capturedHandlers.last)
+        XCTAssertTrue(delegate.isStatusPopoverPresented)
+        XCTAssertEqual(activeTokens.count, 2)
+
+        // 会话 1 已入队主队列的旧异步闭包延迟执行：必须被代次校验拦截，绝不能误杀会话 2
+        session1Handler(800)
+        XCTAssertTrue(delegate.isStatusPopoverPresented)
+        XCTAssertTrue(delegate.isPopoverContentMounted)
+        XCTAssertNotNil(delegate.statusPopover.contentViewController)
+        XCTAssertEqual(activeTokens.count, 2)
+        XCTAssertEqual(delegate.popoverCloseTeardownCount, 1)
+
+        // 会话 2 自己的外部点击监听正常工作
+        session2Handler(801)
+        XCTAssertFalse(delegate.isStatusPopoverPresented)
+        XCTAssertFalse(delegate.isPopoverContentMounted)
+        XCTAssertNil(delegate.statusPopover.contentViewController)
+        XCTAssertTrue(activeTokens.isEmpty)
+        XCTAssertEqual(delegate.popoverCloseTeardownCount, 2)
+    }
+
+    @MainActor
+    func testInactiveExternalClickBeforeStatusButtonActionPreventsSameClickReopenAndAllowsNextClick() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+        let factory = StubEngineFactory()
+        let scheduler = StubScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: StubShellProvider(),
+            scheduler: scheduler
+        )
+
+        var capturedGlobalHandler: (@MainActor (Int?) -> Void)?
+        let monitorFactory = DevEnvAppDelegate.PopoverEventMonitorFactory(
+            addGlobalMouseDown: { handler in
+                capturedGlobalHandler = handler
+                return 1
+            },
+            addLocalEscapeKeyDown: { _ in 2 },
+            removeMonitor: { _ in }
+        )
+        let delegate = DevEnvAppDelegate(
+            projectsModel: model,
+            runCoordinator: coordinator,
+            popoverMonitorFactory: monitorFactory
+        )
+
+        delegate.statusPopover.contentViewController = NSViewController()
+        delegate.installPopoverMonitorsForMountedPopover()
+        XCTAssertTrue(delegate.isStatusPopoverPresented)
+
+        // 非激活态下全局监听先于按钮 action 收到同一次点击（eventNumber = 900）并关闭 Popover
+        let clickTime = Date()
+        capturedGlobalHandler?(900)
+        XCTAssertFalse(delegate.isStatusPopoverPresented)
+        XCTAssertNil(delegate.statusPopover.contentViewController)
+
+        // 10ms 后同一次点击的按钮 action 到达：必须识别为防重入而非立即重开
+        let sameClickDecision = delegate.handleStatusItemAction(
+            isSecondaryClick: false,
+            eventNumber: 900,
+            now: clickTime.addingTimeInterval(0.01),
+            relativeTo: nil
+        )
+        XCTAssertEqual(sameClickDecision, .ignoreReentry)
+        XCTAssertFalse(delegate.isPopoverContentMounted)
+
+        // 随后用户发起下一次点击（eventNumber = 901，200ms 后）：必须立即打开
+        let nextClickDecision = delegate.handleStatusItemAction(
+            isSecondaryClick: false,
+            eventNumber: 901,
+            now: clickTime.addingTimeInterval(0.20),
+            relativeTo: nil
+        )
+        XCTAssertEqual(nextClickDecision, .openPopover)
+    }
+
+    @MainActor
+    func testRightClickContextMenuSynchronouslyClosesOpenPopoverAndLeavesLeftClickUnblocked() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ProjectRecordStore(fileURL: directory.appendingPathComponent("records.json"))
+        let model = ProjectsViewModel(store: store)
+        let factory = StubEngineFactory()
+        let scheduler = StubScheduler()
+        let coordinator = ProjectRunCoordinator(
+            projectsModel: model,
+            makeEngine: factory.makeEngine,
+            shellProvider: StubShellProvider(),
+            scheduler: scheduler
+        )
+
+        var nextToken = 0
+        var activeTokens: Set<Int> = []
+        let monitorFactory = DevEnvAppDelegate.PopoverEventMonitorFactory(
+            addGlobalMouseDown: { _ in
+                nextToken += 1
+                activeTokens.insert(nextToken)
+                return nextToken
+            },
+            addLocalEscapeKeyDown: { _ in
+                nextToken += 1
+                activeTokens.insert(nextToken)
+                return nextToken
+            },
+            removeMonitor: { token in
+                if let id = token as? Int {
+                    activeTokens.remove(id)
+                }
+            }
+        )
+        let delegate = DevEnvAppDelegate(
+            projectsModel: model,
+            runCoordinator: coordinator,
+            popoverMonitorFactory: monitorFactory
+        )
+
+        _ = NSApplication.shared
+        let anchorWindow = NSWindow(
+            contentRect: NSRect(x: 240, y: 420, width: 80, height: 40),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        anchorWindow.isReleasedWhenClosed = false
+        let anchorButton = NSStatusBarButton(frame: NSRect(x: 10, y: 10, width: 30, height: 22))
+        anchorWindow.contentView?.addSubview(anchorButton)
+        anchorWindow.orderFront(nil)
+        defer {
+            delegate.closeStatusPopover(forceImmediateTeardown: true)
+            anchorWindow.close()
+        }
+
+        // 先左键展开真实 Popover
+        let now = Date()
+        XCTAssertEqual(
+            delegate.handleStatusItemAction(isSecondaryClick: false, eventNumber: 300, now: now, relativeTo: anchorButton),
+            .openPopover
+        )
+        XCTAssertTrue(delegate.statusPopover.isShown)
+        XCTAssertEqual(activeTokens.count, 2)
+
+        // 右键切换原生菜单（headless 路径避免阻塞事件循环）：必须同步卸载 Popover、清理监听并懒构建菜单
+        XCTAssertEqual(
+            delegate.handleStatusItemAction(
+                isSecondaryClick: true,
+                eventNumber: 301,
+                now: now.addingTimeInterval(0.05),
+                relativeTo: nil
+            ),
+            .showContextMenu
+        )
+        XCTAssertFalse(delegate.statusPopover.isShown)
+        XCTAssertFalse(delegate.isStatusPopoverPresented)
+        XCTAssertFalse(delegate.isPopoverContentMounted)
+        XCTAssertNil(delegate.statusPopover.contentViewController)
+        XCTAssertTrue(activeTokens.isEmpty)
+        XCTAssertEqual(delegate.statusMenuRebuildCount, 1)
+
+        // 菜单收起后立刻左键点击：必须立即重新展开 Popover，不被残留状态阻塞
+        delegate.menuDidClose(delegate.statusMenu)
+        XCTAssertNil(delegate.statusItem?.menu)
+        XCTAssertEqual(
+            delegate.handleStatusItemAction(
+                isSecondaryClick: false,
+                eventNumber: 302,
+                now: now.addingTimeInterval(0.08),
+                relativeTo: anchorButton
+            ),
+            .openPopover
+        )
+        XCTAssertTrue(delegate.statusPopover.isShown)
+        XCTAssertTrue(delegate.isStatusPopoverPresented)
     }
 }
