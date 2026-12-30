@@ -1634,4 +1634,165 @@ final class WorkspaceNavigationTests: XCTestCase {
             "ManagementSplitHandle 必须挂载 blocksWindowFillDoubleClick 护栏标记"
         )
     }
+
+    func testTerminalStageHeaderDensityResolvesSingleAndDirectorMasterThresholds() {
+        // 1. 单屏主顶栏（DEC-004: A）：宽幅全中文、中宽次要按钮收纯图标、极窄账号一并收纯图标
+        XCTAssertEqual(TerminalStageHeaderDensity.singleHeader(for: 1200), .regular)
+        XCTAssertEqual(TerminalStageHeaderDensity.singleHeader(for: 1036), .regular)
+        XCTAssertEqual(TerminalStageHeaderDensity.singleHeader(for: 1000), .regular)
+        XCTAssertTrue(TerminalStageHeaderDensity.singleHeader(for: 1000).showsSecondaryLabels)
+        XCTAssertTrue(TerminalStageHeaderDensity.singleHeader(for: 1000).showsAccountLabel)
+        XCTAssertTrue(TerminalStageHeaderDensity.singleHeaderShowsPrimaryRunLabel(for: 1000))
+
+        XCTAssertEqual(TerminalStageHeaderDensity.singleHeader(for: 999), .compact)
+        XCTAssertEqual(TerminalStageHeaderDensity.singleHeader(for: 780), .compact)
+        XCTAssertFalse(TerminalStageHeaderDensity.singleHeader(for: 840).showsSecondaryLabels)
+        XCTAssertTrue(TerminalStageHeaderDensity.singleHeader(for: 840).showsAccountLabel)
+        XCTAssertTrue(TerminalStageHeaderDensity.singleHeaderShowsPrimaryRunLabel(for: 780))
+
+        // 1020pt 最小窗口 + 244pt 侧栏 -> 776pt 落入 minimal，账号收为图标但主启停仍保留文字
+        XCTAssertEqual(TerminalStageHeaderDensity.singleHeader(for: 776), .minimal)
+        XCTAssertFalse(TerminalStageHeaderDensity.singleHeader(for: 776).showsSecondaryLabels)
+        XCTAssertFalse(TerminalStageHeaderDensity.singleHeader(for: 776).showsAccountLabel)
+        XCTAssertTrue(TerminalStageHeaderDensity.singleHeaderShowsPrimaryRunLabel(for: 680))
+        XCTAssertFalse(TerminalStageHeaderDensity.singleHeaderShowsPrimaryRunLabel(for: 679))
+
+        // 非法或极端宽度安全回退
+        XCTAssertEqual(TerminalStageHeaderDensity.singleHeader(for: .infinity), .regular)
+        XCTAssertTrue(TerminalStageHeaderDensity.singleHeaderShowsPrimaryRunLabel(for: .infinity))
+        for degenerate: CGFloat in [0, -10, .nan, -.infinity] {
+            XCTAssertEqual(TerminalStageHeaderDensity.singleHeader(for: degenerate), .minimal)
+            XCTAssertFalse(TerminalStageHeaderDensity.singleHeaderShowsPrimaryRunLabel(for: degenerate))
+        }
+
+        // 2. 导播台主屏卡片头（DEC-004: A）：四档严格单调分级
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: 800), .regular)
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: 680), .regular)
+        XCTAssertTrue(TerminalStageHeaderDensity.directorMaster(for: 680).showsSecondaryLabels)
+        XCTAssertTrue(TerminalStageHeaderDensity.directorMaster(for: 680).showsPrimaryRunLabel)
+        XCTAssertTrue(TerminalStageHeaderDensity.directorMaster(for: 680).showsStatusBadge)
+        XCTAssertFalse(TerminalStageHeaderDensity.directorMaster(for: 680).collapsesUtilityActionsIntoMenu)
+        XCTAssertFalse(TerminalStageHeaderDensity.directorMaster(for: 680).collapsesAllSecondaryActionsIntoMenu)
+
+        // 默认/中宽导播台主屏（~510-623pt）：次要按钮（打开网页/跟随/搜日志）收为纯图标，保留主启停文字与状态胶囊
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: 679), .compact)
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: 520), .compact)
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: 450), .compact)
+        XCTAssertFalse(TerminalStageHeaderDensity.directorMaster(for: 520).showsSecondaryLabels)
+        XCTAssertTrue(TerminalStageHeaderDensity.directorMaster(for: 520).showsPrimaryRunLabel)
+        XCTAssertTrue(TerminalStageHeaderDensity.directorMaster(for: 520).showsStatusBadge)
+        XCTAssertFalse(TerminalStageHeaderDensity.directorMaster(for: 520).collapsesUtilityActionsIntoMenu)
+
+        // 展开 288pt Inspector 抽屉（~418pt）：主启停转图标、状态胶囊转圆点、复制/清空收进 ⋯
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: 449), .tight)
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: 418), .tight)
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: 340), .tight)
+        XCTAssertFalse(TerminalStageHeaderDensity.directorMaster(for: 418).showsPrimaryRunLabel)
+        XCTAssertFalse(TerminalStageHeaderDensity.directorMaster(for: 418).showsStatusBadge)
+        XCTAssertTrue(TerminalStageHeaderDensity.directorMaster(for: 418).collapsesUtilityActionsIntoMenu)
+        XCTAssertFalse(TerminalStageHeaderDensity.directorMaster(for: 418).collapsesAllSecondaryActionsIntoMenu)
+
+        // 最小窗口 + 侧栏 + Inspector（< 340pt）：所有次要操作收进 ⋯ 防溢出裁剪
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: 339), .minimal)
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: 178), .minimal)
+        XCTAssertTrue(TerminalStageHeaderDensity.directorMaster(for: 178).collapsesAllSecondaryActionsIntoMenu)
+        XCTAssertTrue(TerminalStageHeaderDensity.directorMaster(for: 178).collapsesUtilityActionsIntoMenu)
+
+        XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: .infinity), .regular)
+        for degenerate: CGFloat in [0, -1, .nan, -.infinity] {
+            XCTAssertEqual(TerminalStageHeaderDensity.directorMaster(for: degenerate), .minimal)
+        }
+    }
+
+    func testTerminalStageHeaderDensityResolvesDirectorStackAndSplitPanePolicies() {
+        // 1. 导播台副屏「推入主屏」（DEC-005: A）
+        // 常态（未启动，无端口/异常徽标）：即使最小 300pt 副屏也完整显示「推入主屏」
+        XCTAssertTrue(
+            TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+                cardWidth: 300,
+                hasSupplementalBadge: false,
+                showsRestartButton: false
+            )
+        )
+        // 仅运行中带重启按钮（无端口/异常）：300pt 仍完整显示「推入主屏」
+        XCTAssertTrue(
+            TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+                cardWidth: 300,
+                hasSupplementalBadge: false,
+                showsRestartButton: true
+            )
+        )
+        // 仅带端口/异常徽标（无重启按钮）：300pt 仍完整显示「推入主屏」
+        XCTAssertTrue(
+            TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+                cardWidth: 300,
+                hasSupplementalBadge: true,
+                showsRestartButton: false
+            )
+        )
+        // 拥挤态：窄副屏（< 360pt）同时叠加端口/异常/就绪徽标 + 重启按钮 -> 收折为 ⇄ 纯图标
+        XCTAssertFalse(
+            TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+                cardWidth: 300,
+                hasSupplementalBadge: true,
+                showsRestartButton: true
+            )
+        )
+        XCTAssertFalse(
+            TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+                cardWidth: 359,
+                hasSupplementalBadge: true,
+                showsRestartButton: true
+            )
+        )
+        // 宽副屏（≥ 360pt）即使叠加端口/异常 + 重启也能完整展示「推入主屏」
+        XCTAssertTrue(
+            TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+                cardWidth: 360,
+                hasSupplementalBadge: true,
+                showsRestartButton: true
+            )
+        )
+        XCTAssertTrue(
+            TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+                cardWidth: 420,
+                hasSupplementalBadge: true,
+                showsRestartButton: true
+            )
+        )
+        // 极端窄度（< 260pt）与非法输入兜底收折为图标
+        XCTAssertFalse(
+            TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+                cardWidth: 259,
+                hasSupplementalBadge: false,
+                showsRestartButton: false
+            )
+        )
+        XCTAssertTrue(
+            TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+                cardWidth: .infinity,
+                hasSupplementalBadge: true,
+                showsRestartButton: true
+            )
+        )
+        for degenerate: CGFloat in [0, -20, .nan, -.infinity] {
+            XCTAssertFalse(
+                TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+                    cardWidth: degenerate,
+                    hasSupplementalBadge: false,
+                    showsRestartButton: false
+                )
+            )
+        }
+
+        // 2. 双屏窗格拖窄时的次要图标收折
+        XCTAssertFalse(TerminalStageHeaderDensity.splitPaneCollapsesSecondaryActions(paneWidth: 480))
+        XCTAssertFalse(TerminalStageHeaderDensity.splitPaneCollapsesSecondaryActions(paneWidth: 320))
+        XCTAssertTrue(TerminalStageHeaderDensity.splitPaneCollapsesSecondaryActions(paneWidth: 319))
+        XCTAssertTrue(TerminalStageHeaderDensity.splitPaneCollapsesSecondaryActions(paneWidth: 192))
+        XCTAssertFalse(TerminalStageHeaderDensity.splitPaneCollapsesSecondaryActions(paneWidth: .infinity))
+        for degenerate: CGFloat in [0, -10, .nan, -.infinity] {
+            XCTAssertTrue(TerminalStageHeaderDensity.splitPaneCollapsesSecondaryActions(paneWidth: degenerate))
+        }
+    }
 }
