@@ -425,7 +425,7 @@ extension ContentView {
         let ports = runListeningPorts(configuration)
         let workspaceName = projectsModel.document.workspaces.first(where: { $0.id == configuration.workspaceID })?.name
 
-        return StageHeaderWidthReader(initialWidth: 1036) { headerWidth in
+        return StageHeaderWidthReader(height: 46, initialWidth: 1036) { headerWidth in
             let density = TerminalStageHeaderDensity.singleHeader(for: headerWidth)
             let showsPrimaryRunLabel = TerminalStageHeaderDensity.singleHeaderShowsPrimaryRunLabel(for: headerWidth)
 
@@ -521,10 +521,8 @@ extension ContentView {
             }
             .padding(.leading, topBarLeadingPadding(base: 14))
             .padding(.trailing, 14)
-            .frame(height: 46)
-            .background(AppTheme.toolbar)
-            .clipped()
         }
+        .background(AppTheme.toolbar)
     }
 
     // MARK: - 模式 2：双屏并排终端态（Split）
@@ -2767,19 +2765,30 @@ extension ContentView {
     }
 }
 
-/// 仅包裹顶栏自身的轻量宽度测量容器：利用 macOS 15 `onGeometryChange` 读取真实可用宽度，
-/// 既不改变 46pt 顶栏固有布局提议，也不触碰底层 `ProjectTerminalRepresentable` 身份树。
-private struct StageHeaderWidthReader<Content: View>: View {
+/// 仅包裹顶栏自身的轻量宽度测量容器：
+/// 由固定高度、水平完全柔性的 `Color.clear` 承载 `onGeometryChange` 宽度测量，
+/// 再通过 `.overlay` 渲染 `content(measuredWidth)` 并按父容器真实边界 `.clipped()`，
+/// 使宽度测量与内部 `.fixedSize` 控件簇的固有最小宽彻底解耦，单帧直达父容器真实可用宽，
+/// 既不向外撑大父视图，也不触碰底层 `ProjectTerminalRepresentable` 身份树。
+struct StageHeaderWidthReader<Content: View>: View {
+    let height: CGFloat
     @State private var measuredWidth: CGFloat
     @ViewBuilder let content: (CGFloat) -> Content
 
-    init(initialWidth: CGFloat, @ViewBuilder content: @escaping (CGFloat) -> Content) {
+    init(
+        height: CGFloat,
+        initialWidth: CGFloat,
+        @ViewBuilder content: @escaping (CGFloat) -> Content
+    ) {
+        self.height = height
         _measuredWidth = State(initialValue: initialWidth)
         self.content = content
     }
 
     var body: some View {
-        content(measuredWidth)
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width
             } action: { newWidth in
@@ -2788,5 +2797,10 @@ private struct StageHeaderWidthReader<Content: View>: View {
                     measuredWidth = newWidth
                 }
             }
+            .overlay {
+                content(measuredWidth)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .clipped()
     }
 }

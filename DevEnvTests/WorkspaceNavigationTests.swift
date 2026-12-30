@@ -1795,4 +1795,61 @@ final class WorkspaceNavigationTests: XCTestCase {
             XCTAssertTrue(TerminalStageHeaderDensity.splitPaneCollapsesSecondaryActions(paneWidth: degenerate))
         }
     }
+
+    @MainActor
+    func testStageHeaderWidthReaderDecouplesMeasurementFromFixedSizeContentAndReachesSub680Tier() throws {
+        var reportedWidths: [CGFloat] = []
+        var measuredHeaderSize: CGSize = .zero
+        let view = StageHeaderWidthReader(height: 46, initialWidth: 1036) { width in
+            let _ = reportedWidths.append(width)
+            HStack(spacing: 8) {
+                Text("极窄单屏顶栏标题")
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Color.clear
+                    .frame(width: 720, height: 27)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .blocksWindowFillDoubleClick()
+            }
+        }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { size in
+            measuredHeaderSize = size
+        }
+        .frame(width: 620)
+
+        let host = NSHostingController(rootView: view)
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.borderless]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 620, height: 46))
+        window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        let contentView = try XCTUnwrap(window.contentView)
+        // 不得被内部 720pt 的 fixedSize 子内容向外撑大
+        XCTAssertEqual(contentView.bounds.width, 620, accuracy: 1.0)
+        XCTAssertEqual(contentView.bounds.height, 46, accuracy: 1.0)
+        XCTAssertEqual(measuredHeaderSize.width, 620, accuracy: 1.0)
+        XCTAssertEqual(measuredHeaderSize.height, 46, accuracy: 1.0)
+        // 真实测量直达父容器 620pt（使 < 680pt 档位真实可达）
+        let lastWidth = try XCTUnwrap(reportedWidths.last)
+        XCTAssertEqual(lastWidth, 620, accuracy: 1.0)
+        XCTAssertEqual(TerminalStageHeaderDensity.singleHeader(for: lastWidth), .minimal)
+        XCTAssertFalse(TerminalStageHeaderDensity.singleHeaderShowsPrimaryRunLabel(for: lastWidth))
+
+        // 内部交互区的 blocksWindowFillDoubleClick 护栏保持生效
+        func containsExclusionMarker(in view: NSView) -> Bool {
+            if view is WindowFillInteractiveRegionView { return true }
+            return view.subviews.contains(where: containsExclusionMarker(in:))
+        }
+        XCTAssertTrue(
+            containsExclusionMarker(in: contentView),
+            "StageHeaderWidthReader overlay 内的 blocksWindowFillDoubleClick 护栏必须保持生效"
+        )
+    }
 }
