@@ -39,12 +39,143 @@ struct StatusBarClickActionPolicy: Equatable, Sendable {
         return .openPopover
     }
 
-    /// 展开 Popover 时是否激活应用（REV-002）：
-    /// 仅在无可见主窗口（状态栏常驻 `.accessory` 态）时激活应用以赋予面板完整键盘焦点；
-    /// 若主窗口已打开但被其他应用遮挡，绝不调用 `activate` 避免把主窗口强拉到前景。
-    static func shouldActivateApplicationForPopover(hasVisibleMainWindow: Bool) -> Bool {
-        !hasVisibleMainWindow
+    /// 仅对 AppKit 支持 `eventNumber` 的鼠标点击事件安全读取事件号，
+    /// 避免对 `keyDown` / `appKitDefined` / `scrollWheel` 等非鼠标事件调用 `-[NSEvent eventNumber]`
+    /// 触发 `NSInternalInconsistencyException`。
+    static func mouseEventNumber(from event: NSEvent?) -> Int? {
+        guard let event else { return nil }
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp,
+             .rightMouseDown, .rightMouseUp,
+             .otherMouseDown, .otherMouseUp:
+            return event.eventNumber
+        default:
+            return nil
+        }
     }
+
+    /// 状态栏 Popover 窗口必须具备的全屏 Space 展示集合行为（Task-BarFullScreen-004）：
+    /// - `.fullScreenAuxiliary` 允许 `.regular` 激活策略下的 `_NSPopoverWindow` 呈现在其他应用的原生全屏 Space 上；
+    /// - `.transient` 令浮窗在 Mission Control 中隐藏、不作为常规受管窗口参与排布；
+    /// - 严禁加入 `.moveToActiveSpace`（macOS 26/27 实测会导致 `_NSPopoverWindow` 直接不可见）。
+    static let requiredPopoverWindowCollectionBehavior: NSWindow.CollectionBehavior = [
+        .fullScreenAuxiliary,
+        .transient,
+    ]
+
+    static func normalizedPopoverWindowCollectionBehavior(
+        _ existing: NSWindow.CollectionBehavior
+    ) -> NSWindow.CollectionBehavior {
+        existing.union(requiredPopoverWindowCollectionBehavior).subtracting(.moveToActiveSpace)
+    }
+
+    /// 展开 Popover 时是否激活应用（REV-002 / Task-BarFullScreen-004）：
+    /// 仅在无可见且无最小化主窗口（状态栏常驻 `.accessory` 态）时激活应用以赋予面板完整键盘焦点；
+    /// 若主窗口已打开或已最小化（应用处于 `.regular` 策略），绝不调用 `activate`，
+    /// 避免把主窗口强拉到前景或在其他应用原生全屏 Space 下触发系统切回桌面。
+    static func shouldActivateApplicationForPopover(
+        hasVisibleMainWindow: Bool,
+        hasMiniaturizedMainWindow: Bool = false
+    ) -> Bool {
+        !hasVisibleMainWindow && !hasMiniaturizedMainWindow
+    }
+
+    /// 右键菜单临时宿主 `NSPanel` 必须具备的全屏 Space 集合行为（Task-BarRightClick-006）：
+    /// macOS 27 下 `.regular` 策略进程的原生 `NSMenu`（普通 `NSWindow` + `_NSGlassEffectWindow`）
+    /// 会被 WindowServer 路由到桌面 Space；挂载到带 `.nonactivatingPanel` 与此集合行为的透明 `NSPanel` 后，
+    /// WindowServer 会将菜单窗口链一同拉入当前外部全屏 Space，且严禁 `.moveToActiveSpace`。
+    static let contextMenuHostPanelCollectionBehavior: NSWindow.CollectionBehavior = [
+        .fullScreenAuxiliary,
+        .transient,
+        .ignoresCycle,
+    ]
+
+    static func normalizedContextMenuHostPanelCollectionBehavior(
+        _ existing: NSWindow.CollectionBehavior
+    ) -> NSWindow.CollectionBehavior {
+        existing.union(contextMenuHostPanelCollectionBehavior).subtracting(.moveToActiveSpace)
+    }
+
+    /// 为被宿主 `NSPanel` 纳管的原生顶层菜单窗口补齐 `.fullScreenAuxiliary` 并剔除 `.moveToActiveSpace`，
+    /// 同时保留其原有 `.canJoinAllSpaces` / `.stationary` / `.ignoresCycle` 位，避免打断菜单 tracking。
+    static func normalizedContextMenuWindowCollectionBehavior(
+        _ existing: NSWindow.CollectionBehavior
+    ) -> NSWindow.CollectionBehavior {
+        existing.union(.fullScreenAuxiliary).subtracting(.moveToActiveSpace)
+    }
+
+    /// 菜单栏折叠态（anchorWindow 高度 <= 0）拦截保护，避免 `NSMenu.popUp` 偏置到屏幕左下角。
+    static func canPresentContextMenu(anchorWindowFrame: NSRect?) -> Bool {
+        guard let anchorWindowFrame else { return false }
+        return anchorWindowFrame.height > 0
+    }
+
+    /// 在目标屏幕内定位 `1×1` 透明宿主面板，使其落在被点击菜单栏按钮所属屏幕的当前活跃 Space。
+    static func contextMenuHostPanelFrame(
+        anchorWindowFrame: NSRect,
+        screenFrame: NSRect,
+        mouseLocation: NSPoint
+    ) -> NSRect {
+        let minX = screenFrame.minX + 1
+        let maxX = max(minX, screenFrame.maxX - 2)
+        let minY = screenFrame.minY + 1
+        let maxY = max(minY, screenFrame.maxY - 2)
+
+        let rawX: CGFloat
+        let rawY: CGFloat
+        if anchorWindowFrame.height > 0, screenFrame.intersects(anchorWindowFrame) {
+            rawX = anchorWindowFrame.midX
+            rawY = anchorWindowFrame.minY - 2
+        } else {
+            rawX = mouseLocation.x
+            rawY = screenFrame.maxY - 36
+        }
+
+        return NSRect(
+            x: min(max(rawX, minX), maxX),
+            y: min(max(rawY, minY), maxY),
+            width: 1,
+            height: 1
+        )
+    }
+
+    static func contextMenuPopUpOrigin(buttonBounds: NSRect, isFlipped: Bool) -> NSPoint {
+        NSPoint(x: 0, y: isFlipped ? buttonBounds.maxY + 4 : -4)
+    }
+
+    /// 纯公开 AppKit 特征筛选原生顶层菜单窗口索引（零私有 API / 零私有类名硬编码）：
+    /// 优先选中本次弹出新出现的顶层无标题非面板窗口；若系统复用了缓存窗口，回退匹配
+    /// 同时具备 `.canJoinAllSpaces` 与 `.ignoresCycle` 的顶层无标题非面板窗口。
+    static func selectTopLevelContextMenuWindowIndex(
+        from descriptors: [StatusBarMenuWindowDescriptor]
+    ) -> Int? {
+        let eligibleIndices = descriptors.indices.filter { index in
+            let item = descriptors[index]
+            return !item.isHostPanel
+                && !item.isAnchorButtonWindow
+                && !item.hasParent
+                && !item.isPanel
+                && !item.isTitled
+        }
+        if let newlyCreated = eligibleIndices.first(where: { descriptors[$0].isNewlyCreated }) {
+            return newlyCreated
+        }
+        return eligibleIndices.first { index in
+            let cb = descriptors[index].collectionBehavior
+            return cb.contains(.canJoinAllSpaces) && cb.contains(.ignoresCycle)
+        }
+    }
+}
+
+/// 用于筛选原生右键菜单顶层窗口的公开 AppKit 窗口特征快照。
+struct StatusBarMenuWindowDescriptor: Equatable, Sendable {
+    let isNewlyCreated: Bool
+    let isHostPanel: Bool
+    let isAnchorButtonWindow: Bool
+    let hasParent: Bool
+    let isPanel: Bool
+    let isTitled: Bool
+    let collectionBehavior: NSWindow.CollectionBehavior
 }
 
 /// 顶部 macOS 菜单条图标（`NSStatusBarButton`）的轻量状态投影（DEC-006: A）。
@@ -91,6 +222,120 @@ enum StatusBarScopeFilter: Hashable, Sendable {
         case .allActive: nil
         case let .workspace(id): id
         }
+    }
+}
+
+/// 顶部工作区筛选胶囊栏的横向滚动几何投影，用于驱动左右边缘渐隐与溢出边界判定。
+struct StatusBarScopeScrollMetrics: Equatable, Sendable {
+    static let overflowTolerance: CGFloat = 1
+
+    var offsetX: CGFloat = 0
+    var contentWidth: CGFloat = 0
+    var containerWidth: CGFloat = 0
+
+    var maxOffsetX: CGFloat {
+        max(contentWidth - containerWidth, 0)
+    }
+
+    var isScrollable: Bool {
+        maxOffsetX > Self.overflowTolerance
+    }
+
+    var canScrollLeading: Bool {
+        isScrollable && offsetX > Self.overflowTolerance
+    }
+
+    var canScrollTrailing: Bool {
+        isScrollable && offsetX < maxOffsetX - Self.overflowTolerance
+    }
+
+    func clampedOffsetX(_ proposed: CGFloat) -> CGFloat {
+        min(max(proposed, 0), maxOffsetX)
+    }
+}
+
+/// 胶囊栏滚轮横滚映射策略：
+/// - 仅将胶囊栏内纯垂直滚轮事件（普通鼠标或平滑鼠标无水平位移）映射为横向 `origin.x` 增量；
+/// - 带有效水平位移的事件（如触控板双指横滑、横向滚轮或 Shift+滚轮）返回 `nil` 直通交由原生 `NSScrollView`。
+struct StatusBarScopeWheelScrollPolicy: Equatable, Sendable {
+    static let horizontalPassthroughThreshold: CGFloat = 0.5
+    static let discreteLineStep: CGFloat = 12
+
+    static func horizontalOriginDelta(
+        scrollingDeltaX: CGFloat,
+        scrollingDeltaY: CGFloat,
+        hasPreciseScrollingDeltas: Bool,
+        maxOffsetX: CGFloat
+    ) -> CGFloat? {
+        guard maxOffsetX > StatusBarScopeScrollMetrics.overflowTolerance else { return nil }
+        guard abs(scrollingDeltaX) < horizontalPassthroughThreshold else { return nil }
+        guard scrollingDeltaY != 0 else { return nil }
+
+        let scale: CGFloat = hasPreciseScrollingDeltas ? 1 : discreteLineStep
+        return -scrollingDeltaY * scale
+    }
+}
+
+enum StatusBarScopeDragAction: Equatable, Sendable {
+    case passThrough
+    case pan(targetOriginX: CGFloat)
+    case cancelButtonClick
+}
+
+/// 胶囊栏按住左键左右拖动平移状态机：
+/// - 未溢出或位移未达阈值（4pt）时透传事件，保证正常点击胶囊零延迟；
+/// - 超过阈值后直接驱动横向平移，松手时返回 `.cancelButtonClick` 防止误触切换工作区。
+struct StatusBarScopeDragPanState: Equatable, Sendable {
+    static let dragThreshold: CGFloat = 4
+
+    private(set) var isTracking = false
+    private(set) var isDragging = false
+    private(set) var startPointerX: CGFloat = 0
+    private(set) var startOriginX: CGFloat = 0
+
+    mutating func beginTracking(pointerX: CGFloat, currentOriginX: CGFloat, maxOffsetX: CGFloat) {
+        guard maxOffsetX > StatusBarScopeScrollMetrics.overflowTolerance else {
+            reset()
+            return
+        }
+        isTracking = true
+        isDragging = false
+        startPointerX = pointerX
+        startOriginX = currentOriginX
+    }
+
+    mutating func handleDrag(pointerX: CGFloat, maxOffsetX: CGFloat) -> StatusBarScopeDragAction {
+        guard isTracking else { return .passThrough }
+        guard maxOffsetX > StatusBarScopeScrollMetrics.overflowTolerance else {
+            reset()
+            return .passThrough
+        }
+
+        let deltaX = pointerX - startPointerX
+        if !isDragging {
+            guard abs(deltaX) >= Self.dragThreshold else {
+                return .passThrough
+            }
+            isDragging = true
+        }
+
+        let proposed = startOriginX - deltaX
+        let clamped = min(max(proposed, 0), maxOffsetX)
+        return .pan(targetOriginX: clamped)
+    }
+
+    mutating func endTracking() -> StatusBarScopeDragAction {
+        guard isTracking else { return .passThrough }
+        let wasDragging = isDragging
+        reset()
+        return wasDragging ? .cancelButtonClick : .passThrough
+    }
+
+    mutating func reset() {
+        isTracking = false
+        isDragging = false
+        startPointerX = 0
+        startOriginX = 0
     }
 }
 

@@ -425,88 +425,103 @@ extension ContentView {
         let ports = runListeningPorts(configuration)
         let workspaceName = projectsModel.document.workspaces.first(where: { $0.id == configuration.workspaceID })?.name
 
-        return HStack(spacing: 8) {
-            if columnVisibility == .detailOnly {
-                sidebarExpandTopBarButton
-            }
+        return StageHeaderWidthReader(height: 46, initialWidth: 1036) { headerWidth in
+            let density = TerminalStageHeaderDensity.singleHeader(for: headerWidth)
+            let showsPrimaryRunLabel = TerminalStageHeaderDensity.singleHeaderShowsPrimaryRunLabel(for: headerWidth)
 
-            runConfigurationLogo(configuration, size: 24)
-
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 7) {
-                    Text(configuration.name)
-                        .font(.system(size: 13.5, weight: .bold))
-                        .lineLimit(1)
-                    projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
-                    stageWebOrPortBadge(configuration: configuration, ports: ports)
-                }
-                if let workspaceName {
-                    let projectPart = project.map { " / \($0.title)" } ?? (configuration.projectID == nil ? " · 独立运行" : " · \(configuration.missingProjectTitle)")
-                    Text("\(workspaceName)\(projectPart)")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 6) {
-                stagePrimaryRunButton(
-                    configuration: configuration,
-                    project: project,
-                    state: state,
-                    canStart: canStart,
-                    canStop: canStop
-                )
-
-                stageHeaderIconButton(
-                    systemImage: "arrow.clockwise",
-                    help: "重启运行配置",
-                    accessibilityLabel: "重启 \(configuration.name)",
-                    disabled: !canRestart
-                ) {
-                    runCoordinator.restart(configuration, project: project)
+            HStack(spacing: 8) {
+                if columnVisibility == .detailOnly {
+                    sidebarExpandTopBarButton
                 }
 
-                Divider().frame(height: 16).opacity(0.5)
+                runConfigurationLogo(configuration, size: 24)
 
-                // 终端内搜日志 (⌘F)
-                stageHeaderTogglePill(
-                    title: "搜日志",
-                    systemImage: "magnifyingglass",
-                    isActive: isTerminalSearchVisible,
-                    tint: AppTheme.accent,
-                    disabled: !hasOutput
-                ) {
-                    if isTerminalSearchVisible {
-                        closeTerminalLogSearch()
-                    } else {
-                        openTerminalLogSearch()
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 7) {
+                        Text(configuration.name)
+                            .font(.system(size: 13.5, weight: .bold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(-1)
+                        projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
+                        stageWebOrPortBadge(
+                            configuration: configuration,
+                            ports: ports,
+                            compactIconOnly: !density.showsSecondaryLabels,
+                            compactControlSize: 22
+                        )
+                    }
+                    if let workspaceName {
+                        let projectPart = project.map { " / \($0.title)" } ?? (configuration.projectID == nil ? " · 独立运行" : " · \(configuration.missingProjectTitle)")
+                        Text("\(workspaceName)\(projectPart)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
-                .help("在终端缓冲区搜索日志 (⌘F)")
+                .frame(minWidth: 0, alignment: .leading)
 
-                // 自动滚动 / 暂停跟随锁
-                stageAutoScrollButton(session: session, hasOutput: hasOutput)
+                Spacer(minLength: 8)
 
-                // 🔑 账号速查 Popover
-                stageAccountQuickButton(forWorkspaceID: configuration.workspaceID)
+                HStack(spacing: 6) {
+                    stagePrimaryRunButton(
+                        configuration: configuration,
+                        project: project,
+                        state: state,
+                        canStart: canStart,
+                        canStop: canStop,
+                        compactIconOnly: !showsPrimaryRunLabel,
+                        compactControlSize: 27
+                    )
 
-                // 低频终端维护动作（复制输出 / 清空 ⌘K / 关闭终端）与配置操作统一收进 ⋯（DEC-011: A）
-                stageMoreActionsMenu(configuration, includeTerminalActions: true)
+                    stageHeaderIconButton(
+                        systemImage: "arrow.clockwise",
+                        help: "重启运行配置",
+                        accessibilityLabel: "重启 \(configuration.name)",
+                        disabled: !canRestart
+                    ) {
+                        runCoordinator.restart(configuration, project: project)
+                    }
 
-                stageInspectorToggleButton
+                    Divider().frame(height: 16).opacity(0.5)
 
-                Divider().frame(height: 16).opacity(0.5)
+                    // 终端内搜日志 (⌘F)
+                    stageLogSearchButton(
+                        hasOutput: hasOutput,
+                        compactIconOnly: !density.showsSecondaryLabels,
+                        compactControlSize: 27
+                    )
 
-                terminalStageLayoutPicker
+                    // 自动滚动 / 暂停跟随锁
+                    stageAutoScrollButton(
+                        session: session,
+                        hasOutput: hasOutput,
+                        compactIconOnly: !density.showsSecondaryLabels,
+                        compactControlSize: 27
+                    )
+
+                    // 🔑 账号速查 Popover
+                    stageAccountQuickButton(
+                        forWorkspaceID: configuration.workspaceID,
+                        compactIconOnly: !density.showsAccountLabel
+                    )
+
+                    // 低频终端维护动作（复制输出 / 清空 ⌘K / 关闭终端）与配置操作统一收进 ⋯（DEC-011: A）
+                    stageMoreActionsMenu(configuration, includeTerminalActions: true)
+
+                    stageInspectorToggleButton
+
+                    Divider().frame(height: 16).opacity(0.5)
+
+                    terminalStageLayoutPicker
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .blocksWindowFillDoubleClick()
             }
-            .blocksWindowFillDoubleClick()
+            .padding(.leading, topBarLeadingPadding(base: 14))
+            .padding(.trailing, 14)
         }
-        .padding(.leading, topBarLeadingPadding(base: 14))
-        .padding(.trailing, 14)
-        .frame(height: 46)
         .background(AppTheme.toolbar)
     }
 
@@ -533,7 +548,8 @@ extension ContentView {
                             slot: fullscreenID == secondary?.id ? .secondary : .primary,
                             isFocusedPane: true,
                             isZoomed: true,
-                            assignment: assignment
+                            assignment: assignment,
+                            paneWidth: .infinity
                         )
                         .onExitCommand { fullscreenRunConfigurationID = nil }
                     } else if let secondary {
@@ -550,7 +566,8 @@ extension ContentView {
                                     slot: .primary,
                                     isFocusedPane: activeSplitSlot == .primary,
                                     isZoomed: false,
-                                    assignment: assignment
+                                    assignment: assignment,
+                                    paneWidth: primaryWidth
                                 )
                                 .frame(width: primaryWidth)
                                 .frame(maxHeight: .infinity)
@@ -564,7 +581,8 @@ extension ContentView {
                                     slot: .secondary,
                                     isFocusedPane: activeSplitSlot == .secondary,
                                     isZoomed: false,
-                                    assignment: assignment
+                                    assignment: assignment,
+                                    paneWidth: secondaryWidth
                                 )
                                 .frame(width: secondaryWidth)
                                 .frame(maxHeight: .infinity)
@@ -581,10 +599,13 @@ extension ContentView {
                                 Text("当前仅有 1 个运行配置，再新建一个配置即可开启左右双屏并排查看。")
                                     .font(.caption)
                                     .foregroundStyle(.primary.opacity(0.75))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                                 Spacer()
                                 Button("新建配置", action: beginCreatingRunConfiguration)
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
+                                    .fixedSize()
                                     .disabled(projectsModel.mutationsArePaused)
                             }
                             .padding(.horizontal, 14)
@@ -597,7 +618,8 @@ extension ContentView {
                                 slot: .primary,
                                 isFocusedPane: true,
                                 isZoomed: false,
-                                assignment: assignment
+                                assignment: assignment,
+                                paneWidth: .infinity
                             )
                         }
                     }
@@ -631,10 +653,14 @@ extension ContentView {
             }
             Text("双屏终端")
                 .font(.system(size: 13.5, weight: .bold))
+                .lineLimit(1)
+                .fixedSize()
             Text("\(primary.name)\(secondary.map { "  |  \($0.name)" } ?? "")")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(-1)
 
             Spacer(minLength: 8)
 
@@ -647,14 +673,22 @@ extension ContentView {
                         secondarySplitConfigurationID = swapped.secondaryID
                         fullscreenRunConfigurationID = nil
                     } label: {
-                        Label("左右互换", systemImage: "arrow.left.arrow.right")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .padding(.horizontal, 9)
-                            .frame(height: 27)
-                            .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("左右互换")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .fixedSize()
+                        .padding(.horizontal, 9)
+                        .frame(height: 27)
+                        .background(AppTheme.innerCard, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .fixedSize()
                     .help("原子互换左右两个终端窗格")
                 }
 
@@ -663,12 +697,14 @@ extension ContentView {
                 Divider().frame(height: 16).opacity(0.5)
                 terminalStageLayoutPicker
             }
+            .fixedSize(horizontal: true, vertical: false)
             .blocksWindowFillDoubleClick()
         }
         .padding(.leading, topBarLeadingPadding(base: 14))
         .padding(.trailing, 14)
         .frame(height: 46)
         .background(AppTheme.toolbar)
+        .clipped()
     }
 
     private func splitPaneCard(
@@ -676,7 +712,8 @@ extension ContentView {
         slot: TerminalSplitSlot,
         isFocusedPane: Bool,
         isZoomed: Bool,
-        assignment: TerminalSplitAssignment
+        assignment: TerminalSplitAssignment,
+        paneWidth: CGFloat
     ) -> some View {
         let session = runCoordinator.session(for: configuration.id)
         let state = session?.state ?? .inactive
@@ -689,6 +726,7 @@ extension ContentView {
         let canRestart = state.canRestart && configuration.isEnabled && !projectUnavailable && session?.isClosing != true
         let ports = runListeningPorts(configuration)
         let terminal = session?.terminalView as? AdaptiveProjectRunTerminalView
+        let collapsesSecondaryActions = TerminalStageHeaderDensity.splitPaneCollapsesSecondaryActions(paneWidth: paneWidth)
 
         return VStack(spacing: 0) {
             HStack(spacing: 7) {
@@ -720,14 +758,22 @@ extension ContentView {
                             .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8.5, weight: .bold))
                             .foregroundStyle(.primary.opacity(0.55))
+                            .fixedSize()
                     }
+                    .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: 0, alignment: .leading)
+                .layoutPriority(-1)
+                .blocksWindowFillDoubleClick()
+                .help("切换此双屏槽位展示的服务终端（当前：\(configuration.name)）")
 
                 Circle()
                     .fill(hasFailure ? AppTheme.statusError : overviewRunColor(state))
@@ -737,65 +783,91 @@ extension ContentView {
                     Text(formattedPort(firstPort))
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(AppTheme.accent)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
 
                 Spacer(minLength: 4)
 
-                if configuration.webURL?.isEmpty == false {
-                    stageTerminalIconButton("globe", tint: AppTheme.accent, disabled: !runCoordinator.canOpenWebPage(for: configuration), help: "打开网页") {
-                        _ = runCoordinator.openWebPage(for: configuration)
+                HStack(spacing: 5) {
+                    if !collapsesSecondaryActions {
+                        if configuration.webURL?.isEmpty == false {
+                            stageTerminalIconButton("globe", tint: AppTheme.accent, disabled: !runCoordinator.canOpenWebPage(for: configuration), help: "打开网页") {
+                                _ = runCoordinator.openWebPage(for: configuration)
+                            }
+                        }
+
+                        stageTerminalIconButton(
+                            session?.isAutoScrollLocked == true ? "arrow.down.to.line" : "arrow.down",
+                            tint: session?.isAutoScrollLocked == true ? AppTheme.statusWarning : AppTheme.statusRunning,
+                            disabled: !hasOutput,
+                            help: session?.isAutoScrollLocked == true ? "已暂停自动跟随，点击滚到底部恢复" : "正在自动跟随最新输出，点击暂停锁定"
+                        ) {
+                            session?.setAutoScrollLocked(!(session?.isAutoScrollLocked ?? false))
+                        }
                     }
-                }
 
-                stageTerminalIconButton(
-                    session?.isAutoScrollLocked == true ? "arrow.down.to.line" : "arrow.down",
-                    tint: session?.isAutoScrollLocked == true ? AppTheme.statusWarning : AppTheme.statusRunning,
-                    disabled: !hasOutput,
-                    help: session?.isAutoScrollLocked == true ? "已暂停自动跟随，点击滚到底部恢复" : "正在自动跟随最新输出，点击暂停锁定"
-                ) {
-                    session?.setAutoScrollLocked(!(session?.isAutoScrollLocked ?? false))
-                }
+                    stageTerminalIconButton("magnifyingglass", tint: (isFocusedPane && isTerminalSearchVisible) ? AppTheme.accent : .primary.opacity(0.75), disabled: !hasOutput, help: "搜索日志 (⌘F)") {
+                        activeSplitSlot = slot
+                        if isFocusedPane && isTerminalSearchVisible {
+                            closeTerminalLogSearch()
+                        } else {
+                            openTerminalLogSearch()
+                        }
+                    }
 
-                stageTerminalIconButton("magnifyingglass", tint: (isFocusedPane && isTerminalSearchVisible) ? AppTheme.accent : .primary.opacity(0.75), disabled: !hasOutput, help: "搜索日志 (⌘F)") {
-                    activeSplitSlot = slot
-                    if isFocusedPane && isTerminalSearchVisible {
-                        closeTerminalLogSearch()
+                    if state.isLive {
+                        stageTerminalIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
+                            runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
+                        }
                     } else {
-                        openTerminalLogSearch()
+                        stageTerminalIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
+                            run(configuration, project: project)
+                        }
+                    }
+
+                    if !collapsesSecondaryActions {
+                        stageTerminalIconButton("arrow.clockwise", tint: .primary.opacity(0.78), disabled: !canRestart, help: "重启") {
+                            runCoordinator.restart(configuration, project: project)
+                        }
+
+                        stageTerminalIconButton("doc.on.doc", tint: .primary.opacity(0.75), disabled: !hasOutput || terminal == nil, help: "复制终端输出") {
+                            copyTerminalOutput(terminal)
+                        }
+                    } else {
+                        stageCompactTerminalOverflowMenu(
+                            configuration: configuration,
+                            project: project,
+                            session: session,
+                            terminal: terminal,
+                            hasOutput: hasOutput,
+                            canRestart: canRestart,
+                            includeWebOpen: configuration.webURL?.isEmpty == false,
+                            includeRestart: true,
+                            includeAutoScroll: true,
+                            includeSearch: false,
+                            includeCopy: true,
+                            includeClear: false
+                        )
+                    }
+
+                    stageTerminalIconButton(
+                        isZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                        tint: .primary.opacity(0.78),
+                        disabled: false,
+                        help: isZoomed ? "还原双屏" : "放大此终端"
+                    ) {
+                        activeSplitSlot = slot
+                        fullscreenRunConfigurationID = isZoomed ? nil : configuration.id
                     }
                 }
-
-                if state.isLive {
-                    stageTerminalIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
-                        runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
-                    }
-                } else {
-                    stageTerminalIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
-                        run(configuration, project: project)
-                    }
-                }
-
-                stageTerminalIconButton("arrow.clockwise", tint: .primary.opacity(0.78), disabled: !canRestart, help: "重启") {
-                    runCoordinator.restart(configuration, project: project)
-                }
-
-                stageTerminalIconButton("doc.on.doc", tint: .primary.opacity(0.75), disabled: !hasOutput || terminal == nil, help: "复制终端输出") {
-                    copyTerminalOutput(terminal)
-                }
-
-                stageTerminalIconButton(
-                    isZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                    tint: .primary.opacity(0.78),
-                    disabled: false,
-                    help: isZoomed ? "还原双屏" : "放大此终端"
-                ) {
-                    activeSplitSlot = slot
-                    fullscreenRunConfigurationID = isZoomed ? nil : configuration.id
-                }
+                .fixedSize(horizontal: true, vertical: false)
+                .blocksWindowFillDoubleClick()
             }
             .padding(.horizontal, 10)
             .frame(height: 36)
             .background(hasFailure ? AppTheme.terminalErrorHeader : AppTheme.terminalHeader)
+            .clipped()
             .overlay(alignment: .top) {
                 if isFocusedPane {
                     Rectangle().fill(AppTheme.accent).frame(height: 2)
@@ -852,15 +924,23 @@ extension ContentView {
                     GeometryReader { geometry in
                         let hasStack = !stackConfigs.isEmpty
                         let stackWidth = hasStack ? min(max(geometry.size.width * 0.37, 300), 468) : 0
+                        let masterWidth = hasStack
+                            ? max(geometry.size.width - 20 - 10 - stackWidth, 0)
+                            : max(geometry.size.width - 20, 0)
                         HStack(spacing: hasStack ? 10 : 0) {
-                            directorMasterPane(master)
+                            directorMasterPane(master, paneWidth: masterWidth)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                             if hasStack {
                                 VStack(spacing: 10) {
                                     ForEach(Array(stackConfigs.enumerated()), id: \.element.id) { index, stackConfig in
-                                        directorStackCard(stackConfig, stackIndex: index, assignment: assignment)
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        directorStackCard(
+                                            stackConfig,
+                                            stackIndex: index,
+                                            assignment: assignment,
+                                            cardWidth: stackWidth
+                                        )
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     }
                                 }
                                 .frame(width: stackWidth)
@@ -900,6 +980,8 @@ extension ContentView {
             }
             Text("终端导播台")
                 .font(.system(size: 13.5, weight: .bold))
+                .lineLimit(1)
+                .fixedSize()
             if runningCount > 0 {
                 stageCountBadge("\(runningCount) 运行中", color: AppTheme.statusRunning)
             }
@@ -910,6 +992,9 @@ extension ContentView {
                 Text("仅 1 个服务 · 完整主屏展示")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-1)
             }
 
             Spacer(minLength: 8)
@@ -920,15 +1005,17 @@ extension ContentView {
                 Divider().frame(height: 16).opacity(0.5)
                 terminalStageLayoutPicker
             }
+            .fixedSize(horizontal: true, vertical: false)
             .blocksWindowFillDoubleClick()
         }
         .padding(.leading, topBarLeadingPadding(base: 14))
         .padding(.trailing, 14)
         .frame(height: 46)
         .background(AppTheme.toolbar)
+        .clipped()
     }
 
-    private func directorMasterPane(_ configuration: ProjectRunConfiguration) -> some View {
+    private func directorMasterPane(_ configuration: ProjectRunConfiguration, paneWidth: CGFloat) -> some View {
         let project = configuration.associatedProject(in: projectsModel.records)
         let session = runCoordinator.session(for: configuration.id)
         let state = session?.state ?? .inactive
@@ -939,57 +1026,101 @@ extension ContentView {
         let canStop = state.isLive && session?.isClosing != true
         let canRestart = state.canRestart && configuration.isEnabled && !projectUnavailable && session?.isClosing != true
         let ports = runListeningPorts(configuration)
+        let density = TerminalStageHeaderDensity.directorMaster(for: paneWidth)
+        let headerSpacing: CGFloat = density == .regular ? 8 : 6
+        let logoSize: CGFloat = density == .minimal ? 18 : 22
 
         return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                runConfigurationLogo(configuration, size: 22)
+            HStack(spacing: headerSpacing) {
+                runConfigurationLogo(configuration, size: logoSize)
                 Text(configuration.name)
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
-                stageWebOrPortBadge(configuration: configuration, ports: ports)
-
-                Spacer(minLength: 6)
-
-                stagePrimaryRunButton(
-                    configuration: configuration,
-                    project: project,
-                    state: state,
-                    canStart: canStart,
-                    canStop: canStop
-                )
-
-                stageTerminalIconButton("arrow.clockwise", tint: .primary.opacity(0.8), disabled: !canRestart, help: "重启") {
-                    runCoordinator.restart(configuration, project: project)
+                    .truncationMode(.tail)
+                    .frame(minWidth: 0, alignment: .leading)
+                    .layoutPriority(-1)
+                    .help(configuration.name)
+                if density.showsStatusBadge {
+                    projectRunStatusBadge(state, isEnabled: configuration.isEnabled)
+                } else {
+                    Circle()
+                        .fill(session?.failureMessage != nil ? AppTheme.statusError : (configuration.isEnabled ? overviewRunColor(state) : .secondary))
+                        .frame(width: 6.5, height: 6.5)
+                        .help(configuration.isEnabled ? state.statusTitle : "已禁用")
+                }
+                if !density.collapsesAllSecondaryActionsIntoMenu {
+                    stageWebOrPortBadge(
+                        configuration: configuration,
+                        ports: ports,
+                        compactIconOnly: !density.showsSecondaryLabels,
+                        compactControlSize: 22
+                    )
                 }
 
-                stageAutoScrollButton(session: session, hasOutput: hasOutput)
+                Spacer(minLength: 4)
 
-                stageHeaderTogglePill(
-                    title: "搜日志",
-                    systemImage: "magnifyingglass",
-                    isActive: isTerminalSearchVisible,
-                    tint: AppTheme.accent,
-                    disabled: !hasOutput
-                ) {
-                    if isTerminalSearchVisible {
-                        closeTerminalLogSearch()
+                HStack(spacing: density == .regular ? 7 : 5) {
+                    stagePrimaryRunButton(
+                        configuration: configuration,
+                        project: project,
+                        state: state,
+                        canStart: canStart,
+                        canStop: canStop,
+                        compactIconOnly: !density.showsPrimaryRunLabel,
+                        compactControlSize: 22
+                    )
+
+                    if !density.collapsesAllSecondaryActionsIntoMenu {
+                        stageTerminalIconButton("arrow.clockwise", tint: .primary.opacity(0.8), disabled: !canRestart, help: "重启") {
+                            runCoordinator.restart(configuration, project: project)
+                        }
+
+                        stageAutoScrollButton(
+                            session: session,
+                            hasOutput: hasOutput,
+                            compactIconOnly: !density.showsSecondaryLabels,
+                            compactControlSize: 22
+                        )
+
+                        stageLogSearchButton(
+                            hasOutput: hasOutput,
+                            compactIconOnly: !density.showsSecondaryLabels,
+                            compactControlSize: 22
+                        )
+                    }
+
+                    if !density.collapsesUtilityActionsIntoMenu {
+                        stageTerminalIconButton("doc.on.doc", tint: .primary.opacity(0.78), disabled: !hasOutput || terminal == nil, help: "复制输出") {
+                            copyTerminalOutput(terminal)
+                        }
+                        stageTerminalIconButton("trash", tint: .primary.opacity(0.78), disabled: !hasOutput, help: "清空终端") {
+                            runCoordinator.clearTerminal(configurationID: configuration.id)
+                        }
                     } else {
-                        openTerminalLogSearch()
+                        stageCompactTerminalOverflowMenu(
+                            configuration: configuration,
+                            project: project,
+                            session: session,
+                            terminal: terminal,
+                            hasOutput: hasOutput,
+                            canRestart: canRestart,
+                            includeWebOpen: density.collapsesAllSecondaryActionsIntoMenu && configuration.webURL?.isEmpty == false,
+                            includeRestart: density.collapsesAllSecondaryActionsIntoMenu,
+                            includeAutoScroll: density.collapsesAllSecondaryActionsIntoMenu,
+                            includeSearch: density.collapsesAllSecondaryActionsIntoMenu,
+                            includeCopy: true,
+                            includeClear: true
+                        )
                     }
                 }
-
-                stageTerminalIconButton("doc.on.doc", tint: .primary.opacity(0.78), disabled: !hasOutput || terminal == nil, help: "复制输出") {
-                    copyTerminalOutput(terminal)
-                }
-                stageTerminalIconButton("trash", tint: .primary.opacity(0.78), disabled: !hasOutput, help: "清空终端") {
-                    runCoordinator.clearTerminal(configurationID: configuration.id)
-                }
+                .fixedSize(horizontal: true, vertical: false)
+                .blocksWindowFillDoubleClick()
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, density == .minimal ? 10 : 12)
             .frame(height: 42)
             .background(AppTheme.terminalHeader)
+            .clipped()
 
             Divider().opacity(0.45)
 
@@ -1020,7 +1151,8 @@ extension ContentView {
     private func directorStackCard(
         _ configuration: ProjectRunConfiguration,
         stackIndex: Int,
-        assignment: TerminalDirectorAssignment
+        assignment: TerminalDirectorAssignment,
+        cardWidth: CGFloat
     ) -> some View {
         let project = configuration.associatedProject(in: projectsModel.records)
         let session = runCoordinator.session(for: configuration.id)
@@ -1032,6 +1164,13 @@ extension ContentView {
         let canStop = state.isLive && session?.isClosing != true
         let canRestart = state.canRestart && configuration.isEnabled && !projectUnavailable && session?.isClosing != true
         let ports = runListeningPorts(configuration)
+        let hasSupplementalBadge = hasFailure || ports.first != nil || state == .ready
+        let showsRestartButton = hasFailure || state.isLive
+        let showsPromoteLabel = TerminalStageHeaderDensity.directorStackShowsPromoteLabel(
+            cardWidth: cardWidth,
+            hasSupplementalBadge: hasSupplementalBadge,
+            showsRestartButton: showsRestartButton
+        )
 
         return VStack(spacing: 0) {
             HStack(spacing: 7) {
@@ -1061,24 +1200,33 @@ extension ContentView {
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(hasFailure ? AppTheme.terminalErrorText : .primary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8.5, weight: .bold))
                             .foregroundStyle(.primary.opacity(0.55))
+                            .fixedSize()
                     }
+                    .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: 0, alignment: .leading)
+                .layoutPriority(-1)
                 .blocksWindowFillDoubleClick()
-                .help("切换此副屏槽位展示的服务终端")
+                .help("切换此副屏槽位展示的服务终端（当前：\(configuration.name)）")
 
                 if hasFailure {
                     Text(session?.lastExitCode.map { "异常 exit \($0)" } ?? "异常")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(AppTheme.statusError)
                         .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .frame(height: 18)
                         .background(AppTheme.statusError.opacity(0.24), in: Capsule())
+                        .fixedSize()
                 } else {
                     Circle()
                         .fill(configuration.isEnabled ? overviewRunColor(state) : .secondary)
@@ -1087,27 +1235,46 @@ extension ContentView {
                         Text(formattedPort(firstPort))
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(AppTheme.accent)
+                            .lineLimit(1)
+                            .fixedSize()
                     } else if state == .ready {
                         Text("终端就绪")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(AppTheme.statusReady)
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                 }
 
                 Spacer(minLength: 4)
 
-                // 核心导播动作：一键原子「⇄ 推入主屏」
-                Button {
-                    clearTerminalLogSearchState()
-                    let promoted = TerminalStageSlots.promoteToMaster(configuration.id, current: assignment)
-                    selectedRunConfigurationID = promoted.masterID
-                    directorStackOrder = promoted.stackIDs
-                } label: {
-                    Label("推入主屏", systemImage: "arrow.left.arrow.right")
-                        .font(.system(size: 10.5, weight: .semibold))
+                HStack(spacing: 5) {
+                    // 核心导播动作：一键原子「⇄ 推入主屏」（常态完整显示，拥挤态按 DEC-005: A 收折为 ⇄ 图标+Tooltip）
+                    Button {
+                        clearTerminalLogSearchState()
+                        let promoted = TerminalStageSlots.promoteToMaster(configuration.id, current: assignment)
+                        selectedRunConfigurationID = promoted.masterID
+                        directorStackOrder = promoted.stackIDs
+                    } label: {
+                        Group {
+                            if showsPromoteLabel {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.left.arrow.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text("推入主屏")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .lineLimit(1)
+                                }
+                                .fixedSize()
+                                .padding(.horizontal, 7)
+                                .frame(height: 22)
+                            } else {
+                                Image(systemName: "arrow.left.arrow.right")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .frame(width: 22, height: 22)
+                            }
+                        }
                         .foregroundStyle(hasFailure ? AppTheme.terminalErrorText : AppTheme.accent)
-                        .padding(.horizontal, 7)
-                        .frame(height: 22)
                         .background(
                             (hasFailure ? AppTheme.statusError : AppTheme.accent).opacity(0.18),
                             in: RoundedRectangle(cornerRadius: 5)
@@ -1116,29 +1283,36 @@ extension ContentView {
                             RoundedRectangle(cornerRadius: 5)
                                 .stroke((hasFailure ? AppTheme.statusError : AppTheme.accent).opacity(0.34))
                         )
-                }
-                .buttonStyle(.plain)
-                .help("将 \(configuration.name) 与主屏终端互换")
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("将 \(configuration.name) 与主屏终端互换（推入主屏）")
+                    .accessibilityLabel("将 \(configuration.name) 推入主屏")
 
-                if state.isLive {
-                    stageTerminalIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
-                        runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
+                    if state.isLive {
+                        stageTerminalIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
+                            runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
+                        }
+                    } else {
+                        stageTerminalIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
+                            run(configuration, project: project)
+                        }
                     }
-                } else {
-                    stageTerminalIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
-                        run(configuration, project: project)
-                    }
-                }
 
-                if hasFailure || state.isLive {
-                    stageTerminalIconButton("arrow.clockwise", tint: hasFailure ? AppTheme.statusRunning : .primary.opacity(0.75), disabled: !canRestart, help: "重启") {
-                        runCoordinator.restart(configuration, project: project)
+                    if showsRestartButton {
+                        stageTerminalIconButton("arrow.clockwise", tint: hasFailure ? AppTheme.statusRunning : .primary.opacity(0.75), disabled: !canRestart, help: "重启") {
+                            runCoordinator.restart(configuration, project: project)
+                        }
                     }
                 }
+                .fixedSize(horizontal: true, vertical: false)
+                .blocksWindowFillDoubleClick()
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
             .background(hasFailure ? AppTheme.terminalErrorHeader : AppTheme.terminalHeader)
+            .clipped()
             .contextMenu { runConfigurationMenu(configuration) }
 
             Divider().opacity(0.45)
@@ -1271,6 +1445,8 @@ extension ContentView {
             )
             .font(.system(size: 13.5, weight: .bold))
             .lineLimit(1)
+            .truncationMode(.tail)
+            .layoutPriority(-1)
 
             if runningCount > 0 {
                 stageCountBadge("\(runningCount) 运行中", color: AppTheme.statusRunning)
@@ -1293,12 +1469,14 @@ extension ContentView {
 
                 terminalStageLayoutPicker
             }
+            .fixedSize(horizontal: true, vertical: false)
             .blocksWindowFillDoubleClick()
         }
         .padding(.leading, topBarLeadingPadding(base: 14))
         .padding(.trailing, 14)
         .frame(height: 46)
         .background(AppTheme.toolbar)
+        .clipped()
     }
 
     private var terminalGridScopePicker: some View {
@@ -1513,24 +1691,32 @@ extension ContentView {
                 .font(.system(size: 12.5, weight: .bold))
                 .foregroundStyle(hasFailure ? AppTheme.terminalErrorText : .primary)
                 .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(minWidth: 0, alignment: .leading)
+                .layoutPriority(-1)
 
-            if showsWorkspaceTag, let workspaceName {
+            if showsWorkspaceTag, let workspaceName, cardWidth >= 260 || fullscreen {
                 Text(workspaceName)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(AppTheme.terminalControlFill, in: RoundedRectangle(cornerRadius: 4))
                     .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 5)
+                    .frame(height: 17)
+                    .background(AppTheme.terminalControlFill, in: RoundedRectangle(cornerRadius: 4))
+                    .fixedSize()
             }
 
             if hasFailure {
                 Text(session?.lastExitCode.map { "exit \($0)" } ?? "异常")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .lineLimit(1)
+                    .fixedSize()
                     .foregroundStyle(AppTheme.statusError)
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                    .frame(height: 18)
                     .background(AppTheme.statusError.opacity(0.22), in: Capsule())
+                    .fixedSize()
             } else {
                 Circle()
                     .fill(configuration.isEnabled ? overviewRunColor(state) : Color.secondary)
@@ -1539,69 +1725,78 @@ extension ContentView {
                     Text(formattedPort(firstPort))
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(AppTheme.accent)
+                        .lineLimit(1)
+                        .fixedSize()
                 } else if state == .ready {
                     Text("终端就绪")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(AppTheme.statusReady)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
             }
 
             Spacer(minLength: 4)
 
-            if fullscreen {
-                stageTerminalIconButton(
-                    session?.isAutoScrollLocked == true ? "arrow.down.to.line" : "arrow.down",
-                    tint: session?.isAutoScrollLocked == true ? AppTheme.statusWarning : AppTheme.statusRunning,
-                    disabled: !hasOutput,
-                    help: session?.isAutoScrollLocked == true ? "已暂停自动跟随，点击滚到底部恢复 (⌘↓)" : "正在自动跟随最新输出，点击暂停锁定"
-                ) {
-                    session?.setAutoScrollLocked(!(session?.isAutoScrollLocked ?? false))
-                }
-                stageTerminalIconButton(
-                    "magnifyingglass",
-                    tint: isTerminalSearchVisible ? AppTheme.accent : .primary.opacity(0.78),
-                    disabled: !hasOutput,
-                    help: "搜索终端日志 (⌘F)"
-                ) {
-                    if isTerminalSearchVisible {
-                        closeTerminalLogSearch()
-                    } else {
-                        openTerminalLogSearch()
+            HStack(spacing: 5) {
+                if fullscreen {
+                    stageTerminalIconButton(
+                        session?.isAutoScrollLocked == true ? "arrow.down.to.line" : "arrow.down",
+                        tint: session?.isAutoScrollLocked == true ? AppTheme.statusWarning : AppTheme.statusRunning,
+                        disabled: !hasOutput,
+                        help: session?.isAutoScrollLocked == true ? "已暂停自动跟随，点击滚到底部恢复 (⌘↓)" : "正在自动跟随最新输出，点击暂停锁定"
+                    ) {
+                        session?.setAutoScrollLocked(!(session?.isAutoScrollLocked ?? false))
+                    }
+                    stageTerminalIconButton(
+                        "magnifyingglass",
+                        tint: isTerminalSearchVisible ? AppTheme.accent : .primary.opacity(0.78),
+                        disabled: !hasOutput,
+                        help: "搜索终端日志 (⌘F)"
+                    ) {
+                        if isTerminalSearchVisible {
+                            closeTerminalLogSearch()
+                        } else {
+                            openTerminalLogSearch()
+                        }
                     }
                 }
-            }
 
-            if configuration.webURL?.isEmpty == false {
-                stageTerminalIconButton("globe", tint: AppTheme.accent, disabled: !runCoordinator.canOpenWebPage(for: configuration), help: "打开网页") {
-                    _ = runCoordinator.openWebPage(for: configuration)
+                if configuration.webURL?.isEmpty == false {
+                    stageTerminalIconButton("globe", tint: AppTheme.accent, disabled: !runCoordinator.canOpenWebPage(for: configuration), help: "打开网页") {
+                        _ = runCoordinator.openWebPage(for: configuration)
+                    }
+                }
+                if state.isLive {
+                    stageTerminalIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
+                        runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
+                    }
+                } else {
+                    stageTerminalIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
+                        run(configuration, project: project)
+                    }
+                }
+                if cardWidth >= 320 || fullscreen {
+                    stageTerminalIconButton("arrow.clockwise", tint: .primary.opacity(0.78), disabled: !canRestart, help: "重启") {
+                        runCoordinator.restart(configuration, project: project)
+                    }
+                }
+                stageTerminalIconButton(
+                    fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                    tint: .primary.opacity(0.78),
+                    disabled: false,
+                    help: fullscreen ? "退出全屏" : "放大此终端"
+                ) {
+                    toggleRunTileFullscreen(configuration)
                 }
             }
-            if state.isLive {
-                stageTerminalIconButton(state.stopActionSymbol, tint: AppTheme.statusError, disabled: !canStop, help: state == .ready ? "关闭终端" : "停止运行") {
-                    runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
-                }
-            } else {
-                stageTerminalIconButton("play.fill", tint: AppTheme.statusRunning, disabled: !canStart, help: "启动运行") {
-                    run(configuration, project: project)
-                }
-            }
-            if cardWidth >= 320 || fullscreen {
-                stageTerminalIconButton("arrow.clockwise", tint: .primary.opacity(0.78), disabled: !canRestart, help: "重启") {
-                    runCoordinator.restart(configuration, project: project)
-                }
-            }
-            stageTerminalIconButton(
-                fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                tint: .primary.opacity(0.78),
-                disabled: false,
-                help: fullscreen ? "退出全屏" : "放大此终端"
-            ) {
-                toggleRunTileFullscreen(configuration)
-            }
+            .fixedSize(horizontal: true, vertical: false)
+            .blocksWindowFillDoubleClick()
         }
         .padding(.horizontal, 10)
         .frame(height: 36)
         .background(hasFailure ? AppTheme.terminalErrorHeader : AppTheme.terminalHeader)
+        .clipped()
     }
 
     // MARK: - 共享终端组件与控件
@@ -1676,33 +1871,77 @@ extension ContentView {
     }
 
     @ViewBuilder
-    private func stageWebOrPortBadge(configuration: ProjectRunConfiguration, ports: [Int]) -> some View {
+    private func stageWebOrPortBadge(
+        configuration: ProjectRunConfiguration,
+        ports: [Int],
+        compactIconOnly: Bool = false,
+        compactControlSize: CGFloat = 22
+    ) -> some View {
         if let webURL = configuration.webURL, !webURL.isEmpty {
-            Button {
-                _ = runCoordinator.openWebPage(for: configuration)
-            } label: {
-                HStack(spacing: 4) {
+            let canOpen = runCoordinator.canOpenWebPage(for: configuration)
+            let helpText = ports.first.map { "在默认浏览器打开（\(formattedPort($0))）：\(webURL)" } ?? "在默认浏览器打开：\(webURL)"
+
+            if compactIconOnly {
+                Button {
+                    _ = runCoordinator.openWebPage(for: configuration)
+                } label: {
                     Image(systemName: "globe")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text(ports.first.map(formattedPort) ?? "打开网页")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: compactControlSize <= 22 ? 11 : 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .frame(width: compactControlSize, height: compactControlSize)
+                        .background(
+                            AppTheme.accent.opacity(0.11),
+                            in: RoundedRectangle(cornerRadius: compactControlSize <= 22 ? 5 : 6)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: compactControlSize <= 22 ? 5 : 6)
+                                .stroke(AppTheme.accent.opacity(0.24))
+                        )
+                        .contentShape(Rectangle())
                 }
-                .foregroundStyle(AppTheme.accent)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(AppTheme.accent.opacity(0.11), in: Capsule())
+                .buttonStyle(.plain)
+                .fixedSize()
+                .blocksWindowFillDoubleClick()
+                .opacity(canOpen ? 1 : 0.42)
+                .disabled(!canOpen)
+                .help(helpText)
+                .accessibilityLabel("打开网页")
+            } else {
+                Button {
+                    _ = runCoordinator.openWebPage(for: configuration)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(ports.first.map(formattedPort) ?? "打开网页")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .lineLimit(1)
+                    }
+                    .fixedSize()
+                    .foregroundStyle(AppTheme.accent)
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .background(AppTheme.accent.opacity(0.11), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .blocksWindowFillDoubleClick()
+                .opacity(canOpen ? 1 : 0.42)
+                .disabled(!canOpen)
+                .help(helpText)
+                .accessibilityLabel("打开网页")
             }
-            .buttonStyle(.plain)
-            .blocksWindowFillDoubleClick()
-            .disabled(!runCoordinator.canOpenWebPage(for: configuration))
-            .help("在默认浏览器打开：\(webURL)")
         } else if let firstPort = ports.first {
             Text(formattedPort(firstPort))
                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .lineLimit(1)
+                .fixedSize()
                 .foregroundStyle(AppTheme.accent)
                 .padding(.horizontal, 7)
-                .padding(.vertical, 3)
+                .frame(height: 22)
                 .background(AppTheme.accent.opacity(0.10), in: Capsule())
+                .fixedSize()
         }
     }
 
@@ -1712,77 +1951,321 @@ extension ContentView {
         project: ProjectRecord?,
         state: ProjectRunSessionState,
         canStart: Bool,
-        canStop: Bool
+        canStop: Bool,
+        compactIconOnly: Bool = false,
+        compactControlSize: CGFloat = 27
     ) -> some View {
+        let cornerRadius: CGFloat = compactControlSize <= 22 ? 5 : 6
         if state.isLive {
             Button {
                 runCoordinator.stopOrCloseTerminal(configurationID: configuration.id)
             } label: {
-                Label(state.stopActionTitle, systemImage: state.stopActionSymbol)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .foregroundStyle(AppTheme.statusError)
-                    .padding(.horizontal, 9)
-                    .frame(height: 27)
-                    .background(AppTheme.statusError.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.statusError.opacity(0.24)))
+                Group {
+                    if compactIconOnly {
+                        Image(systemName: state.stopActionSymbol)
+                            .font(.system(size: compactControlSize <= 22 ? 11 : 12, weight: .semibold))
+                            .frame(width: compactControlSize, height: compactControlSize)
+                    } else {
+                        Label(state.stopActionTitle, systemImage: state.stopActionSymbol)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 9)
+                            .frame(height: 27)
+                    }
+                }
+                .foregroundStyle(AppTheme.statusError)
+                .background(AppTheme.statusError.opacity(0.12), in: RoundedRectangle(cornerRadius: cornerRadius))
+                .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(AppTheme.statusError.opacity(0.24)))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .fixedSize()
+            .opacity(canStop ? 1 : 0.42)
             .disabled(!canStop)
             .help(state == .ready ? "关闭终端" : "发送 Ctrl+C 停止命令并保留交互终端")
+            .accessibilityLabel(state.stopActionTitle)
         } else {
             Button {
                 run(configuration, project: project)
             } label: {
-                Label("启动", systemImage: "play.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .frame(height: 27)
-                    .background(AppTheme.accentProminent, in: RoundedRectangle(cornerRadius: 6))
+                Group {
+                    if compactIconOnly {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: compactControlSize <= 22 ? 11 : 12, weight: .semibold))
+                            .frame(width: compactControlSize, height: compactControlSize)
+                    } else {
+                        Label("启动", systemImage: "play.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 10)
+                            .frame(height: 27)
+                    }
+                }
+                .foregroundStyle(.white)
+                .background(AppTheme.accentProminent, in: RoundedRectangle(cornerRadius: cornerRadius))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .fixedSize()
+            .opacity(canStart ? 1 : 0.42)
             .disabled(!canStart)
             .help("启动运行配置")
+            .accessibilityLabel("启动")
         }
     }
 
-    private func stageAutoScrollButton(session: ProjectRunSession?, hasOutput: Bool) -> some View {
+    @ViewBuilder
+    private func stageAutoScrollButton(
+        session: ProjectRunSession?,
+        hasOutput: Bool,
+        compactIconOnly: Bool = false,
+        compactControlSize: CGFloat = 27
+    ) -> some View {
         let isPaused = session?.isAutoScrollLocked == true
-        return stageHeaderTogglePill(
-            title: isPaused ? "滚到底部" : "跟随",
-            systemImage: isPaused ? "arrow.down.to.line" : "arrow.down",
-            isActive: true,
-            tint: isPaused ? AppTheme.statusWarning : AppTheme.statusRunning,
-            disabled: !hasOutput
-        ) {
-            session?.setAutoScrollLocked(!isPaused)
+        let symbol = isPaused ? "arrow.down.to.line" : "arrow.down"
+        let tint = isPaused ? AppTheme.statusWarning : AppTheme.statusRunning
+        let helpText = isPaused ? "自动滚动已暂停，点击滚至最新输出并恢复跟随" : "正在跟随最新输出，点击锁定当前阅读位置"
+        let accessibilityTitle = isPaused ? "滚到底部" : "跟随"
+
+        if compactIconOnly {
+            if compactControlSize <= 22 {
+                stageTerminalIconButton(symbol, tint: tint, disabled: !hasOutput, help: helpText) {
+                    session?.setAutoScrollLocked(!isPaused)
+                }
+                .accessibilityLabel(accessibilityTitle)
+            } else {
+                stageHeaderCompactToggleIconButton(
+                    systemImage: symbol,
+                    isActive: true,
+                    tint: tint,
+                    disabled: !hasOutput,
+                    help: helpText,
+                    accessibilityLabel: accessibilityTitle
+                ) {
+                    session?.setAutoScrollLocked(!isPaused)
+                }
+            }
+        } else {
+            stageHeaderTogglePill(
+                title: accessibilityTitle,
+                systemImage: symbol,
+                isActive: true,
+                tint: tint,
+                disabled: !hasOutput
+            ) {
+                session?.setAutoScrollLocked(!isPaused)
+            }
+            .help(helpText)
         }
-        .help(isPaused ? "自动滚动已暂停，点击滚至最新输出并恢复跟随" : "正在跟随最新输出，点击锁定当前阅读位置")
     }
 
-    private func stageAccountQuickButton(forWorkspaceID workspaceID: String) -> some View {
+    @ViewBuilder
+    private func stageLogSearchButton(
+        hasOutput: Bool,
+        compactIconOnly: Bool,
+        compactControlSize: CGFloat = 27
+    ) -> some View {
+        let helpText = "在终端缓冲区搜索日志 (⌘F)"
+        let action: () -> Void = {
+            if isTerminalSearchVisible {
+                closeTerminalLogSearch()
+            } else {
+                openTerminalLogSearch()
+            }
+        }
+
+        if compactIconOnly {
+            if compactControlSize <= 22 {
+                stageTerminalIconButton(
+                    "magnifyingglass",
+                    tint: isTerminalSearchVisible ? AppTheme.accent : .primary.opacity(0.78),
+                    disabled: !hasOutput,
+                    help: helpText,
+                    action: action
+                )
+                .accessibilityLabel("搜日志")
+            } else {
+                stageHeaderCompactToggleIconButton(
+                    systemImage: "magnifyingglass",
+                    isActive: isTerminalSearchVisible,
+                    tint: AppTheme.accent,
+                    disabled: !hasOutput,
+                    help: helpText,
+                    accessibilityLabel: "搜日志",
+                    action: action
+                )
+            }
+        } else {
+            stageHeaderTogglePill(
+                title: "搜日志",
+                systemImage: "magnifyingglass",
+                isActive: isTerminalSearchVisible,
+                tint: AppTheme.accent,
+                disabled: !hasOutput,
+                action: action
+            )
+            .help(helpText)
+        }
+    }
+
+    private func stageHeaderCompactToggleIconButton(
+        systemImage: String,
+        isActive: Bool,
+        tint: Color,
+        disabled: Bool,
+        help: String,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(isActive ? tint : .primary.opacity(0.8))
+                .frame(width: 27, height: 27)
+                .background(
+                    isActive ? tint.opacity(0.14) : AppTheme.innerCard,
+                    in: RoundedRectangle(cornerRadius: 6)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(isActive ? tint.opacity(0.30) : AppTheme.border)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .opacity(disabled ? 0.42 : 1)
+        .disabled(disabled)
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private func stageCompactTerminalOverflowMenu(
+        configuration: ProjectRunConfiguration,
+        project: ProjectRecord?,
+        session: ProjectRunSession?,
+        terminal: AdaptiveProjectRunTerminalView?,
+        hasOutput: Bool,
+        canRestart: Bool,
+        includeWebOpen: Bool,
+        includeRestart: Bool,
+        includeAutoScroll: Bool,
+        includeSearch: Bool,
+        includeCopy: Bool,
+        includeClear: Bool
+    ) -> some View {
+        let isPaused = session?.isAutoScrollLocked == true
+        return Menu {
+            if includeWebOpen {
+                Button {
+                    _ = runCoordinator.openWebPage(for: configuration)
+                } label: {
+                    Label("打开网页", systemImage: "globe")
+                }
+                .disabled(!runCoordinator.canOpenWebPage(for: configuration))
+            }
+            if includeRestart {
+                Button {
+                    runCoordinator.restart(configuration, project: project)
+                } label: {
+                    Label("重启运行配置", systemImage: "arrow.clockwise")
+                }
+                .disabled(!canRestart)
+            }
+            if includeAutoScroll {
+                Button {
+                    session?.setAutoScrollLocked(!isPaused)
+                } label: {
+                    Label(
+                        isPaused ? "滚到底部并恢复跟随" : "暂停自动跟随",
+                        systemImage: isPaused ? "arrow.down.to.line" : "arrow.down"
+                    )
+                }
+                .disabled(!hasOutput)
+            }
+            if includeSearch {
+                Button {
+                    if isTerminalSearchVisible {
+                        closeTerminalLogSearch()
+                    } else {
+                        openTerminalLogSearch()
+                    }
+                } label: {
+                    Label(isTerminalSearchVisible ? "关闭日志搜索" : "搜索日志 (⌘F)", systemImage: "magnifyingglass")
+                }
+                .disabled(!hasOutput)
+            }
+            if (includeWebOpen || includeRestart || includeAutoScroll || includeSearch) && (includeCopy || includeClear) {
+                Divider()
+            }
+            if includeCopy {
+                Button {
+                    copyTerminalOutput(terminal)
+                } label: {
+                    Label("复制终端输出", systemImage: "doc.on.doc")
+                }
+                .disabled(!hasOutput || terminal == nil)
+            }
+            if includeClear {
+                Button {
+                    clearTerminalLogSearchState()
+                    runCoordinator.clearTerminal(configurationID: configuration.id)
+                } label: {
+                    Label("清空终端输出 (⌘K)", systemImage: "trash")
+                }
+                .disabled(!hasOutput)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.78))
+                .frame(width: 22, height: 22)
+                .background(AppTheme.terminalControlFill, in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .frame(width: 22, height: 22)
+        .fixedSize()
+        .help("更多终端操作")
+        .accessibilityLabel("\(configuration.name) 的更多终端操作")
+    }
+
+    private func stageAccountQuickButton(
+        forWorkspaceID workspaceID: String,
+        compactIconOnly: Bool = false
+    ) -> some View {
         let workspace = projectsModel.document.workspaces.first(where: { $0.id == workspaceID }) ?? projectsModel.currentWorkspace
         let accounts = workspace.accounts
+        let helpText = accounts.isEmpty
+            ? "速查「\(workspace.name)」工作区关联账号"
+            : "速查「\(workspace.name)」工作区关联账号（共 \(accounts.count) 个）"
+
         return Button {
             isShowingAccountQuickPopover.toggle()
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "key.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(accounts.isEmpty ? "账号" : "账号 (\(accounts.count))")
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                    .lineLimit(1)
+            Group {
+                if compactIconOnly {
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 27, height: 27)
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(accounts.isEmpty ? "账号" : "账号 (\(accounts.count))")
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .lineLimit(1)
+                    }
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .frame(height: 27)
+                }
             }
-            .fixedSize()
             .foregroundStyle(isShowingAccountQuickPopover ? AppTheme.accent : .primary.opacity(0.85))
-            .padding(.horizontal, 8)
-            .frame(height: 27)
             .background(
                 isShowingAccountQuickPopover ? AppTheme.accent.opacity(0.15) : AppTheme.innerCard,
                 in: RoundedRectangle(cornerRadius: 6)
@@ -1794,7 +2277,9 @@ extension ContentView {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("速查「\(workspace.name)」工作区关联账号")
+        .fixedSize()
+        .help(helpText)
+        .accessibilityLabel(accounts.isEmpty ? "账号" : "账号（\(accounts.count) 个）")
         .popover(isPresented: $isShowingAccountQuickPopover, arrowEdge: .bottom) {
             TerminalAccountQuickPopover(
                 workspaceName: workspace.name,
@@ -1919,6 +2404,7 @@ extension ContentView {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .opacity(disabled ? 0.42 : 1)
         .disabled(disabled)
     }
@@ -2169,6 +2655,7 @@ extension ContentView {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .opacity(disabled ? 0.38 : 1)
         .disabled(disabled)
         .help(help)
@@ -2235,10 +2722,13 @@ extension ContentView {
             Text(title)
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
                 .foregroundStyle(color)
+                .lineLimit(1)
         }
+        .fixedSize()
         .padding(.horizontal, 8)
-        .padding(.vertical, 3)
+        .frame(height: 22)
         .background(color.opacity(0.13), in: Capsule())
+        .fixedSize()
     }
 
     private func terminalStageEmptyWorkspaceView(showsHeader: Bool) -> some View {
@@ -2272,5 +2762,45 @@ extension ContentView {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+/// 仅包裹顶栏自身的轻量宽度测量容器：
+/// 由固定高度、水平完全柔性的 `Color.clear` 承载 `onGeometryChange` 宽度测量，
+/// 再通过 `.overlay` 渲染 `content(measuredWidth)` 并按父容器真实边界 `.clipped()`，
+/// 使宽度测量与内部 `.fixedSize` 控件簇的固有最小宽彻底解耦，单帧直达父容器真实可用宽，
+/// 既不向外撑大父视图，也不触碰底层 `ProjectTerminalRepresentable` 身份树。
+struct StageHeaderWidthReader<Content: View>: View {
+    let height: CGFloat
+    @State private var measuredWidth: CGFloat
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    init(
+        height: CGFloat,
+        initialWidth: CGFloat,
+        @ViewBuilder content: @escaping (CGFloat) -> Content
+    ) {
+        self.height = height
+        _measuredWidth = State(initialValue: initialWidth)
+        self.content = content
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                guard newWidth.isFinite, newWidth > 0 else { return }
+                if abs(measuredWidth - newWidth) > 0.5 {
+                    measuredWidth = newWidth
+                }
+            }
+            .overlay {
+                content(measuredWidth)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .clipped()
     }
 }

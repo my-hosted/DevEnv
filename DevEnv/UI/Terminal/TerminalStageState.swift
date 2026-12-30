@@ -107,6 +107,112 @@ enum TerminalInspectorPolicy {
     }
 }
 
+/// 终端舞台顶栏与卡片头宽度自适应密度策略（DEC-004: A / DEC-005: A）。
+/// 纯逻辑函数，供单屏顶栏、导播台主/副屏卡片头与双屏窗格头共享，并由 `WorkspaceNavigationTests` 覆盖边界。
+enum TerminalStageHeaderDensity {
+    /// 单屏主顶栏密度档位（`terminalStageSingleHeader`）。
+    enum SingleHeader: Equatable, Sendable {
+        /// 宽幅充裕（≥ 1000pt，含默认 1280pt 窗口展开侧栏）：保留全部中文标签。
+        case regular
+        /// 中等宽度（780pt ..< 1000pt）：次要操作（打开网页 / 搜日志 / 跟随）收折为纯图标+Tooltip，保留主启停与账号文字。
+        case compact
+        /// 极窄宽度（< 780pt，如 1020pt 最小窗口展开侧栏）：账号按钮一并收折为图标；< 680pt 时主启停进一步紧凑。
+        case minimal
+
+        var showsSecondaryLabels: Bool { self == .regular }
+        var showsAccountLabel: Bool { self != .minimal }
+    }
+
+    /// 导播台主屏卡片头密度档位（`directorMasterPane`）。
+    enum DirectorMaster: Equatable, Sendable {
+        /// 宽幅充裕（≥ 680pt）：保留全部中文标签与状态胶囊。
+        case regular
+        /// 中等宽度（450pt ..< 680pt，含默认窗口导播台主屏）：次要操作（打开网页 / 跟随 / 搜日志）收折为纯图标+Tooltip，保留主启停文字与状态胶囊。
+        case compact
+        /// 较窄宽度（340pt ..< 450pt，如展开 288pt Inspector 抽屉）：主启停转纯图标、状态胶囊转圆点、复制/清空收进 `⋯` 菜单。
+        case tight
+        /// 极窄宽度（< 340pt，如最小窗口同时展开侧栏与 Inspector）：仅外显 Logo、标题、状态点、主启停图标与 `⋯` 全量次要菜单。
+        case minimal
+
+        var showsSecondaryLabels: Bool { self == .regular }
+        var showsPrimaryRunLabel: Bool { self == .regular || self == .compact }
+        var showsStatusBadge: Bool { self == .regular || self == .compact }
+        var collapsesUtilityActionsIntoMenu: Bool { self == .tight || self == .minimal }
+        var collapsesAllSecondaryActionsIntoMenu: Bool { self == .minimal }
+    }
+
+    static let singleRegularMinWidth: CGFloat = 1000
+    static let singleCompactMinWidth: CGFloat = 780
+    static let singlePrimaryIconOnlyMaxWidth: CGFloat = 680
+
+    static let directorMasterRegularMinWidth: CGFloat = 680
+    static let directorMasterCompactMinWidth: CGFloat = 450
+    static let directorMasterTightMinWidth: CGFloat = 340
+
+    static let directorStackMinLabelWidth: CGFloat = 260
+    static let directorStackCrowdedLabelMinWidth: CGFloat = 360
+
+    static let splitPaneCompactActionsThreshold: CGFloat = 320
+
+    static func singleHeader(for width: CGFloat) -> SingleHeader {
+        if width == .infinity { return .regular }
+        guard width.isFinite, width > 0 else { return .minimal }
+        if width >= singleRegularMinWidth {
+            return .regular
+        }
+        if width >= singleCompactMinWidth {
+            return .compact
+        }
+        return .minimal
+    }
+
+    static func singleHeaderShowsPrimaryRunLabel(for width: CGFloat) -> Bool {
+        if width == .infinity { return true }
+        guard width.isFinite, width > 0 else { return false }
+        return width >= singlePrimaryIconOnlyMaxWidth
+    }
+
+    static func directorMaster(for width: CGFloat) -> DirectorMaster {
+        if width == .infinity { return .regular }
+        guard width.isFinite, width > 0 else { return .minimal }
+        if width >= directorMasterRegularMinWidth {
+            return .regular
+        }
+        if width >= directorMasterCompactMinWidth {
+            return .compact
+        }
+        if width >= directorMasterTightMinWidth {
+            return .tight
+        }
+        return .minimal
+    }
+
+    /// 导播台副屏是否展示完整「推入主屏」文字（DEC-005: A）：
+    /// 常态完整显示；仅在副屏较窄且叠加端口/异常/就绪徽标与重启按钮（或极端窄度）时收折为 `⇄` 图标+Tooltip。
+    static func directorStackShowsPromoteLabel(
+        cardWidth: CGFloat,
+        hasSupplementalBadge: Bool,
+        showsRestartButton: Bool
+    ) -> Bool {
+        if cardWidth == .infinity { return true }
+        guard cardWidth.isFinite, cardWidth > 0 else { return false }
+        if cardWidth < directorStackMinLabelWidth {
+            return false
+        }
+        if hasSupplementalBadge && showsRestartButton && cardWidth < directorStackCrowdedLabelMinWidth {
+            return false
+        }
+        return true
+    }
+
+    /// 双屏窗格被拖窄时是否将低频次要图标收进 `⋯` 菜单防溢出裁剪。
+    static func splitPaneCollapsesSecondaryActions(paneWidth: CGFloat) -> Bool {
+        if paneWidth == .infinity { return false }
+        guard paneWidth.isFinite, paneWidth > 0 else { return true }
+        return paneWidth < splitPaneCompactActionsThreshold
+    }
+}
+
 /// 终端舞台多槽位单宿主解析与去重状态机（阶段 2 核心铁律）：
 /// 保证在双屏 / 导播台 / 网格任意形态下，同一 `configuration.id` 绝不同时出现在两个可见终端槽位。
 enum TerminalStageSlots {

@@ -30,11 +30,11 @@ devenv ports --json                                  # 查看本机 TCP 端口�
 ## 下载与安装
 
 - **系统要求**：macOS 15.0 及以上，Apple Silicon（`arm64`），不包含 Intel 构建。
-- **版本定位**：当前为 [`v0.8.0` Private Preview（Build 23）](https://github.com/my-hosted/DevEnv/releases/tag/v0.8.0)，面向受邀测试者，尚非稳定正式版。
+- **版本定位**：当前为 [`v0.8.1` Private Preview（Build 24）](https://github.com/my-hosted/DevEnv/releases/tag/v0.8.1)，面向受邀测试者，尚非稳定正式版。
 
-1. 从 [v0.8.0 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.8.0) 下载 `DevEnv-0.8.0-arm64.dmg` 与 `DevEnv-0.8.0-arm64.dmg.sha256`，校验完整性：
+1. 从 [v0.8.1 Release](https://github.com/my-hosted/DevEnv/releases/tag/v0.8.1) 下载 `DevEnv-0.8.1-arm64.dmg` 与 `DevEnv-0.8.1-arm64.dmg.sha256`，校验完整性：
    ```bash
-   shasum -a 256 -c DevEnv-0.8.0-arm64.dmg.sha256
+   shasum -a 256 -c DevEnv-0.8.1-arm64.dmg.sha256
    ```
 2. 退出旧版 DevEnv，打开 DMG，将 `DevEnv.app` 拖入「应用程序」后启动。
 
@@ -60,6 +60,6 @@ xcodebuild test -project DevEnv.xcodeproj -scheme DevEnv -destination 'platform=
 ## 相关文档与许可
 
 - 领域术语与设计边界：[CONTEXT.md](CONTEXT.md) · [ADR 架构决策](docs/adr/)
-- 版本变更与发布流程：[v0.8.0 Release Notes](docs/releases/v0.8.0.md) · [发版流程](docs/releasing.md)
+- 版本变更与发布流程：[v0.8.1 Release Notes](docs/releases/v0.8.1.md) · [发版流程](docs/releasing.md)
 - 反馈与贡献：[GitHub Issues](https://github.com/my-hosted/DevEnv/issues) · [Pull Requests](https://github.com/my-hosted/DevEnv/pulls)
 - 开源协议：[MIT License](LICENSE)（Copyright © 2026 西瓜树）

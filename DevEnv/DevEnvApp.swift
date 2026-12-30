@@ -291,15 +291,50 @@ enum WindowTrafficLightsAligner {
 final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate {
     @MainActor
     struct PopoverEventMonitorFactory {
-        var addGlobalMouseDown: (@escaping @MainActor () -> Void) -> Any?
+        var addGlobalMouseDown: (@escaping @MainActor (Int?) -> Void) -> Any?
         var addLocalEscapeKeyDown: (@escaping @MainActor () -> Bool) -> Any?
         var removeMonitor: (Any) -> Void
+        var addActiveSpaceDidChange: @MainActor (@escaping @MainActor () -> Void) -> NSObjectProtocol
+        var removeWorkspaceObserver: @MainActor (NSObjectProtocol) -> Void
+
+        init(
+            addGlobalMouseDown: @escaping (@escaping @MainActor (Int?) -> Void) -> Any?,
+            addLocalEscapeKeyDown: @escaping (@escaping @MainActor () -> Bool) -> Any?,
+            removeMonitor: @escaping (Any) -> Void,
+            addActiveSpaceDidChange: @escaping @MainActor (@escaping @MainActor () -> Void) -> NSObjectProtocol = PopoverEventMonitorFactory.liveAddActiveSpaceDidChange,
+            removeWorkspaceObserver: @escaping @MainActor (NSObjectProtocol) -> Void = PopoverEventMonitorFactory.liveRemoveWorkspaceObserver
+        ) {
+            self.addGlobalMouseDown = addGlobalMouseDown
+            self.addLocalEscapeKeyDown = addLocalEscapeKeyDown
+            self.removeMonitor = removeMonitor
+            self.addActiveSpaceDidChange = addActiveSpaceDidChange
+            self.removeWorkspaceObserver = removeWorkspaceObserver
+        }
+
+        private static func liveAddActiveSpaceDidChange(_ handler: @escaping @MainActor () -> Void) -> NSObjectProtocol {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    handler()
+                }
+            }
+        }
+
+        private static func liveRemoveWorkspaceObserver(_ observer: NSObjectProtocol) {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
 
         static let live = PopoverEventMonitorFactory(
             addGlobalMouseDown: { handler in
-                NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
-                    Task { @MainActor in
-                        handler()
+                NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
+                    let eventNumber = StatusBarClickActionPolicy.mouseEventNumber(from: event)
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            handler(eventNumber)
+                        }
                     }
                 }
             },
@@ -334,7 +369,16 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private var popoverMonitorFactory: PopoverEventMonitorFactory
     private var popoverGlobalClickMonitor: Any?
     private var popoverLocalKeyMonitor: Any?
+    private var popoverActiveSpaceObserver: NSObjectProtocol?
+    private(set) var statusContextMenuHostPanel: NSPanel?
+    private weak var adoptedStatusContextMenuWindow: NSWindow?
+    private var statusContextMenuKnownWindowIDs: Set<ObjectIdentifier> = []
+    private var statusContextMenuAnchorWindow: NSWindow?
+    private var statusContextMenuActiveSpaceObserver: NSObjectProtocol?
     private var popoverCloseInitiatedExplicitly = false
+    private var isClosingStatusPopover = false
+    private var autoDismissRecordedForCurrentClose = false
+    private var popoverPresentationID: UInt64 = 0
     private var lastPopoverAutoDismissTime: Date?
     private var lastPopoverAutoDismissEventNumber: Int?
     private var cancellables: Set<AnyCancellable> = []
@@ -348,7 +392,21 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private(set) var suppressedAutoUpdateOnLaunch = false
 
     var hasActivePopoverMonitors: Bool {
-        popoverGlobalClickMonitor != nil || popoverLocalKeyMonitor != nil
+        popoverGlobalClickMonitor != nil
+            || popoverLocalKeyMonitor != nil
+            || popoverActiveSpaceObserver != nil
+    }
+
+    var hasActiveStatusContextMenuResources: Bool {
+        statusContextMenuHostPanel != nil
+            || adoptedStatusContextMenuWindow != nil
+            || statusContextMenuActiveSpaceObserver != nil
+            || !statusContextMenuKnownWindowIDs.isEmpty
+            || statusContextMenuAnchorWindow != nil
+    }
+
+    var isStatusPopoverPresented: Bool {
+        (statusPopover.isShown || isPopoverContentMounted) && !isClosingStatusPopover
     }
 
     private struct MainWindowRequest {
@@ -431,6 +489,8 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         statusBarPanelModel.cancelInlineBatchStart()
         closeStatusPopover(forceImmediateTeardown: true)
+        statusMenu.cancelTrackingWithoutAnimation()
+        tearDownStatusContextMenuPresentation()
         let shouldTerminate = runCoordinator.terminateAllForApplicationExit()
         if shouldTerminate {
             localControlController.stop()
@@ -440,7 +500,9 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
 
     private func configureStatusPopoverAndCallbacks() {
         statusPopover.behavior = .transient
-        statusPopover.animates = true
+        // 禁用关闭淡出动画（Task-BarClick-003）：macOS 26/27 下 animates = true 的关闭动画耗时 ~533ms
+        // 且期间 isShown 仍为 true 并阻塞重开；关闭动画后开合均在 ~1ms 内同步完成，消除点击死区。
+        statusPopover.animates = false
         statusPopover.delegate = self
         statusMenu.delegate = self
 
@@ -789,7 +851,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
             || (event?.modifierFlags.contains(.control) == true)
         _ = handleStatusItemAction(
             isSecondaryClick: isSecondaryClick,
-            eventNumber: event?.eventNumber,
+            eventNumber: StatusBarClickActionPolicy.mouseEventNumber(from: event),
             now: Date(),
             relativeTo: sender
         )
@@ -805,7 +867,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         let elapsed = lastPopoverAutoDismissTime.map { now.timeIntervalSince($0) }
         let decision = StatusBarClickActionPolicy.decide(
             isSecondaryClick: isSecondaryClick,
-            isPopoverShown: statusPopover.isShown,
+            isPopoverShown: isStatusPopoverPresented,
             eventNumber: eventNumber,
             lastAutoDismissEventNumber: lastPopoverAutoDismissEventNumber,
             elapsedSinceAutoDismiss: elapsed
@@ -816,7 +878,7 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
             if let anchor = button ?? statusItem?.button {
                 presentStatusContextMenu(from: anchor)
             } else {
-                closeStatusPopover()
+                closeStatusPopover(forceImmediateTeardown: true)
                 rebuildStatusMenu()
             }
         case .closePopover:
@@ -836,8 +898,15 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 
     func openStatusPopover(relativeTo button: NSStatusBarButton? = nil) {
-        guard let anchor = button ?? statusItem?.button else { return }
+        guard let anchor = button ?? statusItem?.button, anchor.window != nil else { return }
+        if statusPopover.isShown {
+            popoverCloseInitiatedExplicitly = true
+            statusPopover.close()
+        }
+        popoverPresentationID &+= 1
         popoverCloseInitiatedExplicitly = false
+        isClosingStatusPopover = false
+        autoDismissRecordedForCurrentClose = false
         clearPopoverAutoDismissRecord()
         let rootView = StatusBarPopoverView(
             panelModel: statusBarPanelModel,
@@ -851,17 +920,72 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         installPopoverMonitors()
         statusBarPanelModel.handlePopoverDidOpen()
         statusPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
-        let hasVisibleMainWindow = NSApplication.shared.windows.contains { window in
-            window.styleMask.contains(.titled) && !(window is NSPanel) && window.isVisible
+        guard statusPopover.isShown else {
+            tearDownStatusPopoverContent()
+            return
         }
-        if StatusBarClickActionPolicy.shouldActivateApplicationForPopover(hasVisibleMainWindow: hasVisibleMainWindow) {
+        configurePopoverWindowForFullScreenSpaces(statusPopover)
+        let mainWindows = NSApplication.shared.windows.filter { window in
+            window.styleMask.contains(.titled) && !(window is NSPanel)
+        }
+        let hasVisibleMainWindow = mainWindows.contains(where: \.isVisible)
+        let hasMiniaturizedMainWindow = mainWindows.contains(where: \.isMiniaturized)
+        if StatusBarClickActionPolicy.shouldActivateApplicationForPopover(
+            hasVisibleMainWindow: hasVisibleMainWindow,
+            hasMiniaturizedMainWindow: hasMiniaturizedMainWindow
+        ) {
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
         statusPopover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
     }
 
+    func popoverWillShow(_ notification: Notification) {
+        guard (notification.object as? NSPopover) == nil || (notification.object as? NSPopover) === statusPopover else {
+            return
+        }
+        configurePopoverWindowForFullScreenSpaces(statusPopover)
+    }
+
+    private func configurePopoverWindowForFullScreenSpaces(_ popover: NSPopover) {
+        guard let window = popover.contentViewController?.view.window else { return }
+        let normalized = StatusBarClickActionPolicy.normalizedPopoverWindowCollectionBehavior(window.collectionBehavior)
+        if window.collectionBehavior != normalized {
+            window.collectionBehavior = normalized
+        }
+    }
+
     func closeStatusPopover(forceImmediateTeardown: Bool = false) {
-        popoverCloseInitiatedExplicitly = true
+        performCloseStatusPopover(
+            forceImmediateTeardown: forceImmediateTeardown,
+            isExplicit: true,
+            autoDismissEventNumber: nil,
+            now: Date()
+        )
+    }
+
+    func closeStatusPopoverFromExternalClick(eventNumber: Int?, now: Date = Date()) {
+        performCloseStatusPopover(
+            forceImmediateTeardown: false,
+            isExplicit: false,
+            autoDismissEventNumber: eventNumber,
+            now: now
+        )
+    }
+
+    private func performCloseStatusPopover(
+        forceImmediateTeardown: Bool,
+        isExplicit: Bool,
+        autoDismissEventNumber: Int?,
+        now: Date
+    ) {
+        popoverCloseInitiatedExplicitly = isExplicit
+        isClosingStatusPopover = true
+        if isExplicit {
+            autoDismissRecordedForCurrentClose = false
+        } else {
+            recordPopoverAutoDismissIfNeeded(eventNumber: autoDismissEventNumber, now: now)
+            autoDismissRecordedForCurrentClose = true
+        }
         removePopoverMonitors()
         statusBarPanelModel.clearSensitiveStateForClosing()
         if statusPopover.isShown {
@@ -869,19 +993,55 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
                 statusPopover.close()
                 tearDownStatusPopoverContent()
             } else {
-                // 让淡出动画自然完成，由 popoverDidClose 执行单次 contentViewController 卸载，避免白闪与重复清理（REV-005）。
+                // `animates = false` 下由 `performClose(nil)` 同步隐藏窗口并经 `popoverDidClose` 执行单次卸载（REV-005 / Task-BarClick-003）。
                 statusPopover.performClose(nil)
             }
         } else if isPopoverContentMounted || statusPopover.contentViewController != nil {
             tearDownStatusPopoverContent()
+        } else {
+            isClosingStatusPopover = false
+            popoverCloseInitiatedExplicitly = false
+            autoDismissRecordedForCurrentClose = false
+        }
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        guard (notification.object as? NSPopover) == nil || (notification.object as? NSPopover) === statusPopover else {
+            return
+        }
+        isClosingStatusPopover = true
+        removePopoverMonitors()
+        statusBarPanelModel.clearSensitiveStateForClosing()
+        if !popoverCloseInitiatedExplicitly && !autoDismissRecordedForCurrentClose {
+            let eventNumber = StatusBarClickActionPolicy.mouseEventNumber(from: NSApp?.currentEvent)
+            recordPopoverAutoDismissIfNeeded(
+                eventNumber: eventNumber,
+                now: Date()
+            )
+            autoDismissRecordedForCurrentClose = true
         }
     }
 
     func popoverDidClose(_ notification: Notification) {
-        recordPopoverAutoDismissIfNeeded(
-            eventNumber: NSApp?.currentEvent?.eventNumber,
-            now: Date()
-        )
+        guard (notification.object as? NSPopover) == nil || (notification.object as? NSPopover) === statusPopover else {
+            return
+        }
+        let hadMountedOrClosingState = isPopoverContentMounted
+            || statusPopover.contentViewController != nil
+            || isClosingStatusPopover
+        if hadMountedOrClosingState && !autoDismissRecordedForCurrentClose {
+            let eventNumber = popoverCloseInitiatedExplicitly
+                ? nil
+                : StatusBarClickActionPolicy.mouseEventNumber(from: NSApp?.currentEvent)
+            recordPopoverAutoDismissIfNeeded(
+                eventNumber: eventNumber,
+                now: Date()
+            )
+        } else {
+            popoverCloseInitiatedExplicitly = false
+        }
+        isClosingStatusPopover = false
+        autoDismissRecordedForCurrentClose = false
         tearDownStatusPopoverContent()
     }
 
@@ -899,20 +1059,35 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 
     func installPopoverMonitorsForMountedPopover() {
+        popoverPresentationID &+= 1
+        isClosingStatusPopover = false
+        popoverCloseInitiatedExplicitly = false
+        autoDismissRecordedForCurrentClose = false
         isPopoverContentMounted = statusPopover.contentViewController != nil
         installPopoverMonitors()
     }
 
     private func installPopoverMonitors() {
         removePopoverMonitors()
-        popoverGlobalClickMonitor = popoverMonitorFactory.addGlobalMouseDown { [weak self] in
-            guard let self, self.statusPopover.isShown || self.isPopoverContentMounted else { return }
-            self.closeStatusPopover()
+        let capturedPresentationID = popoverPresentationID
+        popoverGlobalClickMonitor = popoverMonitorFactory.addGlobalMouseDown { [weak self] eventNumber in
+            guard let self,
+                  self.popoverPresentationID == capturedPresentationID,
+                  self.isStatusPopoverPresented else { return }
+            self.closeStatusPopoverFromExternalClick(eventNumber: eventNumber)
         }
         popoverLocalKeyMonitor = popoverMonitorFactory.addLocalEscapeKeyDown { [weak self] in
-            guard let self, self.statusPopover.isShown || self.isPopoverContentMounted else { return false }
+            guard let self,
+                  self.popoverPresentationID == capturedPresentationID,
+                  self.isStatusPopoverPresented else { return false }
             self.closeStatusPopover()
             return true
+        }
+        popoverActiveSpaceObserver = popoverMonitorFactory.addActiveSpaceDidChange { [weak self] in
+            guard let self,
+                  self.popoverPresentationID == capturedPresentationID,
+                  self.isStatusPopoverPresented else { return }
+            self.closeStatusPopover()
         }
     }
 
@@ -925,10 +1100,17 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
             popoverMonitorFactory.removeMonitor(monitor)
             popoverLocalKeyMonitor = nil
         }
+        if let observer = popoverActiveSpaceObserver {
+            popoverMonitorFactory.removeWorkspaceObserver(observer)
+            popoverActiveSpaceObserver = nil
+        }
     }
 
     private func tearDownStatusPopoverContent() {
         removePopoverMonitors()
+        isClosingStatusPopover = false
+        popoverCloseInitiatedExplicitly = false
+        autoDismissRecordedForCurrentClose = false
         guard isPopoverContentMounted || statusPopover.contentViewController != nil else { return }
         isPopoverContentMounted = false
         popoverCloseTeardownCount += 1
@@ -939,14 +1121,128 @@ final class DevEnvAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private func presentStatusContextMenu(from button: NSStatusBarButton) {
         closeStatusPopover(forceImmediateTeardown: true)
         rebuildStatusMenu()
-        statusItem?.menu = statusMenu
-        button.performClick(nil)
+        guard StatusBarClickActionPolicy.canPresentContextMenu(anchorWindowFrame: button.window?.frame) else {
+            statusItem?.menu = nil
+            tearDownStatusContextMenuPresentation()
+            return
+        }
+        prepareStatusContextMenuHost(for: button)
+        button.highlight(true)
+        defer {
+            button.highlight(false)
+            statusItem?.menu = nil
+            tearDownStatusContextMenuPresentation()
+        }
+        let origin = StatusBarClickActionPolicy.contextMenuPopUpOrigin(
+            buttonBounds: button.bounds,
+            isFlipped: button.isFlipped
+        )
+        _ = statusMenu.popUp(positioning: nil, at: origin, in: button)
+    }
+
+    /// 在目标屏幕建立 `1×1` 透明无阴影的非激活宿主 `NSPanel`，配合 `menuWillOpen` 纳管原生菜单窗
+    /// 进入外部原生全屏 Space，并注册临时 Space 切换监听以便切换时收起（Task-BarRightClick-006）。
+    func prepareStatusContextMenuHost(for button: NSStatusBarButton) {
+        tearDownStatusContextMenuPresentation()
+        statusContextMenuAnchorWindow = button.window
+        let mouseLocation = NSEvent.mouseLocation
+        let targetScreen = button.window?.screen
+            ?? NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) })
+            ?? NSScreen.main
+        if let screen = targetScreen {
+            let panelFrame = StatusBarClickActionPolicy.contextMenuHostPanelFrame(
+                anchorWindowFrame: button.window?.frame ?? .zero,
+                screenFrame: screen.frame,
+                mouseLocation: mouseLocation
+            )
+            let panel = NSPanel(
+                contentRect: panelFrame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.ignoresMouseEvents = true
+            panel.isReleasedWhenClosed = false
+            panel.level = .popUpMenu
+            panel.collectionBehavior = StatusBarClickActionPolicy.normalizedContextMenuHostPanelCollectionBehavior(
+                panel.collectionBehavior
+            )
+            panel.orderFrontRegardless()
+            statusContextMenuHostPanel = panel
+        }
+        statusContextMenuKnownWindowIDs = Set(NSApplication.shared.windows.map(ObjectIdentifier.init))
+        statusContextMenuActiveSpaceObserver = popoverMonitorFactory.addActiveSpaceDidChange { [weak self] in
+            guard let self else { return }
+            self.statusMenu.cancelTrackingWithoutAnimation()
+            self.tearDownStatusContextMenuPresentation()
+        }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        guard menu === statusMenu else { return }
+        adoptStatusContextMenuWindowIfNeeded(in: NSApplication.shared.windows)
+    }
+
+    @discardableResult
+    func adoptStatusContextMenuWindowIfNeeded(in windows: [NSWindow]) -> NSWindow? {
+        guard let panel = statusContextMenuHostPanel else { return nil }
+        if let existingChild = adoptedStatusContextMenuWindow {
+            panel.removeChildWindow(existingChild)
+            adoptedStatusContextMenuWindow = nil
+        }
+        let descriptors = windows.map { window in
+            StatusBarMenuWindowDescriptor(
+                isNewlyCreated: !statusContextMenuKnownWindowIDs.contains(ObjectIdentifier(window)),
+                isHostPanel: window === panel,
+                isAnchorButtonWindow: window === statusContextMenuAnchorWindow,
+                hasParent: window.parent != nil,
+                isPanel: window is NSPanel,
+                isTitled: window.styleMask.contains(.titled),
+                collectionBehavior: window.collectionBehavior
+            )
+        }
+        guard let selectedIndex = StatusBarClickActionPolicy.selectTopLevelContextMenuWindowIndex(from: descriptors) else {
+            return nil
+        }
+        let menuWindow = windows[selectedIndex]
+        let normalized = StatusBarClickActionPolicy.normalizedContextMenuWindowCollectionBehavior(
+            menuWindow.collectionBehavior
+        )
+        if menuWindow.collectionBehavior != normalized {
+            menuWindow.collectionBehavior = normalized
+        }
+        panel.addChildWindow(menuWindow, ordered: .above)
+        adoptedStatusContextMenuWindow = menuWindow
+        return menuWindow
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        if menu === statusMenu {
-            statusItem?.menu = nil
+        guard menu === statusMenu else { return }
+        statusItem?.menu = nil
+        tearDownStatusContextMenuPresentation()
+    }
+
+    func tearDownStatusContextMenuPresentation() {
+        if let observer = statusContextMenuActiveSpaceObserver {
+            popoverMonitorFactory.removeWorkspaceObserver(observer)
+            statusContextMenuActiveSpaceObserver = nil
         }
+        if let panel = statusContextMenuHostPanel {
+            if let child = adoptedStatusContextMenuWindow {
+                panel.removeChildWindow(child)
+                adoptedStatusContextMenuWindow = nil
+            }
+            panel.orderOut(nil)
+            panel.close()
+            statusContextMenuHostPanel = nil
+        } else {
+            adoptedStatusContextMenuWindow = nil
+        }
+        statusContextMenuKnownWindowIDs.removeAll()
+        statusContextMenuAnchorWindow = nil
     }
 
     /// 懒构建右键精简原生菜单（DEC-002）：仅在右键展开或测试显式调用时构建，绝不在后台空闲态重绘。
